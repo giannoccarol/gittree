@@ -292,7 +292,7 @@ fn a_gitlab_review_continues_where_it_stopped() {
 }
 
 #[test]
-fn gitlab_detail_hides_system_notes_and_tolerates_missing_features() {
+fn gitlab_detail_marks_system_notes_and_tolerates_missing_features() {
     let (service, _) = service(|request| {
         let url = request.url.as_str();
         if url.ends_with("/approvals") || url.contains("/pipelines") {
@@ -325,10 +325,14 @@ fn gitlab_detail_hides_system_notes_and_tolerates_missing_features() {
             deletions: 1
         })
     );
-    assert_eq!(detail.threads.len(), 1);
+    let [event, thread] = detail.threads.as_slice() else {
+        panic!("{:?}", detail.threads);
+    };
+    assert_eq!((event.system, event.resolvable), (true, false));
+    assert_eq!(event.comments[0].body, "added 1 commit");
     assert_eq!(
-        (detail.threads[0].line, detail.threads[0].resolvable),
-        (Some(8), true)
+        (thread.line, thread.system, thread.resolvable),
+        (Some(8), false, true)
     );
 }
 
@@ -383,8 +387,9 @@ fn azure_uses_the_connected_identity() {
     );
     assert_eq!(detail.files.items.len(), 1);
     assert_eq!(detail.files.items[0].old_path.as_deref(), Some("old.rs"));
-    assert_eq!(detail.threads.len(), 1);
-    assert_eq!(detail.threads[0].path.as_deref(), Some("new.rs"));
+    assert_eq!(detail.threads.len(), 2);
+    assert!(detail.threads[0].system && !detail.threads[0].resolvable);
+    assert_eq!(detail.threads[1].path.as_deref(), Some("new.rs"));
 
     service.submit_review(&azure, 5, &mut draft()).unwrap();
     let vote = http
@@ -395,6 +400,47 @@ fn azure_uses_the_connected_identity() {
     assert!(
         vote.ends_with("/pullrequests/5/reviewers/id-1?api-version=7.1-preview"),
         "{vote}"
+    );
+}
+
+#[test]
+fn an_azure_pull_request_opens_without_its_files_and_discussions() {
+    let (service, _) = service(|request| {
+        if request.url.contains("/threads") || request.url.contains("/iterations") {
+            return answer(500, json!({ "message": "temporary failure" }));
+        }
+        answer(
+            200,
+            json!({ "pullRequestId": 5, "title": "Still here", "status": "active",
+                "lastMergeSourceCommit": { "commitId": "abc" } }),
+        )
+    });
+    let detail = service.pull_request(&azure(), 5).unwrap();
+    assert_eq!(
+        (detail.summary.title.as_str(), detail.summary.head.as_str()),
+        ("Still here", "abc")
+    );
+    assert!(detail.files.items.is_empty() && detail.threads.is_empty());
+}
+
+#[test]
+fn an_approval_needs_no_text() {
+    let (service, http) = service(|_| answer(200, "{}"));
+    let empty = |event| ReviewDraft {
+        head: "a".repeat(40),
+        event,
+        ..ReviewDraft::default()
+    };
+    service
+        .submit_review(&github(), 4, &mut empty(ReviewEvent::Approve))
+        .unwrap();
+    assert_eq!(http.body("/pulls/4/reviews")["event"], "APPROVE");
+    // GitHub refuses a comment that says nothing, and the others would have
+    // nothing to send.
+    assert!(
+        service
+            .submit_review(&github(), 4, &mut empty(ReviewEvent::Comment))
+            .is_err()
     );
 }
 

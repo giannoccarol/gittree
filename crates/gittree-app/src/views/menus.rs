@@ -3,6 +3,7 @@
 use gittree_core::git::{
     Branch, BranchKind, CommitAction, CommitActionPreview, Repository, WorktreeRequest,
 };
+use gittree_services::updates::Package;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, Entity, SharedString, WindowBounds, WindowDecorations, WindowOptions, px,
@@ -876,6 +877,24 @@ pub fn abort_operation(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// The button of a downloaded update: its icon and its text. A package asks
+/// for the password of the system, the others only for a new start.
+pub fn update_action(package: Package) -> (&'static str, SharedString) {
+    match package.installs_on_quit() {
+        true => ("arrows-clockwise", t("updates.restart")),
+        false => ("package", t("updates.installPackage")),
+    }
+}
+
+/// What to say when an update was downloaded.
+pub fn update_ready(package: Package) -> SharedString {
+    match package {
+        _ if package.is_system_package() => t("updates.cachedReady"),
+        _ if package.installs_on_quit() => t("updates.ready"),
+        _ => t("settings.updateReady"),
+    }
+}
+
 /// The next step of an update: download, then install.
 pub fn continue_update(window: &mut Window, cx: &mut App) {
     use gittree_services::updates::UpdateStatus;
@@ -899,7 +918,8 @@ fn next_update_step(window: &mut Window, cx: &mut App) {
                 move || updates.download(),
                 |_, downloaded, window, cx| {
                     match downloaded {
-                        Ok(true) => toast(Tone::Success, t("updates.ready"), window, cx),
+                        // Announced with the new state.
+                        Ok(true) => {}
                         // This package cannot be installed from here.
                         Ok(false) => cx.open_url(gittree_services::updates::RELEASE_PAGE),
                         Err(error) => {

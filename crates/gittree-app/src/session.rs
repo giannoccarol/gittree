@@ -11,14 +11,14 @@ use gittree_services::updates::UpdateState;
 use gittree_services::workspace::Added;
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, EventEmitter, Global, SharedString, Window};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::format::split_remote;
 use crate::i18n::t;
-use crate::preferences::{Preferences, WorkspaceMode};
+use crate::preferences::{Preferences, RepositoryPreferences, WorkspaceMode};
 use crate::services::Services;
 use crate::tr;
 use crate::ui::{Tone, toast, toast_error};
@@ -127,6 +127,8 @@ pub struct Session {
     epoch: u64,
     last_poll_error: Option<String>,
     polling: bool,
+    /// Repositories with a scheduled fetch in progress.
+    fetching: HashSet<PathBuf>,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
@@ -204,6 +206,7 @@ impl Session {
                 epoch: 0,
                 last_poll_error: None,
                 polling: false,
+                fetching: HashSet::new(),
             }
         });
         cx.set_global(Current(session.clone()));
@@ -223,11 +226,11 @@ impl Session {
                     if visible && this.mode == WorkspaceMode::Changes {
                         this.poll_changes(window, cx);
                     }
-                    if ticks.is_multiple_of(30) {
-                        if window.is_window_active() {
-                            this.refresh_sync(window, cx);
-                        }
-                        this.scheduled_fetch(ticks / 30, window, cx);
+                    if ticks.is_multiple_of(30) && window.is_window_active() {
+                        this.refresh_sync(window, cx);
+                    }
+                    if ticks.is_multiple_of(15) {
+                        this.scheduled_fetch(window, cx);
                     }
                 });
                 if alive.is_err() {
@@ -901,16 +904,15 @@ impl Session {
         );
     }
 
-    fn scheduled_fetch(&mut self, minute: u32, window: &mut Window, cx: &mut Context<Self>) {
-        self.fetch_others(minute, window, cx);
+    fn scheduled_fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = jiff::Timestamp::now().as_second();
+        self.fetch_others(now, window, cx);
         let Some(path) = self.path().map(Path::to_path_buf) else {
             return;
         };
         let preferences = Preferences::get(cx).repository(&path);
-        let due = preferences
-            .auto_fetch
-            .is_some_and(|every| minute.is_multiple_of(every.max(1)));
-        if !due || self.running.is_some() {
+        let busy = self.running.is_some() || self.fetching.contains(&path);
+        if busy || !preferences.fetch_is_due(now) {
             return;
         }
         let known = |name: &String| {
@@ -926,28 +928,36 @@ impl Session {
         let (Some(remote), Some(repository)) = (remote, self.repository.clone()) else {
             return;
         };
-        let epoch = self.epoch;
-        // Nobody asked for this fetch, so a failure only goes to the log.
+        self.fetching.insert(path.clone());
         cx.work(
             window,
             move || repository.fetch(&remote),
-            move |this, result, window, cx| match result {
-                Ok(()) if this.epoch == epoch => this.refresh(None, window, cx),
-                Ok(()) => {}
-                Err(error) => log::warn!("Scheduled fetch failed: {error}"),
+            move |this, result, window, cx| {
+                this.fetched(&path, cx);
+                let shown = this.path() == Some(&path);
+                match result {
+                    Ok(()) if shown => this.refresh(None, window, cx),
+                    Ok(()) => this.refresh_sync(window, cx),
+                    Err(error) if shown => toast_error(&error, window, cx),
+                    Err(error) => log::warn!("Scheduled fetch failed: {error}"),
+                }
             },
         );
     }
 
+    /// Also after a failure, the next fetch waits for its whole interval.
+    fn fetched(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.fetching.remove(path);
+        Preferences::update_repository(path, cx, RepositoryPreferences::plan_fetch);
+    }
+
     /// The scheduled fetches of the repositories that are not on screen.
-    fn fetch_others(&mut self, minute: u32, window: &mut Window, cx: &mut Context<Self>) {
+    fn fetch_others(&mut self, now: i64, window: &mut Window, cx: &mut Context<Self>) {
         let preferences = Preferences::get(cx);
         let due = |path: &PathBuf| {
             let saved = preferences.repository(path);
-            let now = saved
-                .auto_fetch
-                .is_some_and(|every| minute.is_multiple_of(every.max(1)));
-            now.then(|| (path.clone(), saved.auto_fetch_remote))
+            let due = saved.fetch_is_due(now) && !self.fetching.contains(path);
+            due.then(|| (path.clone(), saved.auto_fetch_remote))
         };
         let others = self.entries.iter().map(|entry| &entry.path);
         let others = others.filter(|path| self.path() != Some(path.as_path()));
@@ -955,6 +965,8 @@ impl Session {
         if jobs.is_empty() {
             return;
         }
+        let paths: Vec<PathBuf> = jobs.iter().map(|(path, _)| path.clone()).collect();
+        self.fetching.extend(paths.iter().cloned());
         let workspace = Services::get(cx).workspace.clone();
         let fetch = move || {
             for (path, remote) in jobs {
@@ -972,7 +984,10 @@ impl Session {
                 }
             }
         };
-        cx.work(window, fetch, |this, (), window, cx| {
+        cx.work(window, fetch, move |this, (), window, cx| {
+            for path in &paths {
+                this.fetched(path, cx);
+            }
             this.refresh_sync(window, cx)
         });
     }

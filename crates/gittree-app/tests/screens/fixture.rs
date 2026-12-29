@@ -428,6 +428,15 @@ impl Stage {
         });
     }
 
+    /// Lets the timers run for a while.
+    pub fn wait(&mut self, seconds: u64) {
+        for _ in 0..seconds {
+            self.cx.advance_clock(Duration::from_secs(1));
+            self.cx.run_until_parked();
+        }
+        self.settle();
+    }
+
     pub fn close_dialogs(&mut self) {
         self.window(|window, cx| window.close_all_dialogs(cx));
     }

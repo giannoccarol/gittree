@@ -34,8 +34,8 @@ use crate::session::{Screen, Session, operation_name};
 use crate::theme::{ActivePalette, Palette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Question, Tone, badge, caret, code, empty_state, eyebrow, heading, hint,
-    icon_button, list_row, loading, menu_words, pill, primary, search_field, secondary_text,
+    Disableable, Question, Tone, Translated, badge, caret, code, empty_state, eyebrow, heading,
+    hint, icon_button, list_row, loading, menu_words, pill, primary, search_field, secondary_text,
     selectable, small_icon_button, small_pill, toast, toast_error,
 };
 use crate::work::Work;
@@ -246,8 +246,8 @@ impl Conflicts {
             this.follow(window, cx)
         })
         .detach();
-        let filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("conflicts.filterFiles")));
+        let filter = cx
+            .new(|cx| InputState::new(window, cx).translated("conflicts.filterFiles", window, cx));
         cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         let marks = Rc::new(RefCell::new(Marks::default()));

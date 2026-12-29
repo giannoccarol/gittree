@@ -81,6 +81,42 @@ pub struct GitProfile {
     pub label: String,
     pub name: String,
     pub email: String,
+    /// Found in the configuration of Git.
+    #[serde(default)]
+    pub detected: bool,
+}
+
+/// Keeps the author that Git already uses in the list: after another one is
+/// applied there would be no way back. True when the list changed.
+pub fn keep_author(profiles: &mut Vec<GitProfile>, name: &str, email: &str, local: bool) -> bool {
+    let label = match local {
+        true => "Repository Git config",
+        false => "Global Git config",
+    };
+    let author = GitProfile {
+        label: label.to_owned(),
+        name: name.to_owned(),
+        email: email.to_owned(),
+        detected: true,
+    };
+    let applied = |it: &GitProfile| !it.detected && it.name == name && it.email == email;
+    if profiles.iter().any(applied) {
+        return false;
+    }
+    let known = profiles
+        .iter_mut()
+        .find(|it| it.detected && it.email.eq_ignore_ascii_case(email));
+    match known {
+        Some(known) if *known == author => false,
+        Some(known) => {
+            *known = author;
+            true
+        }
+        None => {
+            profiles.push(author);
+            true
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -93,9 +129,26 @@ pub struct RepositoryPreferences {
     /// The last chosen interval, also while the fetch is off.
     pub auto_fetch_interval: Option<u32>,
     pub auto_fetch_remote: Option<String>,
+    /// When the next automatic fetch is due, in seconds since 1970.
+    pub next_fetch: Option<i64>,
     pub commit_draft: Option<(String, String)>,
     pub commit_choices: CommitChoices,
     pub history: HistoryFilters,
+}
+
+impl RepositoryPreferences {
+    /// A fetch that GitTree missed while it was closed is due at once.
+    pub fn fetch_is_due(&self, now: i64) -> bool {
+        self.auto_fetch.is_some() && self.next_fetch.is_none_or(|next| next <= now)
+    }
+
+    /// Starts to count the interval again.
+    pub fn plan_fetch(&mut self) {
+        let now = jiff::Timestamp::now().as_second();
+        self.next_fetch = self
+            .auto_fetch
+            .map(|minutes| now + i64::from(minutes.max(1)) * 60);
+    }
 }
 
 /// What the commit composer holds besides the message.
@@ -306,6 +359,47 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_author_of_git_stays_in_the_list() {
+        let mut profiles = Vec::new();
+        assert!(keep_author(&mut profiles, "Ada", "ada@example.com", false));
+        assert!(!keep_author(&mut profiles, "Ada", "ada@example.com", false));
+        // Written in the repository, with another name.
+        assert!(keep_author(
+            &mut profiles,
+            "Ada L.",
+            "ADA@example.com",
+            true
+        ));
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "Ada L.");
+        assert_eq!(profiles[0].label, "Repository Git config");
+        // A profile of the user is not repeated once it is applied.
+        profiles.push(GitProfile {
+            label: "Work".into(),
+            name: "Bob".into(),
+            email: "bob@example.com".into(),
+            detected: false,
+        });
+        assert!(!keep_author(&mut profiles, "Bob", "bob@example.com", true));
+        assert_eq!(profiles.len(), 2);
+    }
+
+    #[test]
+    fn a_missed_fetch_is_due_at_once() {
+        let mut repository = RepositoryPreferences::default();
+        assert!(!repository.fetch_is_due(i64::MAX));
+        repository.auto_fetch = Some(60);
+        assert!(repository.fetch_is_due(0));
+        let before = jiff::Timestamp::now().as_second();
+        repository.plan_fetch();
+        assert!(!repository.fetch_is_due(before + 59 * 60));
+        assert!(repository.fetch_is_due(before + 61 * 60));
+        repository.auto_fetch = None;
+        repository.plan_fetch();
+        assert_eq!(repository.next_fetch, None);
+    }
 
     #[test]
     fn missing_and_damaged_files_give_the_defaults() {

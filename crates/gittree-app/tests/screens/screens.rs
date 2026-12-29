@@ -2,12 +2,13 @@
 
 use super::fixture::{Stage, git};
 use super::github::{AI_BODY, AI_TITLE};
+use gittree_app::app;
 use gittree_app::preferences::{
-    Appearance, InspectorState, LanguageCode, Preferences, WorkspaceMode,
+    Appearance, GitProfile, InspectorState, LanguageCode, Preferences, WorkspaceMode,
 };
-use gittree_app::services::Services;
+use gittree_app::services::{ServiceEvent, Services};
 use gittree_app::session::{RemoteAction, Screen, Session, SessionEvent, Target};
-use gittree_app::ui::Question;
+use gittree_app::ui::{Question, Translated};
 use gittree_app::views::menus;
 use gittree_app::views::new_pull_request::{self, NewRequest};
 use gittree_app::views::pull_requests::hosted_remotes;
@@ -17,16 +18,23 @@ use gittree_core::git::{BranchKind, MergeStrategy};
 use gittree_core::remote_url::Provider;
 use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
 use gittree_services::ai::{AiProvider, AiSettings};
-use gittree_services::updates::UpdateStatus;
+use gittree_services::updates::{Package, UpdateState, UpdateStatus};
+use gpui::AppContext;
 use gpui_component::WindowExt;
+use gpui_component::input::InputState;
+use std::cell::Cell;
+use std::rc::Rc;
 
-pub const ALL: [(&str, fn()); 15] = [
+pub const ALL: [(&str, fn()); 18] = [
     ("history", history),
     ("changes", changes),
     ("dialogs", dialogs),
     ("settings", settings),
+    ("settings_window", settings_window),
+    ("schedule_and_updates", schedule_and_updates),
     ("merge_and_conflicts", merge_and_conflicts),
     ("pull_requests", pull_requests),
+    ("pull_request_accounts", pull_request_accounts),
     ("comparisons", comparisons),
     ("wide", wide),
     ("agents", agents),
@@ -247,6 +255,208 @@ fn settings() {
     assert_eq!(remotes, ["backup"]);
 }
 
+/// The keyboard, the last page, the size, and what is left without a
+/// repository.
+fn settings_window() {
+    let mut stage = Stage::new();
+    stage.window(|window, cx| menus::open_settings(None, window, cx));
+    let appearance = stage.shot("settings-first");
+    // The close button has the focus. Nine pages, then the first switch.
+    stage.window(|window, cx| {
+        window.close_all_dialogs(cx);
+        menus::open_settings(Some("toolbar"), window, cx);
+    });
+    let gitflow = |stage: &mut Stage| stage.window(|_, cx| Preferences::get(cx).toolbar.gitflow);
+    assert!(gitflow(&mut stage));
+    for _ in 0..10 {
+        stage.key("tab");
+    }
+    stage.shot("settings-focus");
+    stage.key("space");
+    assert!(!gitflow(&mut stage), "Space does not turn the switch");
+    stage.key("enter");
+    assert!(gitflow(&mut stage), "Enter does not turn the switch");
+    // Back to the page of the remotes.
+    for _ in 0..5 {
+        stage.key("shift-tab");
+    }
+    stage.key("enter");
+    stage.close_dialogs();
+    stage.window(|window, cx| menus::open_settings(None, window, cx));
+    let last = stage.shot("settings-last");
+    assert!(last != appearance, "always the first page");
+    stage.close_dialogs();
+    stage.window(|window, cx| menus::open_settings(Some("remotes"), window, cx));
+    let remotes = stage.shot("settings-remotes-direct");
+    assert!(last == remotes, "not the page of the last time");
+
+    // The corner. The dialog stays in the middle, also far outside.
+    stage.drag((1205., 805.), (1020., 700.));
+    // The scrollbar fades away.
+    stage.wait(4);
+    let small = stage.shot("settings-small");
+    assert!(small != remotes, "the corner does nothing");
+    stage.close_dialogs();
+    stage.window(|window, cx| menus::open_settings(None, window, cx));
+    assert!(stage.shot("settings-small-again") == small, "not the size");
+    stage.drag((1015., 695.), (1439., 899.));
+    let open = stage.window(|window, cx| window.has_active_dialog(cx));
+    assert!(open, "the end of the drag closed the settings");
+    assert!(stage.shot("settings-large") != small);
+    stage.close_dialogs();
+
+    agent_limit(&mut stage);
+    git_profiles(&mut stage);
+    placeholders(&mut stage);
+
+    let path = stage.path();
+    session(&mut stage, |session, window, cx| {
+        session.close_repository(&path, window, cx)
+    });
+    stage.window(|window, cx| menus::open_settings(Some("remotes"), window, cx));
+    let asked = stage.shot("settings-without-repository");
+    stage.close_dialogs();
+    stage.window(|window, cx| menus::open_settings(Some("about"), window, cx));
+    let about = stage.shot("settings-without-repository");
+    assert!(asked == about, "another page than About");
+}
+
+fn agent_limit(stage: &mut Stage) {
+    let limit = |stage: &mut Stage| {
+        stage.window(|_, cx| Services::get(cx).agents.settings().max_concurrent)
+    };
+    stage.window(|window, cx| menus::open_settings(Some("agents"), window, cx));
+    let before = limit(stage);
+    stage.shot("settings-limit");
+    // The plus, then the number.
+    stage.click(1344., 383.);
+    assert_eq!(limit(stage), before + 1);
+    stage.click(1296., 383.);
+    stage.key("ctrl-a");
+    stage.write("12");
+    assert_eq!(limit(stage), 12);
+    stage.key("ctrl-a");
+    stage.write("99");
+    assert_eq!(limit(stage), 12, "99 is out of range");
+    // Only an active window says that a field was left.
+    stage.window(|window, _| window.activate_window());
+    stage.key("tab");
+    assert_eq!(limit(stage), 32, "the field keeps what is out of range");
+    stage.close_dialogs();
+}
+
+/// The author of the repository stays in the list when another one is used.
+fn git_profiles(stage: &mut Stage) {
+    let work = GitProfile {
+        label: "Work".to_owned(),
+        name: "Ada Lovelace".to_owned(),
+        email: "ada@example.com".to_owned(),
+        detected: false,
+    };
+    stage.preferences(|preferences| preferences.profiles = vec![work]);
+    stage.window(|window, cx| menus::open_settings(Some("accounts"), window, cx));
+    let names = |stage: &mut Stage| {
+        let profiles = stage.window(|_, cx| Preferences::get(cx).profiles.clone());
+        let names = profiles.into_iter().map(|profile| profile.name);
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(names(stage), ["Ada Lovelace", "GitTree Tests"]);
+    stage.shot("settings-profiles");
+    // Use the first one for the repository.
+    stage.click(1256., 256.);
+    let path = stage.path();
+    let used = std::process::Command::new("git")
+        .current_dir(&path)
+        .args(["config", "--local", "user.name"])
+        .output()
+        .unwrap();
+    assert_eq!(used.stdout, b"Ada Lovelace\n");
+    assert_eq!(names(stage), ["Ada Lovelace", "GitTree Tests"]);
+    stage.shot("settings-profile-used");
+    stage.close_dialogs();
+}
+
+/// What an empty field says follows the language.
+fn placeholders(stage: &mut Stage) {
+    let field = stage.window(|window, cx| {
+        cx.new(|cx| InputState::new(window, cx).translated("sidebar.filter", window, cx))
+    });
+    let shown = |stage: &mut Stage| {
+        stage.window(|_, cx| field.read(cx).presentation().placeholder().to_string())
+    };
+    let english = shown(stage);
+    stage.preferences(|preferences| preferences.language = Some(LanguageCode::Italian));
+    assert_ne!(shown(stage), english);
+    stage.preferences(|preferences| preferences.language = Some(LanguageCode::English));
+    assert_eq!(shown(stage), english);
+}
+
+fn schedule_and_updates() {
+    let mut stage = Stage::new();
+    let path = stage.path();
+    let server = path.with_file_name("server.git");
+    let url = server.to_string_lossy().into_owned();
+    git(&path, &["clone", "-q", "--bare", ".", &url]);
+    git(&path, &["remote", "add", "origin", &url]);
+    session(&mut stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    let fetched = |path: &std::path::Path| path.join(".git/FETCH_HEAD").exists();
+    let next = |stage: &mut Stage| {
+        let path = stage.path();
+        stage.window(|_, cx| Preferences::get(cx).repository(&path).next_fetch)
+    };
+    let now = || jiff::Timestamp::now().as_second();
+    let plan = |stage: &mut Stage, next| {
+        let path = stage.path();
+        stage.preferences(|preferences| {
+            let repository = preferences.repositories.entry(path).or_default();
+            repository.auto_fetch = Some(60);
+            repository.next_fetch = Some(next);
+        });
+    };
+    // Not yet.
+    plan(&mut stage, now() + 600);
+    stage.wait(35);
+    assert!(!fetched(&path), "the fetch did not wait");
+    // It was due while GitTree was closed.
+    plan(&mut stage, now() - 600);
+    stage.wait(35);
+    assert!(fetched(&path), "a missed fetch did not run");
+    assert!(next(&mut stage) > Some(now() + 3000));
+    // A failure is said, and the next try waits too.
+    std::fs::remove_dir_all(&server).unwrap();
+    let quiet = stage.shot("fetch-quiet");
+    plan(&mut stage, now() - 600);
+    stage.wait(35);
+    assert!(stage.shot("fetch-failed") != quiet, "nothing says it");
+    assert!(next(&mut stage) > Some(now() + 3000));
+
+    let mut shown = Vec::new();
+    for (name, package) in [
+        ("update-package", Package::Deb),
+        ("update-image", Package::AppImage),
+    ] {
+        for status in [UpdateStatus::Idle, UpdateStatus::Downloaded] {
+            let state = UpdateState {
+                status,
+                current: semver::Version::new(2, 0, 0),
+                available: Some(semver::Version::new(2, 1, 0)),
+                error: None,
+                package,
+            };
+            stage.window(|window, cx| {
+                app::service_event(ServiceEvent::Update(state), window, cx);
+            });
+        }
+        shown.push(stage.shot(name));
+        stage.window(|window, cx| menus::open_settings(Some("about"), window, cx));
+        stage.shot(&format!("{name}-about"));
+        stage.close_dialogs();
+    }
+    assert!(shown[0] != shown[1], "every package has the same button");
+}
+
 fn merge_and_conflicts() {
     let mut stage = Stage::new();
     let (source, target) = ("feature/palette".to_owned(), "main".to_owned());
@@ -408,6 +618,52 @@ fn pull_requests() {
         (&"feature/palette".into(), &"main".into())
     );
     stage.shot("pull-request-created");
+}
+
+/// Providers that cannot be used, a refused token, and rows from the keyboard.
+fn pull_request_accounts() {
+    let mut stage = Stage::new();
+    let url = "https://github.com/acme/gittree.git";
+    git(&stage.path(), &["remote", "add", "origin", url]);
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::PullRequests, window, cx);
+        session.refresh(None, window, cx);
+    });
+    let signed_out = stage.shot("pulls-before");
+    // GitLab, which no remote uses.
+    stage.click(440., 213.);
+    let chosen = stage.window(|_, cx| Preferences::get(cx).pull_request_provider.clone());
+    assert_eq!(chosen, None);
+    // Connect.
+    stage.click(860., 260.);
+    stage.shot("pulls-token");
+    stage.write("a-wrong-token");
+    stage.key("enter");
+    assert!(stage.shot("pulls-refused") != signed_out, "no reason");
+
+    stage.window(|_, cx| {
+        let hosting = Services::get(cx).hosting.clone();
+        hosting
+            .set_token(Provider::GitHub, "a-token-for-the-tests", None)
+            .unwrap();
+        Session::global(cx).update(cx, |_, cx| cx.emit(SessionEvent::Accounts));
+    });
+    let seen = Rc::new(Cell::new(0));
+    let number = seen.clone();
+    let listening = stage.window(|_, cx| {
+        cx.subscribe(&Session::global(cx), move |_, event, _| {
+            if let SessionEvent::Inspect(Target::PullRequest(_, pull)) = event {
+                number.set(pull.number);
+            }
+        })
+    });
+    stage.click(600., 325.);
+    assert_eq!(seen.get(), 42);
+    stage.key("tab");
+    stage.shot("pulls-focus");
+    stage.key("enter");
+    assert_eq!(seen.get(), 41, "Enter does not open the next row");
+    drop(listening);
 }
 
 fn comparisons() {

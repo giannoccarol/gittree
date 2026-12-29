@@ -8,8 +8,9 @@ GitTree legge le GitHub Releases, scarica il file adatto a come è stato install
 2. La prima verifica avviene dopo 15 secondi, quindi ogni sei ore.
 3. Una versione disponibile viene mostrata nella barra comandi.
 4. Il download parte soltanto dopo l’azione dell’utente.
-5. L’installazione richiede un secondo comando esplicito.
-6. Un file già scaricato e integro viene riutilizzato al controllo successivo.
+5. L’installazione richiede un secondo comando esplicito. Fanno eccezione AppImage e Windows: un aggiornamento scaricato e non ancora installato viene installato alla chiusura di GitTree, senza riavviarlo. Pacman, DEB e macOS non installano mai nulla alla chiusura.
+6. Un file già scaricato e integro viene riutilizzato al controllo successivo. Un pacchetto Pacman o DEB viene riproposto all’avvio anche senza rete.
+7. Se il programma su disco viene sostituito mentre GitTree è aperto, un avviso invita a riavviarlo.
 
 L’impronta SHA-256 pubblicata da GitHub viene verificata dopo il download e di nuovo subito prima dell’installazione.
 

@@ -7,7 +7,8 @@ use gittree_services::hosting::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, SharedString, Task, Window, div, px, relative,
+    AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Task, Window, div, px,
+    relative,
 };
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
@@ -25,8 +26,9 @@ use crate::session::Session;
 use crate::theme::{ActivePalette, RADIUS};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Question, Tone, badge, card, code, dropdown, empty_state, heading, loading,
-    notice, primary, secondary_text, small_icon_button, small_pill, toast, toast_error,
+    Disableable, Form, Question, Tone, Translated, badge, card, code, dropdown_with_reasons,
+    empty_state, heading, loading, notice, primary, secondary_text, small_icon_button, small_pill,
+    toast, toast_error,
 };
 use crate::work::Work;
 
@@ -59,7 +61,7 @@ impl PullRequestView {
         cx: &mut Context<Self>,
     ) -> Self {
         let body = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder(t("pullRequests.reviewPlaceholder"))
+            TextareaState::new(window, cx).translated("pullRequests.reviewPlaceholder", window, cx)
         });
         cx.subscribe_in(&body, window, |this: &mut Self, body, event, window, cx| {
             if !matches!(event, InputEvent::Change) {
@@ -377,13 +379,16 @@ impl PullRequestView {
                         branch = plan.local_branch
                     ),
                     action: t("common.continue"),
-                    danger: false,
+                    danger: true,
                 }
                 .ask(window, cx, move |window, cx| {
                     session.update(cx, |session, cx| {
-                        let done = t("branchMenu.operationComplete");
-                        session.git_done(done, window, cx, move |repository| {
-                            request(&remote, &pull, repository, true).map(drop)
+                        let checkout = move |repository: &Repository| {
+                            request(&remote, &pull, repository, true)
+                        };
+                        // Without a message: the name of the branch says enough.
+                        session.git(window, cx, checkout, |session, _, window, cx| {
+                            session.refresh(None, window, cx);
                         });
                     });
                 });
@@ -408,10 +413,12 @@ impl PullRequestView {
             source = pull.source,
             target = pull.target
         );
-        let mergeable = match detail.mergeability {
-            Mergeability::Ready => Some(("pullRequests.mergeReady", Tone::Success)),
-            Mergeability::Blocked => Some(("pullRequests.mergeBlocked", Tone::Warning)),
-            Mergeability::Unknown | Mergeability::Conflicts => None,
+        let (mergeable, tone) = match detail.mergeability {
+            Mergeability::Ready => ("pullRequests.mergeReady", Tone::Success),
+            Mergeability::Blocked | Mergeability::Conflicts => {
+                ("pullRequests.mergeBlocked", Tone::Warning)
+            }
+            Mergeability::Unknown => ("pullRequests.mergeUnknown", Tone::Neutral),
         };
         let reviewers = detail.reviewers.iter().map(|reviewer| {
             let (name, tone) = match reviewer.verdict {
@@ -441,7 +448,7 @@ impl PullRequestView {
                         cx,
                     ))
                     .child(badge(route, Tone::Info, cx).max_w_full().truncate())
-                    .children(mergeable.map(|(key, tone)| badge(t(key), tone, cx)))
+                    .child(badge(t(mergeable), tone, cx))
                     .child(badge(
                         tr!("pullRequests.checksCount", count = count),
                         checks,
@@ -504,10 +511,7 @@ impl PullRequestView {
             .child(heading(tr!("pullRequests.filesCount", count = count)).text_size(px(13.)))
             .child(
                 h_flex()
-                    .id("pull-request-files")
                     .flex_wrap()
-                    .max_h(px(140.))
-                    .overflow_y_scroll()
                     .gap(px(6.))
                     .children(chips)
                     .when(files.has_more, |this| {
@@ -581,13 +585,15 @@ impl PullRequestView {
                     h_flex()
                         .justify_end()
                         .gap(px(8.))
-                        .child(
-                            small_pill(("reply", index), t("pullRequests.reply")).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    this.reply(&answered, window, cx);
-                                }),
-                            ),
-                        )
+                        .when(!thread.system, |this| {
+                            this.child(
+                                small_pill(("reply", index), t("pullRequests.reply")).on_click(
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.reply(&answered, window, cx);
+                                    }),
+                                ),
+                            )
+                        })
                         .when(thread.resolvable, |this| {
                             let key = match thread.resolved {
                                 true => "pullRequests.reopen",
@@ -612,26 +618,31 @@ impl PullRequestView {
     fn composer(&self, detail: &PullRequestDetail, cx: &mut Context<Self>) -> Div {
         let p = *cx.palette();
         let requests = detail.capabilities.request_changes;
-        let mut events = vec![
-            (ReviewEvent::Comment, t("pullRequests.comment")),
-            (ReviewEvent::Approve, t("pullRequests.approve")),
-        ];
-        if requests {
-            events.push((
+        let in_browser = t("pullRequests.gitlabRequestChanges");
+        let events = vec![
+            (ReviewEvent::Comment, t("pullRequests.comment"), None),
+            (ReviewEvent::Approve, t("pullRequests.approve"), None),
+            (
                 ReviewEvent::RequestChanges,
                 t("pullRequests.requestChanges"),
-            ));
-        }
-        let event = events.iter().find(|(event, _)| *event == self.draft.event);
-        let event = event.map_or(ReviewEvent::Comment, |(event, _)| *event);
+                (!requests).then(|| in_browser.clone()),
+            ),
+        ];
+        let event = match self.draft.event {
+            ReviewEvent::RequestChanges if !requests => ReviewEvent::Comment,
+            event => event,
+        };
+        let repository = &self.hosted.repository;
+        let url = repository.pull_request_url(detail.summary.number);
         let this = cx.weak_entity();
-        let choose = dropdown("review-event", events, &event, move |event, window, cx| {
+        let chosen = move |event, window: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 this.draft.event = event;
                 this.save(window, cx);
                 cx.notify();
             });
-        });
+        };
+        let choose = dropdown_with_reasons("review-event", events, &event, chosen);
         let pending = |id: (&'static str, usize), place: String, body: &str| {
             let (kind, index) = id;
             h_flex()
@@ -699,15 +710,17 @@ impl PullRequestView {
             )
             .children(pending)
             .child(choose)
-            .when(!requests, |this| {
-                this.child(
-                    secondary_text(t("pullRequests.gitlabRequestChanges"), cx).text_size(px(11.)),
-                )
-            })
             .child(
                 h_flex()
                     .justify_end()
                     .gap(px(8.))
+                    .when(!requests, |this| {
+                        this.child(
+                            small_pill("review-in-browser", t("pullRequests.openInBrowser"))
+                                .tooltip(in_browser)
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    })
                     .child(
                         secondary_text(tr!("pullRequests.inlineCount", count = count), cx)
                             .text_size(px(11.)),

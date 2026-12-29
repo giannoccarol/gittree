@@ -29,9 +29,9 @@ use crate::session::{RemoteAction, Screen, Session, SessionEvent};
 use crate::theme::{ActivePalette, RADIUS_PANEL, RADIUS_SMALL, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, MENU_REM, Question, Tone, WithRem, badge, caret, counter, danger_item, hint,
-    icon_button, menu_item, menu_open, note_menu, search_field, small_icon_button, small_pill,
-    title_block, toast, turning,
+    Disableable, MENU_REM, Question, Tone, Translated, WithRem, badge, caret, counter, danger_item,
+    hint, icon_button, menu_item, menu_open, note_menu, search_field, small_icon_button,
+    small_pill, title_block, toast, turning,
 };
 use crate::work::Work;
 
@@ -134,9 +134,8 @@ impl Sidebar {
             }
         })
         .detach();
-        let mut field = |hint: &str| {
-            let hint = t(hint);
-            let filter = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+        let mut field = |hint: &'static str| {
+            let filter = cx.new(|cx| InputState::new(window, cx).translated(hint, window, cx));
             cx.subscribe(&filter, |this: &mut Self, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.rebuild(cx);

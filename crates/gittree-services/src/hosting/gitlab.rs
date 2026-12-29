@@ -103,7 +103,7 @@ impl Adapter for GitLab {
 
     fn files(&self, api: &Api, number: u64, page: u32) -> Result<Page<PullRequestFile>> {
         let answer = api.get(&format!(
-            "/merge_requests/{number}/diffs?per_page=50&page={page}"
+            "/merge_requests/{number}/diffs?per_page=100&page={page}"
         ))?;
         let items = list(&answer.data, "")?.iter().map(file).collect();
         Ok(Page {
@@ -274,11 +274,8 @@ fn file(file: &Value) -> PullRequestFile {
 
 /// None for the events GitLab writes itself, such as "added 1 commit".
 fn thread(discussion: &Value) -> Option<ReviewThread> {
-    let notes: Vec<&Value> = items(&discussion["notes"])
-        .iter()
-        .filter(|note| note["system"] != true)
-        .collect();
-    let start = *notes.first()?;
+    let notes = items(&discussion["notes"]);
+    let start = notes.first()?;
     let position = &start["position"];
     let mut resolvable = notes
         .iter()
@@ -291,6 +288,7 @@ fn thread(discussion: &Value) -> Option<ReviewThread> {
         line: position["new_line"]
             .as_u64()
             .or_else(|| position["old_line"].as_u64()),
+        system: start["system"] == true,
         resolvable: resolvable.peek().is_some(),
         resolved: resolvable.peek().is_some() && resolvable.all(|note| note["resolved"] == true),
         comments: notes

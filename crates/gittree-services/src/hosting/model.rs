@@ -192,6 +192,8 @@ pub struct ReviewThread {
     pub comment_id: Option<u64>,
     pub path: Option<String>,
     pub line: Option<u64>,
+    /// An event the provider wrote by itself: nobody can answer it.
+    pub system: bool,
     pub resolvable: bool,
     pub resolved: bool,
     pub comments: Vec<Comment>,

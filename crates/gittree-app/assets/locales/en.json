@@ -540,6 +540,7 @@
     "connectFirst": "Connect {{provider}} to see its pull requests",
     "mergeReady": "Ready to merge",
     "mergeBlocked": "Merge blocked",
+    "mergeUnknown": "Merge status unknown",
     "checksCount_one": "{{count}} check",
     "filesCount_one": "{{count}} changed file",
     "discussionsCount_one": "{{count}} discussion",
@@ -941,7 +942,7 @@
     "manualReady": "Update downloaded. Install the new package from the release page.",
     "installPackage": "Install update",
     "cachedReady": "Update downloaded. Install it with your system package manager.",
-    "staleInstall": "GitTree {{running}} is running but {{installed}} is installed. Restart to load the new version.",
+    "staleInstall": "GitTree {{running}} is still running, but another version was installed. Restart to load it.",
     "failed": "Update failed: {{error}}"
   },
   "feedback": {

@@ -62,7 +62,15 @@ impl Adapter for Azure {
             let threads = get(api, &format!("/pullrequests/{number}/threads"));
             (threads, changes.join().expect("a request thread panicked"))
         });
-        let (files, head) = changes?;
+        // Without them the rest of the pull request is still worth reading.
+        let (files, head) = changes.unwrap_or_else(|error| {
+            log::warn!("Could not read the files of pull request {number}: {error}");
+            <_>::default()
+        });
+        let threads = threads.unwrap_or_else(|error| {
+            log::warn!("Could not read the discussions of pull request {number}: {error}");
+            Value::Null
+        });
         let mut summary = summary(&pull, &api.viewer);
         if summary.head.is_empty() {
             summary.head = head;
@@ -93,10 +101,7 @@ impl Adapter for Azure {
                 items: files,
                 has_more: false,
             },
-            threads: items(&threads?["value"])
-                .iter()
-                .filter_map(thread)
-                .collect(),
+            threads: items(&threads["value"]).iter().filter_map(thread).collect(),
         })
     }
 
@@ -274,13 +279,14 @@ fn is_user(user: &User, identity: &Value) -> bool {
         })
 }
 
-/// None for the events Azure DevOps writes itself.
+/// None when every comment was deleted.
 fn thread(thread: &Value) -> Option<ReviewThread> {
     let comments: Vec<&Value> = items(&thread["comments"])
         .iter()
-        .filter(|comment| text(comment, "/commentType") != "system" && comment["isDeleted"] != true)
+        .filter(|comment| comment["isDeleted"] != true)
         .collect();
     let start = *comments.first()?;
+    let system = text(start, "/commentType") == "system";
     let path = text(thread, "/threadContext/filePath").trim_start_matches('/');
     let line = |side: &str| thread["threadContext"][side]["line"].as_u64();
     Some(ReviewThread {
@@ -288,7 +294,8 @@ fn thread(thread: &Value) -> Option<ReviewThread> {
         comment_id: start["id"].as_u64(),
         path: Some(path.to_owned()).filter(|path| !path.is_empty()),
         line: line("rightFileEnd").or_else(|| line("leftFileEnd")),
-        resolvable: true,
+        system,
+        resolvable: !system,
         resolved: matches!(
             text(thread, "/status"),
             "closed" | "fixed" | "wontFix" | "byDesign"

@@ -541,7 +541,7 @@ impl Shell {
     }
 
     fn update_button(&self, cx: &App) -> Option<AnyElement> {
-        use gittree_services::updates::{Package, UpdateStatus};
+        use gittree_services::updates::UpdateStatus;
         let state = &self.session.read(cx).update;
         let (name, label) = match &state.status {
             UpdateStatus::Available => ("download-simple", new_version(state)),
@@ -549,10 +549,7 @@ impl Shell {
                 "circle-notch",
                 tr!("updates.downloading", progress = progress),
             ),
-            UpdateStatus::Downloaded => match state.package {
-                Package::Pacman | Package::Deb => ("package", t("updates.installPackage")),
-                _ => ("arrows-clockwise", t("updates.restart")),
-            },
+            UpdateStatus::Downloaded => super::menus::update_action(state.package),
             UpdateStatus::Installing => ("circle-notch", t("updates.installing")),
             _ => return None,
         };

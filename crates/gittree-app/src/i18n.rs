@@ -1,6 +1,6 @@
 //! English and Italian texts.
 
-use gpui::{App, SharedString};
+use gpui::{App, Global, SharedString};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -45,10 +45,17 @@ pub fn language() -> Language {
     }
 }
 
+/// Tells the views when the language changes. They read the texts again at each
+/// drawing, so it is only for what keeps one.
+pub struct ActiveLanguage;
+
+impl Global for ActiveLanguage {}
+
 pub fn set_language(language: Language, cx: &mut App) {
     let italian = language == Language::Italian;
     ITALIAN_ACTIVE.store(italian, Ordering::Relaxed);
     gpui_component::set_locale(if italian { "it" } else { "en" });
+    cx.set_global(ActiveLanguage);
     cx.refresh_windows();
 }
 

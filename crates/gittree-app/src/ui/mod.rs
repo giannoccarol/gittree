@@ -6,20 +6,23 @@ mod grip;
 mod menu;
 mod picker;
 mod scroll;
+mod translated;
 
 pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip};
 pub use menu::{
-    MENU_REM, WithRem, danger_item, menu_choice, menu_icon, menu_item, menu_open, menu_words,
-    note_menu,
+    MENU_REM, WithRem, blocked_choice, danger_item, menu_choice, menu_icon, menu_item, menu_open,
+    menu_words, note_menu,
 };
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
+pub use translated::Translated;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, App, Context, Div, ElementId, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, div, px, relative,
+    Anchor, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Div, ElementId, Entity,
+    FocusHandle, Focusable, FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, div,
+    px, relative,
 };
 use gpui_component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -40,6 +43,17 @@ use crate::i18n::t;
 use crate::theme::{ActivePalette, RADIUS, RADIUS_PANEL, mono};
 
 const PILL: ButtonRounded = ButtonRounded::Size(px(999.));
+
+/// A row or a card that Tab reaches and that Enter and Space press, like a
+/// button. The mark is only there for who moves with the keyboard.
+pub fn reachable(element: Stateful<Div>, cx: &App) -> Stateful<Div> {
+    let ring = BoxShadow::new(px(0.), px(0.), cx.palette().border_focus)
+        .spread_radius(px(2.))
+        .inset();
+    element
+        .tab_index(0)
+        .focus_visible(move |style| style.shadow(vec![ring]))
+}
 
 /// Icons take three quarters of the size of their button.
 const fn icon_size(size: f32) -> Size {
@@ -171,9 +185,28 @@ pub fn dropdown<T: Clone + PartialEq + 'static>(
     selected: &T,
     on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
 ) -> impl IntoElement {
+    dropdown_with_reasons(
+        id,
+        options
+            .into_iter()
+            .map(|(value, label)| (value, label, None))
+            .collect(),
+        selected,
+        on_change,
+    )
+}
+
+/// Like [`dropdown`]. An option with a reason cannot be chosen, and shows it
+/// under the pointer.
+pub fn dropdown_with_reasons<T: Clone + PartialEq + 'static>(
+    id: impl Into<ElementId>,
+    options: Vec<(T, SharedString, Option<SharedString>)>,
+    selected: &T,
+    on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
     let selected = selected.clone();
-    let label = options.iter().find(|(value, _)| *value == selected);
-    let label = label.map(|(_, label)| label.clone()).unwrap_or_default();
+    let label = options.iter().find(|(value, ..)| *value == selected);
+    let label = label.map(|(_, label, _)| label.clone()).unwrap_or_default();
     button(id)
         .secondary()
         .rounded(PILL)
@@ -193,7 +226,10 @@ pub fn dropdown<T: Clone + PartialEq + 'static>(
         )
         .dropdown_menu(move |menu, _, _| {
             let menu = menu.scrollable(true).max_h(px(320.));
-            options.iter().fold(menu, |menu, (value, label)| {
+            options.iter().fold(menu, |menu, (value, label, blocked)| {
+                if let Some(reason) = blocked {
+                    return menu.item(blocked_choice(label.clone(), reason.clone()));
+                }
                 let (on_change, chosen) = (on_change.clone(), value.clone());
                 let entry = menu_choice(label.clone(), *value == selected);
                 menu.item(
@@ -270,6 +306,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
             .h(px(height))
             .px(px(if small { 12. } else { 16. }))
             .when(selected, |this| this.bg(p.surface_primary).shadow_xs())
+            .disabled(option.disabled)
             .aria_selected(selected)
             .accessibility_label(option.label.clone())
             .disabled(option.disabled)
@@ -279,10 +316,10 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
                     .gap(px(6.))
                     .text_size(px(if small { 11. } else { 12. }))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if selected {
-                        p.text_primary
-                    } else {
-                        p.text_secondary
+                    .text_color(match (option.disabled, selected) {
+                        (true, _) => p.text_tertiary,
+                        (false, true) => p.text_primary,
+                        (false, false) => p.text_secondary,
                     })
                     .children(option.icon.map(|name| icon(name).size(px(16.))))
                     .child(option.label)
@@ -585,8 +622,7 @@ pub fn search_field(
 /// A switch that is on or off.
 pub fn switch(id: impl Into<ElementId>, on: bool, label: SharedString, cx: &App) -> Stateful<Div> {
     let p = *cx.palette();
-    h_flex()
-        .id(id)
+    reachable(h_flex().id(id), cx)
         .role(gpui::Role::Switch)
         .aria_label(label)
         .aria_toggled(if on {

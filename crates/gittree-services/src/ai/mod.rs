@@ -221,13 +221,18 @@ impl AiService {
         parse_text(&self.ask(&prompt)?, 256)
     }
 
-    /// Asks for one word. Returns the answer.
-    pub fn test_connection(&self) -> Result<String> {
-        Ok(shorten(self.ask("Reply with exactly: OK")?.trim(), 120))
+    /// Asks for one word with settings that may not be saved yet. Returns the
+    /// answer.
+    pub fn test_connection(&self, settings: AiSettings) -> Result<String> {
+        let answer = self.ask_with(&settings.validated()?, "Reply with exactly: OK")?;
+        Ok(shorten(answer.trim(), 120))
     }
 
     fn ask(&self, prompt: &str) -> Result<String> {
-        let settings = self.settings();
+        self.ask_with(&self.settings(), prompt)
+    }
+
+    fn ask_with(&self, settings: &AiSettings, prompt: &str) -> Result<String> {
         if settings.provider == AiProvider::OpenCode {
             return opencode::ask(prompt, &settings.model);
         }
@@ -238,7 +243,7 @@ impl AiService {
             AiProvider::Anthropic => {
                 providers::anthropic(&*self.http, &key, &settings.model, prompt)
             }
-            _ => providers::openai(&*self.http, &settings, &key, prompt),
+            _ => providers::openai(&*self.http, settings, &key, prompt),
         }
     }
 

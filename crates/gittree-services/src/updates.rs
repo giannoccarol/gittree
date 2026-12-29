@@ -2,6 +2,7 @@
 
 use gittree_core::{Error, Result};
 use semver::Version;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -48,6 +49,17 @@ impl Package {
             Some("deb") => Self::Deb,
             _ => Self::Unknown,
         }
+    }
+
+    /// Whether a downloaded update goes in place by itself when GitTree is
+    /// closed. The others need a password or the hand of the user.
+    pub fn installs_on_quit(self) -> bool {
+        matches!(self, Self::AppImage | Self::WindowsInstaller)
+    }
+
+    /// Whether the package manager of the system installs the update.
+    pub fn is_system_package(self) -> bool {
+        matches!(self, Self::Pacman | Self::Deb)
     }
 
     /// Whether a release file is for this package and processor.
@@ -111,12 +123,21 @@ pub enum Next {
     Continue,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Asset {
     name: String,
     url: String,
     sha256: String,
 }
+
+/// Kept beside a downloaded package, to offer it again without the network.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    version: String,
+    asset: Asset,
+}
+
+const SAVED: &str = "update.json";
 
 pub struct UpdateService {
     http: Arc<dyn HttpClient>,
@@ -128,6 +149,8 @@ pub struct UpdateService {
 struct Inner {
     state: UpdateState,
     asset: Option<Asset>,
+    /// The user asked for the download and has not started the installation.
+    on_quit: bool,
 }
 
 impl UpdateService {
@@ -151,7 +174,11 @@ impl UpdateService {
             error: None,
             package,
         };
-        let inner = Mutex::new(Inner { state, asset: None });
+        let inner = Mutex::new(Inner {
+            state,
+            asset: None,
+            on_quit: false,
+        });
         Self {
             http,
             cache: cache.into(),
@@ -162,6 +189,35 @@ impl UpdateService {
 
     pub fn state(&self) -> UpdateState {
         self.inner().state.clone()
+    }
+
+    /// Offers again a system package that was downloaded and not installed.
+    pub fn restore(&self) {
+        let state = self.state();
+        if state.status != UpdateStatus::Idle || !state.package.is_system_package() {
+            return;
+        }
+        let Ok(bytes) = fs::read(self.cache.join(SAVED)) else {
+            return;
+        };
+        let saved = serde_json::from_slice::<Saved>(&bytes).ok();
+        let usable = saved.and_then(|Saved { version, asset }| {
+            let version = Version::parse(&version).ok()?;
+            let fits = version > state.current
+                && is_plain(&asset.name)
+                && checksum(&self.cache.join(&asset.name)).is_ok_and(|sum| sum == asset.sha256);
+            fits.then_some((version, asset))
+        });
+        let Some((version, asset)) = usable else {
+            // Installed in the meantime, or damaged.
+            let _ = fs::remove_dir_all(&self.cache);
+            return;
+        };
+        self.inner().asset = Some(asset);
+        self.change(|state| {
+            state.status = UpdateStatus::Downloaded;
+            state.available = Some(version);
+        });
     }
 
     /// Asks GitHub for a newer version. Does nothing while an update is being
@@ -230,8 +286,7 @@ impl UpdateService {
             .unwrap_or_default();
         let asset = assets.iter().find_map(|asset| {
             let name = asset["name"].as_str()?;
-            let plain = !name.contains(['/', '\\']) && !name.starts_with(['.', '-']);
-            let wanted = plain && package.matches(name, std::env::consts::ARCH);
+            let wanted = is_plain(name) && package.matches(name, std::env::consts::ARCH);
             wanted.then_some(Asset {
                 name: name.to_owned(),
                 url: asset["browser_download_url"].as_str()?.to_owned(),
@@ -257,6 +312,7 @@ impl UpdateService {
         let Some(asset) = asset else { return Ok(false) };
         self.change(|state| (state.status, state.error) = (UpdateStatus::Downloading(0), None));
         let result = self.fetch(&asset);
+        self.inner().on_quit = result.is_ok();
         self.change(|state| match &result {
             Ok(()) => state.status = UpdateStatus::Downloaded,
             Err(error) => {
@@ -295,6 +351,21 @@ impl UpdateService {
             ));
         }
         fs::rename(&partial, self.cache.join(&asset.name))?;
+        let UpdateState {
+            available, package, ..
+        } = self.state();
+        if let Some(version) = available.filter(|_| package.is_system_package()) {
+            let saved = Saved {
+                version: version.to_string(),
+                asset: asset.clone(),
+            };
+            let written = serde_json::to_vec(&saved)
+                .map_err(std::io::Error::from)
+                .and_then(|json| fs::write(self.cache.join(SAVED), json));
+            if let Err(error) = written {
+                log::warn!("Could not remember the downloaded update: {error}");
+            }
+        }
         Ok(())
     }
 
@@ -302,14 +373,15 @@ impl UpdateService {
     /// system where one is needed.
     pub fn install(&self) -> Result<Next> {
         let (package, asset) = {
-            let inner = self.inner();
+            let mut inner = self.inner();
+            inner.on_quit = false;
             let ready = inner.state.status == UpdateStatus::Downloaded;
             let asset = inner.asset.clone().filter(|_| ready);
             let asset = asset.ok_or_else(|| Error::rejected("No downloaded update is ready"))?;
             (inner.state.package, asset)
         };
         self.change(|state| (state.status, state.error) = (UpdateStatus::Installing, None));
-        let result = self.run_installer(package, &asset);
+        let result = self.run_installer(package, &asset, false);
         self.change(|state| {
             state.status = UpdateStatus::Downloaded;
             state.error = result.as_ref().err().map(ToString::to_string);
@@ -317,7 +389,25 @@ impl UpdateService {
         result
     }
 
-    fn run_installer(&self, package: Package, asset: &Asset) -> Result<Next> {
+    /// Puts the update in place while GitTree is closing, without a question
+    /// and without opening it again. True when there was one to install.
+    pub fn install_on_quit(&self) -> Result<bool> {
+        let Some((package, asset)) = self.take_for_quit() else {
+            return Ok(false);
+        };
+        self.run_installer(package, &asset, true).map(|_| true)
+    }
+
+    fn take_for_quit(&self) -> Option<(Package, Asset)> {
+        let mut inner = self.inner();
+        let wanted = std::mem::take(&mut inner.on_quit)
+            && inner.state.status == UpdateStatus::Downloaded
+            && inner.state.package.installs_on_quit();
+        let asset = inner.asset.clone().filter(|_| wanted)?;
+        Some((inner.state.package, asset))
+    }
+
+    fn run_installer(&self, package: Package, asset: &Asset, silent: bool) -> Result<Next> {
         let file = self.cache.join(&asset.name);
         // The file may have changed since the download.
         if checksum(&file)? != asset.sha256 {
@@ -356,7 +446,11 @@ impl UpdateService {
                 Ok(Next::Restart(target))
             }
             Package::WindowsInstaller => {
-                start(&file, &["--updated"])?;
+                let arguments: &[&str] = match silent {
+                    true => &["--updated", "/S"],
+                    false => &["--updated"],
+                };
+                start(&file, arguments)?;
                 Ok(Next::Quit)
             }
             Package::DiskImage => {
@@ -379,6 +473,11 @@ impl UpdateService {
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// A name that stays in its folder and is no option for an installer.
+fn is_plain(name: &str) -> bool {
+    !name.contains(['/', '\\']) && !name.starts_with(['.', '-'])
 }
 
 /// Arguments for `pkexec`, before the package file.
@@ -520,6 +619,9 @@ mod tests {
             asset(format!("GitTree-linux-{arch}.deb")),
             asset("GitTree-linux-mips.pacman".into()),
             asset(format!("GitTree-linux-{arch}.pacman")),
+            asset(format!("GitTree-linux-{arch}.AppImage")),
+            asset(format!("GitTree-win-{arch}.exe")),
+            asset(format!("GitTree-mac-{arch}.dmg")),
         ] })
     }
 
@@ -605,6 +707,65 @@ mod tests {
                 .contains("damaged")
         );
         assert!(service.state().error.is_some());
+    }
+
+    #[test]
+    fn a_downloaded_package_is_offered_again_without_the_network() {
+        let again = |fixture: &Fixture, current: Version, package| {
+            let service = UpdateService::new(
+                Arc::new(FakeHttp::new(|_| answer(500, "offline"))),
+                fixture.directory.path().join("updates"),
+                current,
+                package,
+                true,
+                |_| {},
+            );
+            service.restore();
+            service
+        };
+        let fixture = fixture(Package::Deb, json!([release("v1.3.0", &digest())]));
+        // Nothing was downloaded yet.
+        let service = again(&fixture, Version::new(1, 2, 0), Package::Deb);
+        assert_eq!(service.state().status, UpdateStatus::Idle);
+        fixture.service.check().unwrap();
+        fixture.service.download().unwrap();
+
+        let service = again(&fixture, Version::new(1, 2, 0), Package::Deb);
+        assert_eq!(service.state().status, UpdateStatus::Downloaded);
+        assert_eq!(service.state().available, Some(Version::new(1, 3, 0)));
+        // The next check leaves it there.
+        service.check().unwrap();
+        assert_eq!(service.state().status, UpdateStatus::Downloaded);
+
+        // Installed in the meantime: the file is of no use any more.
+        let service = again(&fixture, Version::new(1, 3, 0), Package::Deb);
+        assert_eq!(service.state().status, UpdateStatus::Idle);
+        assert!(!fixture.directory.path().join("updates").exists());
+    }
+
+    #[test]
+    fn only_a_download_of_this_session_is_installed_on_quit() {
+        for (package, expected) in [
+            (Package::AppImage, true),
+            (Package::WindowsInstaller, true),
+            (Package::Pacman, false),
+            (Package::Deb, false),
+            (Package::DiskImage, false),
+        ] {
+            let Fixture { service, .. } = fixture(package, json!([release("v1.3.0", &digest())]));
+            service.check().unwrap();
+            assert!(service.take_for_quit().is_none());
+            service.download().unwrap();
+            assert_eq!(service.take_for_quit().is_some(), expected, "{package:?}");
+            // Once.
+            assert!(service.take_for_quit().is_none());
+
+            // Found on the disk, but nobody asked for it this time.
+            service.change(|state| state.status = UpdateStatus::Idle);
+            service.check().unwrap();
+            assert_eq!(service.state().status, UpdateStatus::Downloaded);
+            assert!(service.take_for_quit().is_none());
+        }
     }
 
     #[test]
