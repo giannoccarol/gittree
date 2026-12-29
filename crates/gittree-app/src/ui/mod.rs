@@ -15,8 +15,8 @@ mod translated;
 pub use button::Button;
 pub use check::Check;
 pub use dialog::{
-    FRAME, Question, buttons, first_focus, framed, page_head, show_view, show_wide, topic,
-    wide_foot, wide_frame, wide_head, window_title,
+    FRAME, Question, buttons, dialog_frame, first_focus, framed, page_head, show_view, show_wide,
+    topic, wide_foot, wide_frame, wide_head, window_title,
 };
 pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip};
@@ -280,6 +280,7 @@ pub struct Segment<T> {
     count: usize,
     hint: Option<SharedString>,
     disabled: bool,
+    small: bool,
 }
 
 impl<T> Segment<T> {
@@ -291,6 +292,7 @@ impl<T> Segment<T> {
             count: 0,
             hint: None,
             disabled: false,
+            small: false,
         }
     }
 
@@ -302,6 +304,12 @@ impl<T> Segment<T> {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Smaller text with less room, in buttons as high as the others.
+    pub fn small(mut self) -> Self {
+        self.small = true;
         self
     }
 
@@ -326,7 +334,8 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     cx: &App,
 ) -> Stateful<Div> {
     let p = cx.palette();
-    let small = options_are_small(height);
+    let options: Vec<_> = options.into_iter().collect();
+    let small = height <= 24. || options.iter().any(|option| option.small);
     let buttons = options.into_iter().enumerate().map(|(index, option)| {
         let on_change = on_change.clone();
         let value = option.value;
@@ -337,7 +346,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
             .flex_grow(1.)
             .h(px(height))
             .px(px(if small { 12. } else { 16. }))
-            .gap(px(if height > 30. { 8. } else { 6. }))
+            .gap(px(if height >= 26. { 8. } else { 6. }))
             .raised(selected)
             .when(selected, |this| {
                 this.bg(p.surface_primary).text_color(p.text_primary)
@@ -365,10 +374,6 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         .border_color(p.border_subtle)
         .bg(p.surface_secondary)
         .children(buttons)
-}
-
-fn options_are_small(height: f32) -> bool {
-    height <= 24.
 }
 
 pub fn counter(count: usize, cx: &App) -> impl IntoElement + use<> {
@@ -707,21 +712,24 @@ pub fn switch(id: impl Into<ElementId>, on: bool, label: SharedString, cx: &App)
         .px(px(3.))
         .rounded_full()
         .border_1()
-        .border_color(p.border_default)
-        .bg(if on {
-            p.primary_soft
-        } else {
-            p.surface_tertiary
+        .border_color(match (on, p.dark) {
+            (true, _) => p.primary_muted,
+            (false, true) => p.border_strong,
+            (false, false) => p.border_default,
+        })
+        .bg(match (on, p.dark) {
+            (true, _) => p.primary_soft,
+            (false, true) => p.surface_active,
+            (false, false) => p.surface_tertiary,
         })
         .when(on, |this| this.justify_end())
         .cursor_pointer()
         .hover(move |style| style.border_color(p.border_strong))
-        .child(
-            div()
-                .size(px(16.))
-                .rounded_full()
-                .bg(if on { p.primary } else { p.text_tertiary }),
-        )
+        .child(div().size(px(16.)).rounded_full().bg(match (on, p.dark) {
+            (true, _) => p.primary,
+            (false, true) => p.text_secondary,
+            (false, false) => p.text_tertiary,
+        }))
 }
 
 /// The height of an input: its own `h` is only for the ones with many lines.
@@ -764,6 +772,9 @@ pub fn text_area(
         // The border of the library changes with the keyboard.
         .bordered(false)
         .border_1()
+        // The editor has room of its own, but less than 1.x.
+        .px(px(2.))
+        .py(px(4.))
         .rounded(RADIUS_SMALL)
         .bg(p.surface_input)
         .font_family(FONT_BUTTON)
@@ -798,7 +809,8 @@ pub fn picker_field(
     let p = cx.palette();
     let select = Select::new(picker)
         .appearance(false)
-        .icon(icon("caret-down"))
+        // The library draws it in its own color.
+        .icon(gpui_component::Icon::empty())
         .accessibility_label(label)
         .h(px(36.))
         .pl(px(16.))
@@ -810,7 +822,15 @@ pub fn picker_field(
         .border_1()
         .border_color(p.border_default)
         .bg(p.surface_input)
-        .child(select);
+        .child(select)
+        .child(
+            h_flex()
+                .absolute()
+                .right(px(7.))
+                .top_0()
+                .bottom_0()
+                .child(icon("caret-down").size(px(12.))),
+        );
     ringed(field, radius, &picker.focus_handle(cx), window, cx)
 }
 

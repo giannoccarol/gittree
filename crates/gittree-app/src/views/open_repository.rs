@@ -487,6 +487,7 @@ impl Render for Scan {
                         let (path, known) = (found.path.clone(), found.known);
                         h_flex()
                             .id(("found", row))
+                            .w_full()
                             .h(px(54.))
                             .px(px(20.))
                             .gap(px(12.))
@@ -536,7 +537,11 @@ impl Render for Scan {
                                     ),
                             )
                             .when(found.known, |this| {
-                                this.child(badge(t("discovery.alreadyAdded"), Tone::Neutral, cx))
+                                this.child(
+                                    badge(t("discovery.alreadyAdded"), Tone::Neutral, cx)
+                                        .bg(gpui::transparent_black())
+                                        .text_color(p.text_tertiary),
+                                )
                             })
                     })
                     .collect::<Vec<_>>()

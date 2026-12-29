@@ -88,6 +88,11 @@ pub fn short_hash(hash: &str) -> &str {
     hash.get(..7).unwrap_or(hash)
 }
 
+/// A little longer, over the dialogs about one commit.
+pub fn title_hash(hash: &str) -> &str {
+    hash.get(..8).unwrap_or(hash)
+}
+
 pub fn file_name(path: &str) -> &str {
     path.trim_end_matches('/')
         .rsplit('/')

@@ -21,7 +21,7 @@ use super::inspector::Inspector;
 use super::new_pull_request::{self, NewRequest};
 use super::pull_requests;
 use super::shell::{can_leave, window_buttons};
-use crate::format::{error_text, short_hash, split_remote};
+use crate::format::{error_text, short_hash, split_remote, title_hash};
 use crate::frame;
 use crate::i18n::{language, t};
 use crate::naming::next_tag;
@@ -732,7 +732,7 @@ pub fn create_tag(hash: String, window: &mut Window, cx: &mut App) {
     let form = Form::new(t("commitMenu.createTagTitle"))
         .about_commit()
         .icon("tag")
-        .eyebrow(short_hash(&hash).to_owned());
+        .eyebrow(title_hash(&hash).to_owned());
     let form = match latest {
         Some(latest) => form.last(t("commitMenu.lastTag"), latest),
         None => form,
@@ -776,7 +776,7 @@ pub fn show_commit(hash: String, window: &mut Window, cx: &mut App) {
 
 fn explain_commit(hash: String, window: &mut Window, cx: &mut App) {
     let ai = Services::get(cx).ai.clone();
-    let caption = short_hash(&hash).to_owned();
+    let caption = title_hash(&hash).to_owned();
     dialogs::explain(
         caption,
         t("commitMenu.aiExplaining"),

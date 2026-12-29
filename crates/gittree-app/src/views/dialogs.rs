@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::assets::icon;
-use crate::format::short_hash;
+use crate::format::{short_hash, title_hash};
 use crate::i18n::t;
 use crate::naming::{BranchType, Flow, finish_flow, slug};
 use crate::session::Session;
@@ -394,8 +394,8 @@ impl Render for GitFlow {
             "gitflow-tabs",
             26.,
             [
-                Segment::new(false, t("gitflow.startTab")),
-                Segment::new(true, t("gitflow.finishTab")),
+                Segment::new(false, t("gitflow.startTab")).small(),
+                Segment::new(true, t("gitflow.finishTab")).small(),
             ],
             self.finishing,
             move |finishing, _, cx| {
@@ -642,7 +642,7 @@ impl Render for DeleteTags {
         });
         let rows: Vec<_> = rows.collect();
         v_flex()
-            .child(eyebrow(short_hash(&self.hash).to_uppercase(), cx))
+            .child(eyebrow(title_hash(&self.hash).to_uppercase(), cx))
             .child(window_title(t("commitMenu.deleteTagTitle")))
             .child(
                 v_flex()
@@ -802,7 +802,7 @@ impl Render for CheckoutFile {
         let rows = self.visible.len() as f32 * (34. + ITEM_GAP) - ITEM_GAP;
         let height = if rows > 0. { rows.min(280.) } else { 148. };
         v_flex()
-            .child(eyebrow(short_hash(&self.hash).to_uppercase(), cx))
+            .child(eyebrow(title_hash(&self.hash).to_uppercase(), cx))
             .child(window_title(t("commitMenu.checkoutFileTitle")))
             .child(
                 div()
