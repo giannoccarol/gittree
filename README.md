@@ -28,7 +28,7 @@
 
 ## Preview
 
-Captured from a deterministic test fixture. No user repositories or personal data are used.
+Captured on a generated repository. No user repositories or personal data are used.
 
 <p align="center">
   <img src="docs/screenshots/gittree-history-light.png" width="960" alt="GitTree commit history in the light theme">
