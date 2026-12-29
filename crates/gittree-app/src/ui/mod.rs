@@ -697,6 +697,8 @@ fn message(kind: Tone, text: SharedString, cx: &mut Context<Notification>) -> An
         ),
     };
     let full = text.clone();
+    // What Git writes on several lines takes two here.
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let pill = h_flex()
         .max_w(px(360.))
         .min_h(px(34.))

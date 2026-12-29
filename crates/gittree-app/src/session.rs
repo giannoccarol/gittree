@@ -4,7 +4,7 @@ use gittree_core::git::{
     BranchKind, BranchList, OperationState, Repository, StashEntry, Tag, WorkingTree, Worktree,
     status::Status,
 };
-use gittree_core::{Error, Result};
+use gittree_core::Result;
 use gittree_services::hosting::PullRequest;
 use gittree_services::registry::RepositoryEntry;
 use gittree_services::updates::UpdateState;
@@ -102,6 +102,10 @@ pub struct Session {
     pub sync: HashMap<PathBuf, Sync>,
     pub loaded: bool,
     pub running: Option<(PathBuf, RemoteAction)>,
+    /// How the last one ended, for a moment.
+    pub ended: Option<(RemoteAction, bool)>,
+    /// [`Session::refresh_operation`] is at work.
+    pub looking: bool,
     /// The branch that is being checked out, until the repository is read again.
     pub switching: Option<(BranchKind, String)>,
     pub mode: WorkspaceMode,
@@ -175,6 +179,8 @@ impl Session {
                 sync: HashMap::new(),
                 loaded: false,
                 running: None,
+                ended: None,
+                looking: false,
                 switching: None,
                 mode: WorkspaceMode::History,
                 screen: Screen::Workspace,
@@ -691,6 +697,7 @@ impl Session {
         };
         let path = repository.path().to_path_buf();
         self.running = Some((path.clone(), action));
+        self.ended = None;
         cx.notify();
         let (start, done) = match action {
             RemoteAction::Fetch => ("feedback.fetching", "feedback.fetchComplete"),
@@ -713,6 +720,9 @@ impl Session {
         };
         cx.work(window, job, move |this, result, window, cx| {
             this.running = None;
+            if this.path() == Some(path.as_path()) {
+                this.show_end(action, result.is_ok(), window, cx);
+            }
             cx.notify();
             match result {
                 Ok(()) => toast(Tone::Success, t(done), window, cx),
@@ -723,6 +733,46 @@ impl Session {
             } else {
                 this.refresh_sync(window, cx);
             }
+        });
+    }
+
+    /// The button of the action tells how it went.
+    fn show_end(
+        &mut self,
+        action: RemoteAction,
+        good: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ended = Some((action, good));
+        let timer = cx.background_executor().timer(Duration::from_millis(900));
+        cx.spawn_in(window, async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.ended = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Looks again at the merge or rebase that waits, and says what it found.
+    pub fn refresh_operation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.looking {
+            return;
+        }
+        self.looking = true;
+        cx.notify();
+        let job = |repository: &Repository| repository.operation_state();
+        self.try_git(window, cx, job, |this, state, window, cx| {
+            this.looking = false;
+            let text = match state {
+                Ok(Some(_)) => t("operationBanner.refreshed"),
+                Ok(None) => t("operationBanner.noOperation"),
+                Err(error) => return toast_error(&error, window, cx),
+            };
+            toast(Tone::Success, text, window, cx);
+            this.refresh(None, window, cx);
         });
     }
 
@@ -815,11 +865,7 @@ impl Session {
     pub fn open_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
         match gittree_services::deep_link::parse_deep_link(link) {
             Some(path) => self.add(vec![path], window, cx),
-            None => toast_error(
-                &Error::rejected("This GitTree link is not valid."),
-                window,
-                cx,
-            ),
+            None => log::warn!("A link that is not valid was ignored"),
         }
     }
 }

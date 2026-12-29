@@ -147,6 +147,10 @@ fn agent(folder: &Path) -> PathBuf {
 
 impl Stage {
     pub fn new() -> Self {
+        Self::of_size(1440., 900.)
+    }
+
+    pub fn of_size(width: f32, height: f32) -> Self {
         let folder = TempDir::new().unwrap();
         let path = repository(folder.path());
         let data = folder.path().join("data");
@@ -179,7 +183,7 @@ impl Stage {
             // Without a display nothing asks for the frames of an animation.
             cx.set_reduce_motion(true);
         });
-        let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+        let window = cx.open_window(size(px(width), px(height)), |window, cx| {
             let shell = Shell::create(window, cx);
             cx.new(|cx| Root::new(shell, window, cx))
         });

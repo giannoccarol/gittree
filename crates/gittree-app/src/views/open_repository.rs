@@ -177,6 +177,11 @@ fn recent_row(index: usize, entry: &RepositoryEntry, cx: &App) -> impl IntoEleme
 }
 
 /// Lets the user choose between one repository, a clone and a search.
+/// The dialog of the system, without the other ways to add a repository.
+pub fn open_folder(window: &mut Window, cx: &mut App) {
+    choose_folder(window, cx, |path, window, cx| add(vec![path], window, cx));
+}
+
 pub fn add_repository(window: &mut Window, cx: &mut App) {
     crate::ui::show_dialog(None, t("discovery.title"), 560., window, cx, |_, cx| {
         let option = |id: &'static str, name: &'static str, title: &str, help: &str| {
@@ -216,7 +221,7 @@ pub fn add_repository(window: &mut Window, cx: &mut App) {
                 )
                 .on_click(|_, window, cx| {
                     window.close_dialog(cx);
-                    choose_folder(window, cx, |path, window, cx| add(vec![path], window, cx));
+                    open_folder(window, cx);
                 }),
             )
             .child(

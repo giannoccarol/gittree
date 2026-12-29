@@ -33,7 +33,7 @@ use crate::ui::{Form, Question, SmoothScroll, Tone, danger_item, menu_icon, menu
 use crate::work::Work;
 
 pub use super::dialogs::{new_branch, open_gitflow};
-pub use super::open_repository::{add_repository, welcome};
+pub use super::open_repository::{add_repository, open_folder, welcome};
 pub use super::search::open as open_search;
 pub use super::settings::open as open_settings;
 

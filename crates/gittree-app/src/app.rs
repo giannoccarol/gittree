@@ -3,6 +3,7 @@
 use gittree_services::http::SystemHttpClient;
 use gittree_services::logging::FileLogger;
 use gittree_services::single_instance::{Message, claim};
+use gittree_services::updates::UpdateStatus;
 use gittree_services::vault::SystemKeyring;
 use gpui::prelude::*;
 use gpui::{
@@ -32,6 +33,8 @@ enum External {
     Service(ServiceEvent),
     Instance(Message),
     Link(String),
+    /// macOS only: the program is chosen again, maybe without a window.
+    Reopen,
 }
 
 pub fn run() {
@@ -72,6 +75,8 @@ pub fn run() {
             let _ = from_system.send_blocking(External::Link(link));
         }
     });
+    let from_dock = sender.clone();
+    app.on_reopen(move |_| drop(from_dock.send_blocking(External::Reopen)));
     app.run(move |cx: &mut App| {
         let services = Services::new(
             folders.clone(),
@@ -85,8 +90,15 @@ pub fn run() {
         prepare(cx);
         cx.on_window_closed(|cx, closed| {
             let main = cx.try_global::<shell::MainWindow>();
-            if cx.windows().is_empty() || main.is_some_and(|main| main.0 == closed) {
-                cx.quit();
+            if !main.is_none_or(|main| main.0.window_id() == closed) {
+                return;
+            }
+            // On macOS a program stays in the Dock without a window.
+            if !cfg!(target_os = "macos") {
+                return cx.quit();
+            }
+            for window in cx.windows() {
+                let _ = window.update(cx, |_, window, _| window.remove_window());
             }
         })
         .detach();
@@ -98,12 +110,19 @@ pub fn run() {
         cx.spawn(async move |cx: &mut AsyncApp| {
             let opened = cx.update(open_window).await;
             match opened {
-                Ok(window) => {
+                Ok(mut window) => {
                     if let Some(link) = link {
                         deliver(External::Link(link), &window, cx);
                     }
                     start_updates(cx);
                     while let Ok(external) = receiver.recv().await {
+                        let closed = window.update(cx, |_, _, _| ()).is_err();
+                        if closed && !matches!(external, External::Service(_)) {
+                            match cx.update(open_window).await {
+                                Ok(opened) => window = opened,
+                                Err(error) => log::error!("Could not open the window: {error}"),
+                            }
+                        }
                         deliver(external, &window, cx);
                     }
                 }
@@ -175,6 +194,7 @@ fn deliver(external: External, window: &WindowHandle<Root>, cx: &mut AsyncApp) {
         let session = Session::global(cx);
         match external {
             External::Service(event) => service_event(event, window, cx),
+            External::Reopen => window.activate_window(),
             External::Link(link) => {
                 window.activate_window();
                 session.update(cx, |session, cx| session.open_link(&link, window, cx));
@@ -198,6 +218,12 @@ fn deliver(external: External, window: &WindowHandle<Root>, cx: &mut AsyncApp) {
 pub fn service_event(event: ServiceEvent, window: &mut gpui::Window, cx: &mut App) {
     Session::global(cx).update(cx, |session, cx| match event {
         ServiceEvent::Update(state) => {
+            let news = state.status == UpdateStatus::Available
+                && session.update.status != UpdateStatus::Available;
+            if news {
+                let text = shell::new_version(&state);
+                crate::ui::toast(crate::ui::Tone::Success, text, window, cx);
+            }
             session.update = state;
             cx.notify();
         }

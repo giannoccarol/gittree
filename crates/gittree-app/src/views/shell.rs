@@ -3,11 +3,14 @@
 use gittree_services::ai::Language;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable,
-    KeyBinding, Menu, MenuItem, MouseButton, Pixels, SharedString, Window, actions, div, px,
+    Animation, AnimationExt, AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity,
+    FocusHandle, Focusable, FontWeight, KeyBinding, Menu, MenuItem, MouseButton, Pixels,
+    SharedString, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
+
+use std::time::Duration;
 
 use super::agents::{self, AgentDrawer};
 use super::changes::Changes;
@@ -25,11 +28,11 @@ use crate::i18n::{self, t};
 use crate::preferences::{Appearance, InspectorState, LanguageCode, Preferences, WorkspaceMode};
 use crate::services::{Services, open_terminal};
 use crate::session::{RemoteAction, Screen, Session, SessionEvent};
-use crate::theme::{self, ActivePalette, mono};
+use crate::theme::{self, ActivePalette, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, icon_button, notice, panel,
-    segmented, small_icon_button, small_pill, toast_error,
+    Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, eyebrow, icon_button, panel,
+    segmented, small_icon_button, small_pill, title_block, toast, toast_error, turning,
 };
 
 actions!(
@@ -182,13 +185,13 @@ pub struct Shell {
 }
 
 /// The other windows end with this one.
-pub struct MainWindow(pub gpui::WindowId);
+pub struct MainWindow(pub gpui::AnyWindowHandle);
 
 impl gpui::Global for MainWindow {}
 
 impl Shell {
     pub fn create(window: &mut Window, cx: &mut App) -> Entity<Self> {
-        cx.set_global(MainWindow(window.window_handle().window_id()));
+        cx.set_global(MainWindow(window.window_handle()));
         let session = Session::create(window, cx);
         let shell = cx.new(|cx| {
             cx.observe_in(&session, window, |this: &mut Self, _, window, cx| {
@@ -415,20 +418,26 @@ impl Shell {
             .status
             .as_ref()
             .map_or((0, 0), |status| (status.ahead, status.behind));
-        let remote =
-            |id: &'static str, name: &'static str, key: &str, action, count: u32, keys: &str| {
-                bar_pill(id, t(key))
-                    .icon(icon(name))
-                    .loading(session.is_running(action))
-                    .disabled(!open || busy)
-                    .tooltip(format!("{} ({})", t(key), shortcut(keys)))
-                    .when(count > 0, |this| {
-                        this.child(crate::ui::counter(count as usize, cx))
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.remote(action, window, cx)),
-                    )
+        let ended = session.ended;
+        let remote = |id: &'static str,
+                      name: &'static str,
+                      key: &str,
+                      action,
+                      count: u32,
+                      keys: &str| {
+            let sign = match ended {
+                Some((last, true)) if last == action => icon("check").text_color(p.success),
+                Some((last, false)) if last == action => icon("warning-circle").text_color(p.error),
+                _ => icon(name),
             };
+            bar_pill(id, t(key))
+                .icon(sign)
+                .loading(session.is_running(action))
+                .disabled(!open || busy)
+                .tooltip(format!("{} ({})", t(key), shortcut(keys)))
+                .when(count > 0, |this| this.child(sync_count(count, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.remote(action, window, cx)))
+        };
         h_flex()
             .flex_none()
             .h(px(46.))
@@ -470,8 +479,9 @@ impl Shell {
             .children(self.update_button(cx))
             .when(shown.gitflow, |this| {
                 this.child(
-                    bar_pill("gitflow", t("settings.toolbarGitflow"))
+                    bar_pill("gitflow", t("gitflow.eyebrow"))
                         .icon(icon("git-fork"))
+                        .tooltip(t("gitflow.eyebrow"))
                         .disabled(!open)
                         .on_click(|_, window, cx| super::menus::open_gitflow(window, cx)),
                 )
@@ -480,6 +490,7 @@ impl Shell {
                 this.child(
                     bar_pill("terminal", t("actions.terminal"))
                         .icon(icon("terminal-window"))
+                        .tooltip(t("actions.terminal"))
                         .disabled(!open)
                         .on_click(cx.listener(|this, _, window, cx| {
                             let Some(path) = this.session.read(cx).path() else {
@@ -495,10 +506,17 @@ impl Shell {
                 this.child(
                     bar_pill("explorer", t("actions.explorer"))
                         .icon(icon("folder-open"))
+                        .tooltip(t("actions.explorer"))
                         .disabled(!open)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(path) = this.session.read(cx).path() {
-                                cx.open_with_system(path);
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let Some(path) = this.session.read(cx).path() else {
+                                return;
+                            };
+                            match path.read_dir() {
+                                Ok(_) => cx.open_with_system(path),
+                                Err(error) => {
+                                    toast(Tone::Error, error.to_string(), window, cx);
+                                }
                             }
                         })),
                 )
@@ -517,15 +535,18 @@ impl Shell {
     }
 
     fn update_button(&self, cx: &App) -> Option<AnyElement> {
-        use gittree_services::updates::UpdateStatus;
+        use gittree_services::updates::{Package, UpdateStatus};
         let state = &self.session.read(cx).update;
         let (name, label) = match &state.status {
-            UpdateStatus::Available => ("download-simple", t("updates.available")),
+            UpdateStatus::Available => ("download-simple", new_version(state)),
             UpdateStatus::Downloading(progress) => (
                 "circle-notch",
                 tr!("updates.downloading", progress = progress),
             ),
-            UpdateStatus::Downloaded => ("arrow-circle-right", t("updates.restart")),
+            UpdateStatus::Downloaded => match state.package {
+                Package::Pacman | Package::Deb => ("package", t("updates.installPackage")),
+                _ => ("arrows-clockwise", t("updates.restart")),
+            },
             UpdateStatus::Installing => ("circle-notch", t("updates.installing")),
             _ => return None,
         };
@@ -533,7 +554,8 @@ impl Shell {
             state.status,
             UpdateStatus::Downloading(_) | UpdateStatus::Installing
         );
-        let button = crate::ui::primary("update", label)
+        let button = bar_pill("update", label)
+            .primary()
             .icon(icon(name))
             .loading(busy);
         Some(
@@ -573,7 +595,16 @@ impl Shell {
         };
         let drawer = agents::enabled(cx) && session.drawer.is_some();
         let height = agents::drawer_height(f32::from(window.viewport_size().height) - 250., cx);
-        let wide = inner_width(window) > px(1180.);
+        let width = inner_width(window);
+        let wide = width > px(1180.);
+        // In between, the inspector takes the room of the title.
+        let titled = width > px(1500.) || (width > px(960.) && !inspector_fits(window));
+        let (caption, title) = match mode {
+            WorkspaceMode::History => ("history.eyebrow", "history.title"),
+            WorkspaceMode::Changes => ("changes.eyebrow", "changes.title"),
+            WorkspaceMode::PullRequests => ("pullRequests.eyebrow", "pullRequests.title"),
+        };
+        let waiting = !session.loaded;
         panel(cx)
             .flex_1()
             .child(
@@ -584,6 +615,26 @@ impl Shell {
                     .gap(px(16.))
                     .border_b_1()
                     .border_color(p.border_subtle)
+                    .when(titled, |this| {
+                        let text = title_block(t(caption).to_uppercase(), t(title), cx);
+                        this.child(
+                            h_flex()
+                                .flex_none()
+                                .min_w(px(132.))
+                                .gap(px(12.))
+                                .child(text)
+                                .when(waiting, |this| {
+                                    this.child(
+                                        h_flex()
+                                            .gap(px(6.))
+                                            .text_size(px(11.))
+                                            .text_color(p.text_tertiary)
+                                            .child(turning(p.primary))
+                                            .child(t("common.loading")),
+                                    )
+                                }),
+                        )
+                    })
                     .child(modes)
                     .when(mode == WorkspaceMode::History, |this| {
                         this.child(
@@ -726,13 +777,12 @@ impl Shell {
                 cx.listener(|_, _, _, cx| Preferences::update(cx, |_| ())),
             )
             .when(sidebar && !maximized, |this| {
-                this.child(
-                    panel(cx)
-                        .flex_none()
-                        .w(sidebar_width)
-                        .child(self.sidebar.clone()),
-                )
-                .child(self.handle(Edge::Sidebar, cx))
+                let panel = panel(cx)
+                    .flex_none()
+                    .w(sidebar_width)
+                    .child(self.sidebar.clone());
+                this.child(slide_in("sidebar-panel", px(-52.), panel))
+                    .child(self.handle(Edge::Sidebar, cx))
             })
             .when(!maximized, |this| this.child(self.center(window, cx)))
             .when(inspector, |this| {
@@ -740,8 +790,12 @@ impl Shell {
                 if maximized {
                     this.child(panel.flex_1())
                 } else {
-                    this.child(self.handle(Edge::Inspector, cx))
-                        .child(panel.flex_none().w(inspector_width))
+                    let panel = panel.flex_none().w(inspector_width);
+                    this.child(self.handle(Edge::Inspector, cx)).child(slide_in(
+                        "inspector-panel",
+                        px(52.),
+                        panel,
+                    ))
                 }
             })
             .into_any_element()
@@ -753,65 +807,121 @@ impl Shell {
         if self.banner_hidden || session.screen == Screen::Conflicts {
             return None;
         }
+        let p = *cx.palette();
         let name = crate::session::operation_name(operation);
         let count = operation.conflicts.len();
-        let text = match count {
+        let detail = match count {
             0 => tr!("operationBanner.readyToContinue", operation = name),
-            _ => {
-                let first = operation
-                    .conflicts
-                    .iter()
-                    .take(3)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let more = match count {
-                    4.. => format!(" {}", tr!("operationBanner.andMore", count = count - 3)),
-                    _ => String::new(),
-                };
-                let remaining = tr!("operationBanner.conflictsRemaining", count = count);
-                format!("{remaining}: {first}{more}").into()
-            }
+            _ => tr!("operationBanner.conflictsRemaining", count = count),
         };
-        let title = tr!("conflicts.operation", operation = name);
-        Some(
-            notice(Tone::Warning, "warning-circle", title, text, cx)
-                .items_center()
-                .mx(px(12.))
-                .mt(px(12.))
-                .child(
-                    small_pill("banner-resolve", t("operationBanner.resolve"))
-                        .primary()
-                        .icon(icon("wrench"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |session, cx| {
-                                session.show_screen(Screen::Conflicts, cx);
-                            });
-                        })),
+        let mut files = operation
+            .conflicts
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if count > 3 {
+            let more = tr!("operationBanner.andMore", count = count - 3);
+            files = format!("{files} {more}");
+        }
+        let title = h_flex()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .child(
+                eyebrow(
+                    tr!("conflicts.operation", operation = name).to_uppercase(),
+                    cx,
                 )
+                .text_color(p.warning_text)
+                .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.text_secondary)
+                    .child(detail),
+            );
+        let small = |id: &'static str, key: &str| {
+            small_pill(id, t(key))
+                .border_1()
+                .border_color(p.border_default)
+        };
+        let actions = h_flex()
+            .flex_none()
+            .gap(px(4.))
+            .child(
+                small_pill("banner-resolve", t("operationBanner.resolve"))
+                    .primary()
+                    .icon(icon("wrench"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.session.update(cx, |session, cx| {
+                            session.show_screen(Screen::Conflicts, cx);
+                        });
+                    })),
+            )
+            .child(
+                small("banner-refresh", "operationBanner.refresh")
+                    .icon(icon("arrows-clockwise"))
+                    .loading(session.looking)
+                    .tooltip(t("operationBanner.refreshTitle"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.session
+                            .update(cx, |session, cx| session.refresh_operation(window, cx));
+                    })),
+            )
+            .child(
+                small("banner-abort", "operationBanner.abort")
+                    .icon(icon("x-circle"))
+                    .on_click(|_, window, cx| super::menus::abort_operation(window, cx)),
+            )
+            .child(
+                small_icon_button("banner-close", "x", t("common.close")).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.banner_hidden = true;
+                        cx.notify();
+                    },
+                )),
+            );
+        let card =
+            h_flex()
+                .relative()
+                .overflow_hidden()
+                .min_h(px(52.))
+                .py(px(8.))
+                .pl(px(15.))
+                .pr(px(12.))
+                .gap(px(12.))
+                .rounded(RADIUS_PANEL)
+                .border_1()
+                .border_color(p.warning.opacity(0.3))
+                .bg(p.surface_primary)
+                .shadow_xs()
                 .child(
-                    small_pill("banner-refresh", t("operationBanner.refresh"))
-                        .icon(icon("arrows-clockwise"))
-                        .tooltip(t("operationBanner.refreshTitle"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.session
-                                .update(cx, |session, cx| session.refresh(None, window, cx));
-                        })),
+                    h_flex()
+                        .flex_none()
+                        .size(px(30.))
+                        .justify_center()
+                        .rounded_full()
+                        .bg(p.warning_soft)
+                        .text_color(p.warning_text)
+                        .child(icon("warning-circle").size(px(16.))),
                 )
-                .child(
-                    small_pill("banner-abort", t("operationBanner.abort"))
-                        .icon(icon("x-circle"))
-                        .on_click(|_, window, cx| super::menus::abort_operation(window, cx)),
-                )
-                .child(
-                    small_icon_button("banner-close", "x", t("common.close")).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.banner_hidden = true;
-                            cx.notify();
-                        }),
-                    ),
-                ),
-        )
+                .child(v_flex().flex_1().min_w_0().gap(px(2.)).child(title).when(
+                    count > 0,
+                    |this| {
+                        this.child(
+                            div()
+                                .truncate()
+                                .font_family(mono(cx))
+                                .text_size(px(11.))
+                                .text_color(p.text_tertiary)
+                                .child(files),
+                        )
+                    },
+                ))
+                .child(actions);
+        Some(div().flex_none().px(px(12.)).pt(px(8.)).child(card))
     }
 
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -821,17 +931,16 @@ impl Shell {
         let name = session.path().map(crate::format::folder_name);
         let branch = session.current_branch().to_owned();
         let state = session.status.as_ref().map(|status| {
-            let mut text = match status.is_clean() {
-                true => t("statusBar.clean").to_string(),
-                false => t("statusBar.modified").to_string(),
+            let key = match status.is_clean() {
+                true => "statusBar.clean",
+                false => "statusBar.modified",
             };
-            if status.ahead > 0 {
-                text += &format!("  ↑{}", status.ahead);
+            match (status.ahead, status.behind) {
+                (0, 0) => t(key).to_string(),
+                (ahead, 0) => format!("↑{ahead}"),
+                (0, behind) => format!("↓{behind}"),
+                (ahead, behind) => format!("↑{ahead} ↓{behind}"),
             }
-            if status.behind > 0 {
-                text += &format!("  ↓{}", status.behind);
-            }
-            text
         });
         h_flex()
             .flex_none()
@@ -874,9 +983,9 @@ impl Render for Shell {
             .rounded_tr(corners.top_right)
             .rounded_bl(corners.bottom_left)
             .rounded_br(corners.bottom_right)
-            .bg(p.canvas_solid)
+            .bg(p.surface_shell)
             .text_color(p.text_primary)
-            .on_action(|_: &OpenRepository, window, cx| super::menus::add_repository(window, cx))
+            .on_action(|_: &OpenRepository, window, cx| super::menus::open_folder(window, cx))
             .on_action(|_: &Search, window, cx| super::menus::open_search(window, cx))
             .on_action(|_: &NewBranch, window, cx| super::menus::new_branch(window, cx))
             .on_action(cx.listener(|this, _: &Fetch, window, cx| {
@@ -957,7 +1066,11 @@ pub fn window_buttons(window: &Window) -> Vec<Button> {
     }
     let supported = window.window_controls();
     let maximized = window.is_maximized();
-    let resize = if maximized { "copy" } else { "square" };
+    let (resize, resize_label) = match maximized {
+        true if cfg!(windows) => ("copy-simple", "common.restore"),
+        true => ("corners-in", "common.restore"),
+        false => ("square", "common.maximize"),
+    };
     let entries = [
         (
             "minimize",
@@ -969,7 +1082,7 @@ pub fn window_buttons(window: &Window) -> Vec<Button> {
         (
             "zoom",
             resize,
-            "common.maximize",
+            resize_label,
             WindowControlArea::Max,
             supported.maximize,
         ),
@@ -996,6 +1109,41 @@ pub fn window_buttons(window: &Window) -> Vec<Button> {
         .filter(|entry| entry.4)
         .map(button)
         .collect()
+}
+
+/// What the button and the message say of a newer version.
+pub fn new_version(state: &gittree_services::updates::UpdateState) -> SharedString {
+    match &state.available {
+        Some(version) => tr!("updates.availableVersion", version = version),
+        None => t("updates.available"),
+    }
+}
+
+/// Commits to pull or to push, on the button that does it.
+fn sync_count(count: u32, cx: &App) -> impl IntoElement + use<> {
+    let p = cx.palette();
+    h_flex()
+        .flex_none()
+        .justify_center()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px(px(5.))
+        .rounded_full()
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_primary)
+        .text_size(px(9.))
+        .child(count.to_string())
+}
+
+/// A side panel comes from its side when it opens.
+fn slide_in(id: &'static str, from: Pixels, panel: gpui::Div) -> impl IntoElement {
+    let motion = Animation::new(Duration::from_millis(280)).with_easing(gpui::ease_out_quint());
+    panel
+        .relative()
+        .with_animation(id, motion, move |panel, part| {
+            panel.left(from * (1. - part)).opacity(part)
+        })
 }
 
 /// Pill that stays pressed while its panel is open.

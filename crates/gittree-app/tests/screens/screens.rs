@@ -5,7 +5,7 @@ use gittree_app::preferences::{
     Appearance, InspectorState, LanguageCode, Preferences, WorkspaceMode,
 };
 use gittree_app::services::Services;
-use gittree_app::session::{Screen, Session, SessionEvent, Target};
+use gittree_app::session::{RemoteAction, Screen, Session, SessionEvent, Target};
 use gittree_app::ui::Question;
 use gittree_app::views::menus;
 use gittree_app::views::new_pull_request::{self, NewRequest};
@@ -15,9 +15,10 @@ use gittree_app::views::shell::can_leave;
 use gittree_core::git::{BranchKind, MergeStrategy};
 use gittree_core::remote_url::Provider;
 use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
+use gittree_services::updates::UpdateStatus;
 use gpui_component::WindowExt;
 
-pub const ALL: [(&str, fn()); 8] = [
+pub const ALL: [(&str, fn()); 9] = [
     ("history", history),
     ("changes", changes),
     ("dialogs", dialogs),
@@ -25,6 +26,7 @@ pub const ALL: [(&str, fn()); 8] = [
     ("merge_and_conflicts", merge_and_conflicts),
     ("pull_requests", pull_requests),
     ("comparisons", comparisons),
+    ("wide", wide),
     ("agents", agents),
 ];
 
@@ -430,6 +432,26 @@ fn comparisons() {
     assert_eq!(stage.rev_parse("recovered"), stage.rev_parse("main"));
     stage.shot("reflog-done");
     commit_menu(&mut stage);
+}
+
+/// In a wide window the panel in the middle has its title.
+fn wide() {
+    let mut stage = Stage::of_size(1680., 940.);
+    let still = stage.shot("wide");
+    stage.preferences(|preferences| preferences.sidebar_open = false);
+    stage.settle();
+    stage.preferences(|preferences| preferences.sidebar_open = true);
+    assert!(stage.shot("wide-again") == still, "the sidebar did not settle");
+    session(&mut stage, |session, _, _| {
+        session.ended = Some((RemoteAction::Push, true));
+        if let Some(status) = &mut session.status {
+            (status.ahead, status.behind) = (2, 12);
+        }
+        session.update.available = Some("9.9.9".parse().unwrap());
+        session.update.status = UpdateStatus::Available;
+    });
+    stage.window(|window, _| window.refresh());
+    stage.shot("wide-update");
 }
 
 /// The menu of a commit says at once why something cannot be done.
