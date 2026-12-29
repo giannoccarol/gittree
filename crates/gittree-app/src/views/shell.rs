@@ -3,9 +3,9 @@
 use gittree_services::ai::Language;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable,
-    FontWeight, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels, SharedString,
-    Window, actions, div, point, px, relative,
+    AnyElement, AnyView, App, Context, DragMoveEvent, ElementId, Empty, Entity, FocusHandle,
+    Focusable, FontWeight, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels,
+    SharedString, Window, actions, div, point, px, relative,
 };
 use gpui_component::{Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
 
@@ -27,10 +27,11 @@ use crate::services::{Services, open_terminal};
 use crate::session::{RemoteAction, Screen, Session, SessionEvent};
 use crate::theme::{self, ActivePalette, FONT_BUTTON, Height, RADIUS_PANEL, mono};
 use crate::tr;
+use crate::ui::motion::{self, Curve, Touched, follow, mix};
 use crate::ui::{
-    Button, Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, enter, eyebrow,
-    icon_button, panel, panel_corners, segmented, small_icon_button, small_pill, strong_bar_pill,
-    title_block, toast, toast_error, top_layers, turning,
+    Button, Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, enter, enter_in, eyebrow,
+    fade_in, icon_button, panel, panel_corners, reacting, segmented, small_icon_button, small_pill,
+    strong_bar_pill, title_block, toast, toast_error, top_layers, turning,
 };
 
 actions!(
@@ -166,6 +167,9 @@ impl Render for Resize {
     }
 }
 
+/// The width of what one drags between two panels.
+const HANDLE: Pixels = px(10.);
+
 pub struct Shell {
     session: Entity<Session>,
     tabs: Entity<Tabs>,
@@ -179,6 +183,9 @@ pub struct Shell {
     scroll: SmoothScroll,
     /// The edge that is dragged now.
     held: Option<Edge>,
+    /// How many times the panels came back from behind the Inspector.
+    restored: usize,
+    maximized: bool,
     banner_hidden: bool,
     /// The view of the open screen, unless it is the workspace.
     page: Option<(Screen, AnyView)>,
@@ -250,6 +257,8 @@ impl Shell {
                 scroll: SmoothScroll::default(),
                 session: session.clone(),
                 held: None,
+                restored: 0,
+                maximized: false,
                 banner_hidden: false,
                 page: None,
                 conflicts: None,
@@ -600,10 +609,12 @@ impl Shell {
             },
             cx,
         );
-        let content = match mode {
-            WorkspaceMode::History => self.history.clone().into_any_element(),
-            WorkspaceMode::Changes => self.changes.clone().into_any_element(),
-            WorkspaceMode::PullRequests => self.pull_requests.clone().into_any_element(),
+        let (shown, content) = match mode {
+            WorkspaceMode::History => ("show-history", self.history.clone().into_any_element()),
+            WorkspaceMode::Changes => ("show-changes", self.changes.clone().into_any_element()),
+            WorkspaceMode::PullRequests => {
+                ("show-pulls", self.pull_requests.clone().into_any_element())
+            }
         };
         let drawer = agents::enabled(cx) && session.drawer.is_some();
         let height = drawer_height(window, cx);
@@ -649,41 +660,44 @@ impl Shell {
                     })
                     .child(modes)
                     .when(mode == WorkspaceMode::History, |this| {
-                        this.child(
-                            h_flex()
-                                .id("search")
-                                .flex_1()
-                                .min_w(px(40.))
-                                .h(px(38.))
-                                .px(px(12.))
-                                .gap(px(8.))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(match p.dark {
-                                    true => p.border_strong,
-                                    false => p.border_default,
-                                })
-                                .bg(p.surface_input)
-                                .font_family(FONT_BUTTON)
-                                .text_color(p.text_tertiary)
-                                .cursor_text()
-                                .hover(move |style| style.bg(p.surface_hover))
-                                .child(icon("magnifying-glass").size(px(13.)).flex_none())
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(t("search.trigger")),
-                                )
-                                .when(wide, |this| this.child(key_hint(shortcut("p"), cx)))
-                                .on_click(|_, window, cx| super::menus::open_search(window, cx)),
-                        )
+                        let search = h_flex()
+                            .id("search")
+                            .flex_1()
+                            .min_w(px(40.))
+                            .h(px(38.))
+                            .px(px(12.))
+                            .gap(px(8.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(match p.dark {
+                                true => p.border_strong,
+                                false => p.border_default,
+                            })
+                            .font_family(FONT_BUTTON)
+                            .text_color(p.text_tertiary)
+                            .cursor_text()
+                            .child(icon("magnifying-glass").size(px(13.)).flex_none())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(t("search.trigger")),
+                            )
+                            .when(wide, |this| this.child(key_hint(shortcut("p"), cx)))
+                            .on_click(|_, window, cx| super::menus::open_search(window, cx));
+                        this.child(reacting("search-touch", search, move |search, touched| {
+                            search.bg(mix(p.surface_input, p.surface_hover, touched.color))
+                        }))
                     }),
             )
-            .child(div().flex_1().min_h_0().w_full().child(content))
+            .child(div().flex_1().min_h_0().w_full().child(enter(
+                shown,
+                point(px(0.), px(6.)),
+                div().size_full().child(content),
+            )))
             .when(drawer, |this| {
-                this.child(self.handle(Edge::Drawer, cx)).child(
+                this.child(self.handle(Edge::Drawer, window, cx)).child(
                     div()
                         .flex_none()
                         .h(px(height))
@@ -697,7 +711,12 @@ impl Shell {
             .into_any_element()
     }
 
-    fn handle(&self, edge: Edge, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn handle(
+        &self,
+        edge: Edge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let p = *cx.palette();
         let id = match edge {
             Edge::Sidebar => "resize-sidebar",
@@ -727,26 +746,36 @@ impl Shell {
                 .on_drag(Resize(edge), |drag, _, _, cx| cx.new(|_| Resize(drag.0)));
         }
         let held = self.held == Some(edge) && cx.has_active_drag();
+        let held = if held { 1. } else { 0. };
+        let touched = Touched::new((ElementId::from(id), "touch"), true, window, cx);
+        let held = follow(
+            (ElementId::from(id), "held"),
+            held,
+            motion::FAST,
+            Curve::Smooth,
+            window,
+            cx,
+        );
+        let lit = touched.color.max(held);
         div()
             .id(id)
-            .group("resize")
+            .relative()
             .flex()
             .items_center()
             .flex_none()
-            .w(px(10.))
+            .w(HANDLE)
             .h_full()
             .justify_center()
             .cursor_col_resize()
-            .child(div().flex_none().rounded_full().map(|this| {
-                match held {
-                    true => this.w(px(4.)).h(px(70.)).bg(p.primary),
-                    false => this
-                        .w(px(3.))
-                        .h(px(34.5))
-                        .bg(p.border_default)
-                        .group_hover("resize", move |style| style.h(px(48.)).bg(p.primary)),
-                }
-            }))
+            .child(
+                div()
+                    .flex_none()
+                    .rounded_full()
+                    .w(px(3. + held))
+                    .h(px(34.5 + 13.5 * lit + 22. * held))
+                    .bg(mix(p.border_default, p.primary, lit)),
+            )
+            .child(touched.sense(px(0.)))
             .on_drag(Resize(edge), |drag, _, _, cx| cx.new(|_| Resize(drag.0)))
             .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
                 if event.click_count() == 2 {
@@ -796,9 +825,8 @@ impl Shell {
         let (sidebar, sidebar_width) = (preferences.sidebar_open, px(preferences.sidebar_width));
         let inspector_width = px(preferences.inspector_width);
         let state = preferences.inspector();
-        let maximized = state == InspectorState::Maximized;
-        let inspector = maximized || (state == InspectorState::Open && inspector_fits(window));
-        h_flex()
+        let inspector = state == InspectorState::Open && inspector_fits(window);
+        let panels = h_flex()
             .id("panels")
             .flex_1()
             .min_h_0()
@@ -808,31 +836,80 @@ impl Shell {
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(|_, _, _, cx| Preferences::update(cx, |_| ())),
-            )
-            .when(sidebar && !maximized, |this| {
+            );
+        if state == InspectorState::Maximized {
+            let inspector = panel(cx)
+                .size_full()
+                .child(self.inspector.clone())
+                .child(panel_corners(cx));
+            let inspector = enter("maximized", point(px(48.), px(0.)), inspector);
+            return panels
+                .child(div().flex_1().min_w_0().child(inspector))
+                .into_any_element();
+        }
+        let mut part = |name: &'static str, open: bool| {
+            let open = if open { 1. } else { 0. };
+            let (time, curve) = (motion::NORMAL, Curve::Settle);
+            follow(name, open, time, curve, window, cx)
+        };
+        let (left, right) = (
+            part("sidebar-part", sidebar),
+            part("inspector-part", inspector),
+        );
+        // The room of a panel opens while the panel comes in, so that what is
+        // next to it moves together with it.
+        let room = |width: Pixels, part: f32| {
+            div()
+                .relative()
+                .flex_none()
+                .h_full()
+                .w((width + HANDLE) * part)
+        };
+        let beside = |width: Pixels, part: f32| {
+            h_flex()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(width + HANDLE)
+                .items_stretch()
+                .opacity(part)
+        };
+        // They come back from behind the Inspector.
+        let back = |content: gpui::Div| {
+            let below = if self.restored == 0 { 0. } else { 12. };
+            enter(("back", self.restored), point(px(0.), px(below)), content)
+        };
+        let whole = || h_flex().size_full().items_stretch();
+        panels
+            .when(left > 0., |this| {
                 let panel = panel(cx)
                     .flex_none()
                     .w(sidebar_width)
                     .child(self.sidebar.clone())
                     .child(panel_corners(cx));
-                this.child(enter("sidebar-panel", point(px(-52.), px(0.)), panel))
-                    .child(self.handle(Edge::Sidebar, cx))
+                let panel = beside(sidebar_width, left)
+                    .left(px(-52. * (1. - left)))
+                    .child(panel)
+                    .child(self.handle(Edge::Sidebar, window, cx));
+                this.child(room(sidebar_width, left).child(back(whole().child(panel))))
             })
-            .when(!maximized, |this| this.child(self.center(window, cx)))
-            .when(inspector, |this| {
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(back(whole().child(self.center(window, cx)))),
+            )
+            .when(right > 0., |this| {
                 let panel = panel(cx)
+                    .flex_none()
+                    .w(inspector_width)
                     .child(self.inspector.clone())
                     .child(panel_corners(cx));
-                if maximized {
-                    this.child(panel.flex_1())
-                } else {
-                    let panel = panel.flex_none().w(inspector_width);
-                    this.child(self.handle(Edge::Inspector, cx)).child(enter(
-                        "inspector-panel",
-                        point(px(52.), px(0.)),
-                        panel,
-                    ))
-                }
+                let panel = beside(inspector_width, right)
+                    .right(px(-52. * (1. - right)))
+                    .child(self.handle(Edge::Inspector, window, cx))
+                    .child(panel);
+                this.child(room(inspector_width, right).child(panel))
             })
             .into_any_element()
     }
@@ -1028,6 +1105,10 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let corners = window_corner_radii(window, cx);
+        let maximized = Preferences::get(cx).inspector() == InspectorState::Maximized;
+        if std::mem::replace(&mut self.maximized, maximized) && !maximized {
+            self.restored += 1;
+        }
         let screen = if self.session.read(cx).repository.is_none() {
             super::menus::welcome(window, cx)
         } else {
@@ -1090,6 +1171,13 @@ fn drawer_height(window: &Window, cx: &App) -> f32 {
 /// The screens that open over the workspace.
 fn window_over(page: Option<&(Screen, AnyView)>, cx: &App) -> Option<impl IntoElement + use<>> {
     let (screen, view) = page?;
+    let id = view.entity_id();
+    let fade = |over: gpui::Div| fade_in(motion::FAST, ("over", id), over);
+    let page = || {
+        let (time, from) = (motion::SLOW, point(px(0.), px(12.)));
+        let page = div().size_full().child(view.clone());
+        enter_in(time, ("page", id), from, page)
+    };
     let over = div()
         .absolute()
         .inset_0()
@@ -1106,15 +1194,13 @@ fn window_over(page: Option<&(Screen, AnyView)>, cx: &App) -> Option<impl IntoEl
                     merge.update(cx, |merge, cx| merge.close(cx));
                 }
             });
-            Some(over.child(view.clone()))
+            Some(fade(over.child(view.clone())))
         }
-        Screen::Conflicts => Some(over.p(px(12.)).child(div().size_full().child(view.clone()))),
+        Screen::Conflicts => Some(fade(over.p(px(12.)).child(page()))),
         // The comparisons and the reflog leave the window behind them as it is.
-        _ => Some(
-            over.bg(gpui::transparent_black())
-                .p(px(12.))
-                .child(div().size_full().child(view.clone())),
-        ),
+        _ => Some(fade(
+            over.bg(gpui::transparent_black()).p(px(12.)).child(page()),
+        )),
     }
 }
 

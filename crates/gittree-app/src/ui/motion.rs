@@ -21,6 +21,9 @@ pub const FAST: Duration = Duration::from_millis(180);
 /// Panels, windows and pages.
 pub const NORMAL: Duration = Duration::from_millis(280);
 
+/// The screens that cover the window.
+pub const SLOW: Duration = Duration::from_millis(420);
+
 /// How a movement speeds up and slows down.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Curve {
@@ -128,6 +131,35 @@ pub fn arrival(
     });
     let glide = *glide.read(cx);
     glide.now(window, cx)
+}
+
+/// The first rows of a list come in one after the other, once.
+#[derive(Clone, Copy, Default)]
+pub struct Reveal(Option<Instant>);
+
+impl Reveal {
+    /// Between a row and the next one.
+    const STEP: Duration = Duration::from_millis(12);
+    const STEPS: u32 = 5;
+
+    pub fn start(cx: &App) -> Self {
+        Self(Some(cx.background_executor().now()))
+    }
+
+    /// How much of the row with this place on the screen is there.
+    pub fn part(self, place: usize, window: &mut Window, cx: &App) -> f32 {
+        let Some(since) = self.0.filter(|_| !cx.reduce_motion()) else {
+            return 1.;
+        };
+        let passed = cx.background_executor().now() - since;
+        if passed >= FAST + Self::STEP * Self::STEPS {
+            return 1.;
+        }
+        window.request_animation_frame();
+        let place = u32::try_from(place).unwrap_or(u32::MAX).min(Self::STEPS);
+        let passed = passed.saturating_sub(Self::STEP * place);
+        Curve::Settle.at((passed.as_secs_f32() / FAST.as_secs_f32()).min(1.))
+    }
 }
 
 /// Follows a value of 0 or 1: the first one is taken at once.

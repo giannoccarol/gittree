@@ -18,12 +18,13 @@ use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::services::{Services, open_terminal};
 use crate::session::{Session, SessionEvent};
-use crate::theme::{ActivePalette, FONT_BUTTON, Height, RADIUS};
+use crate::theme::{ActivePalette, RADIUS};
 use crate::tr;
+use crate::ui::motion::mix;
 use crate::ui::{
     Align, Disableable, Form, Menu, Question, Segment, Tone, badge, danger_item, dropdown,
-    empty_state, hint, icon_button, list_row, menu_item, outline_shadow, primary, segmented,
-    small_pill, toast_error,
+    empty_state, even_segmented, hint, icon_button, list_row, menu_item, outline_shadow, primary,
+    reacting, segmented, small_pill, toast_error,
 };
 use crate::work::Work;
 
@@ -603,25 +604,14 @@ impl AgentPanel {
         let (path, id) = (worktree.path.clone(), task.map(|task| task.id));
         let mark = if id.is_some() { "robot" } else { "git-branch" };
         let shown = worktree.clone();
-        v_flex()
+        let card = v_flex()
             .id(("agent-card", index))
             .flex_none()
             .p(px(12.))
             .gap(px(8.))
             .rounded(RADIUS)
             .border_1()
-            .border_color(if attention {
-                p.warning
-            } else {
-                p.border_default
-            })
-            .bg(if attention {
-                p.warning_soft
-            } else {
-                p.surface_secondary
-            })
             .cursor_pointer()
-            .hover(move |style| style.border_color(p.border_strong).bg(p.surface_hover))
             .tab_index(0)
             .focus_visible(move |style| {
                 style.shadow(outline_shadow(p.focus_ring, p.surface_primary))
@@ -672,8 +662,16 @@ impl AgentPanel {
                         activate(session, id, path, window, cx);
                     });
                 }
-            })
-            .into_any_element()
+            });
+        let (line, back) = match attention {
+            true => (p.warning, p.warning_soft),
+            false => (p.border_default, p.surface_secondary),
+        };
+        reacting(("agent-touch", index), card, move |card, touched| {
+            card.border_color(mix(line, p.border_strong, touched.color))
+                .bg(mix(back, p.surface_hover, touched.color))
+        })
+        .into_any_element()
     }
 }
 
@@ -979,57 +977,21 @@ impl Render for AgentDrawer {
 
 /// The switch between branches and agents.
 pub fn mode_switch(session: &Entity<Session>, cx: &App) -> impl IntoElement + use<> {
-    let p = *cx.palette();
     let active = session.read(cx).show_agents;
-    let button = |id: &'static str, name: &'static str, key: &str, agents: bool| {
-        let session = session.clone();
-        let on = active == agents;
-        h_flex()
-            .id(id)
-            // Equal parts, unless a name needs more.
-            .flex_1()
-            .h(px(34.))
-            .px(px(16.))
-            .justify_center()
-            .gap(px(8.))
-            .rounded_full()
-            .cursor_pointer()
-            .font_family(FONT_BUTTON)
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if on { p.text_primary } else { p.text_secondary })
-            .when(on, |this| {
-                this.bg(p.surface_primary).shadow(p.shadow(Height::Low))
-            })
-            .when(!on, |this| {
-                this.hover(move |style| style.bg(p.surface_hover))
-            })
-            .child(icon(name).size(px(16.)))
-            .child(t(key))
-            .on_click(move |_, _, cx| {
-                session.update(cx, |session, cx| {
-                    session.show_agents = agents;
-                    cx.notify();
-                });
-            })
+    let session = session.clone();
+    let modes = [
+        Segment::new(false, t("agents.repository")).icon("tree-structure"),
+        Segment::new(true, t("agents.agents")).icon("robot"),
+    ];
+    let change = move |agents, _: &mut Window, cx: &mut App| {
+        session.update(cx, |session, cx| {
+            session.show_agents = agents;
+            cx.notify();
+        });
     };
-    h_flex()
-        .flex_none()
+    even_segmented("sidebar-mode", 34., modes, active, change, cx)
         .mx(px(12.))
         .mt(px(12.))
-        .p(px(3.))
-        .gap(px(2.))
-        .rounded_full()
-        .border_1()
-        .border_color(p.border_subtle)
-        .bg(p.surface_secondary)
-        .child(button(
-            "mode-repository",
-            "tree-structure",
-            "agents.repository",
-            false,
-        ))
-        .child(button("mode-agents", "robot", "agents.agents", true))
 }
 
 /// Height of the drawer that leaves room for the main view.
