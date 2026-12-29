@@ -22,7 +22,7 @@ use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::services::Services;
 use crate::session::Session;
-use crate::theme::{ActivePalette, RADIUS, RADIUS_PANEL, mono};
+use crate::theme::{ActivePalette, FONT_DISPLAY, Height, RADIUS, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
     Disableable, Form, Tone, badge, card, checkbox, empty_state, eyebrow, pill, primary,
@@ -58,9 +58,10 @@ pub fn welcome(window: &mut Window, cx: &mut App) -> AnyElement {
             div()
                 .mt(px(8.))
                 .mb(px(12.))
+                .font_family(FONT_DISPLAY)
                 .text_size(px(40.))
-                .line_height(px(48.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(px(58.))
+                .font_weight(FontWeight::BOLD)
                 .child("GitTree"),
         )
         .child(
@@ -135,7 +136,7 @@ fn recent_card(index: usize, entry: &RepositoryEntry, cx: &App) -> impl IntoElem
             style
                 .border_color(p.border_default)
                 .bg(p.surface_hover)
-                .shadow_sm()
+                .shadow(p.shadow(Height::Low))
         })
         .child(
             div()
@@ -192,6 +193,7 @@ fn onboarding(cx: &App) -> Option<impl IntoElement + use<>> {
             div()
                 .mb(px(8.))
                 .text_size(px(12.))
+                .line_height(px(17.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(t("onboarding.title")),
         )

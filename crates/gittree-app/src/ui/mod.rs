@@ -20,8 +20,8 @@ pub use menu::{
     menu_item, menu_open, menu_words, noted_item,
 };
 use menu::{choice, menu_layer};
-pub use moving::{Caret, caret};
 use moving::Knob;
+pub use moving::{Caret, caret};
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
 pub use toast::toast;
@@ -31,8 +31,8 @@ pub use translated::Translated;
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Div, ElementId, Entity,
-    FocusHandle, Focusable, FontWeight, Global, Hsla, Pixels, Point, SharedString, Stateful,
-    Window, WindowId, div, px, relative,
+    FocusHandle, Focusable, FontWeight, Global, Hsla, PathBuilder, Pixels, Point, SharedString,
+    Stateful, Window, WindowId, canvas, div, point, px, relative,
 };
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::{Dialog, DialogEntrance};
@@ -49,7 +49,9 @@ use attempt::waiting;
 
 use crate::assets::icon;
 use crate::i18n::t;
-use crate::theme::{ActivePalette, FONT_CAPTION, FONT_TITLE, RADIUS, RADIUS_PANEL, mono};
+use crate::theme::{
+    ActivePalette, FONT_BUTTON, FONT_CAPTION, FONT_TITLE, RADIUS, RADIUS_PANEL, mono,
+};
 
 /// Something that every window has one of.
 struct OfWindows<T>(HashMap<WindowId, Entity<T>>);
@@ -324,8 +326,30 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Stateful<Div> {
+    segments(id, height, false, options, active, on_change, cx)
+}
+
+/// Like [`segmented`], with the smaller text of the panels at the side.
+pub fn small_segmented<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: impl IntoIterator<Item = Segment<T>>,
+    active: T,
+    on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    segments(id, 26., true, options, active, on_change, cx)
+}
+
+fn segments<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    height: f32,
+    small: bool,
+    options: impl IntoIterator<Item = Segment<T>>,
+    active: T,
+    on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Stateful<Div> {
     let p = cx.palette();
-    let small = options_are_small(height);
     let buttons = options.into_iter().enumerate().map(|(index, option)| {
         let on_change = on_change.clone();
         let value = option.value;
@@ -336,7 +360,8 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
             .flex_grow(1.)
             .h(px(height))
             .px(px(if small { 12. } else { 16. }))
-            .gap(px(if height > 30. { 8. } else { 6. }))
+            // The row over the workspace has less room.
+            .gap(px(if small || height > 26. { 8. } else { 6. }))
             .raised(selected)
             .when(selected, |this| {
                 this.bg(p.surface_primary).text_color(p.text_primary)
@@ -364,10 +389,6 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         .border_color(p.border_subtle)
         .bg(p.surface_secondary)
         .children(buttons)
-}
-
-fn options_are_small(height: f32) -> bool {
-    height <= 24.
 }
 
 pub fn counter(count: usize, cx: &App) -> impl IntoElement + use<> {
@@ -438,15 +459,17 @@ pub fn hint(
     move |window, cx| gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
 }
 
-/// The line around what has the focus of the keyboard.
-pub fn ring(color: Hsla) -> Vec<gpui::BoxShadow> {
-    vec![gpui::BoxShadow {
-        color,
-        offset: gpui::point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(1.),
-        inset: false,
-    }]
+/// The line of 1.x around what has the focus of the keyboard, two points away
+/// from it. `behind` is the color under the element.
+pub fn outline(color: Hsla, behind: Hsla) -> Vec<BoxShadow> {
+    let line = |color, spread| BoxShadow::new(px(0.), px(0.), color).spread_radius(px(spread));
+    vec![line(color, 4.), line(behind, 2.)]
+}
+
+/// The soft line around a field where one writes.
+fn halo(color: Hsla) -> Vec<BoxShadow> {
+    let line = BoxShadow::new(px(0.), px(0.), color.opacity(0.18));
+    vec![line.spread_radius(px(3.))]
 }
 
 /// A text that can be selected and copied.
@@ -498,6 +521,47 @@ pub fn panel(cx: &App) -> Div {
         .bg(p.surface_primary)
 }
 
+/// Paints what is behind a [`panel`] over its corners: it can cut its content
+/// only along straight lines. It must be the last child.
+pub fn panel_corners(cx: &App) -> impl IntoElement + use<> {
+    let color = cx.palette().surface_shell;
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let (radius, center) = (RADIUS_PANEL, bounds.center());
+            for corner in [
+                bounds.origin,
+                bounds.top_right(),
+                bounds.bottom_right(),
+                bounds.bottom_left(),
+            ] {
+                let inside = |edge: Pixels, middle: Pixels| {
+                    if edge < middle { radius } else { -radius }
+                };
+                let across = inside(corner.x, center.x);
+                let down = inside(corner.y, center.y);
+                let mut path = PathBuilder::fill();
+                path.move_to(corner);
+                path.line_to(point(corner.x + across, corner.y));
+                path.arc_to(
+                    point(radius, radius),
+                    px(0.),
+                    false,
+                    (across > px(0.)) != (down > px(0.)),
+                    point(corner.x, corner.y + down),
+                );
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    // The border of the panel is outside of its content.
+    .inset(px(-1.))
+}
+
 /// A group inside a panel.
 pub fn card(cx: &App) -> Div {
     let p = cx.palette();
@@ -515,7 +579,7 @@ pub fn eyebrow(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .font_family(FONT_CAPTION)
         .text_size(px(10.))
-        .line_height(px(13.))
+        .line_height(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.palette().text_tertiary)
         .child(text.into())
@@ -537,6 +601,7 @@ pub fn title_block(
 ) -> Div {
     v_flex()
         .min_w_0()
+        .gap(px(1.))
         .child(eyebrow(caption, cx))
         .child(heading(title).truncate())
 }
@@ -631,16 +696,17 @@ pub fn search_field(
     h_flex()
         .h(px(34.))
         .min_w_0()
-        .pl(px(12.))
+        .pl(px(11.))
         .pr(px(4.))
         .rounded_full()
         .border_1()
-        .border_color(if focused {
-            p.border_focus
-        } else {
-            p.border_default
+        .map(|this| match focused {
+            true => this
+                .border_color(p.border_focus)
+                .bg(p.surface_primary)
+                .shadow(halo(p.border_focus)),
+            false => this.border_color(p.border_default).bg(p.surface_input),
         })
-        .bg(p.surface_input)
         .child(
             icon(name)
                 .size(px(14.))
@@ -651,6 +717,7 @@ pub fn search_field(
             Input::new(state)
                 .appearance(false)
                 .small()
+                .font_family(FONT_BUTTON)
                 .text_size(px(11.))
                 .cleanable(true),
         )

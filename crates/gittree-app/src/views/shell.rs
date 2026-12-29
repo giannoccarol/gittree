@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable,
     FontWeight, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels, SharedString,
-    Window, actions, div, point, px,
+    Window, actions, div, point, px, relative,
 };
 use gpui_component::{Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
 
@@ -25,12 +25,12 @@ use crate::i18n::{self, t};
 use crate::preferences::{Appearance, InspectorState, LanguageCode, Preferences, WorkspaceMode};
 use crate::services::{Services, open_terminal};
 use crate::session::{RemoteAction, Screen, Session, SessionEvent};
-use crate::theme::{self, ActivePalette, RADIUS_PANEL, mono};
+use crate::theme::{self, ActivePalette, FONT_BUTTON, Height, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
     Button, Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, enter, eyebrow,
-    icon_button, panel, segmented, small_icon_button, small_pill, strong_bar_pill, title_block,
-    toast, toast_error, top_layers, turning,
+    icon_button, panel, panel_corners, segmented, small_icon_button, small_pill, strong_bar_pill,
+    title_block, toast, toast_error, top_layers, turning,
 };
 
 actions!(
@@ -177,6 +177,8 @@ pub struct Shell {
     drawer: Entity<AgentDrawer>,
     focus: FocusHandle,
     scroll: SmoothScroll,
+    /// The edge that is dragged now.
+    held: Option<Edge>,
     banner_hidden: bool,
     /// The view of the open screen, unless it is the workspace.
     page: Option<(Screen, AnyView)>,
@@ -247,6 +249,7 @@ impl Shell {
                 focus: cx.focus_handle(),
                 scroll: SmoothScroll::default(),
                 session: session.clone(),
+                held: None,
                 banner_hidden: false,
                 page: None,
                 conflicts: None,
@@ -404,6 +407,8 @@ impl Shell {
                     })
                     .child(
                         bar_pill("language", if italian { "IT" } else { "EN" })
+                            // As high as the round ones where there are no tabs.
+                            .h(px(if open { 30. } else { 34. }))
                             .icon(icon("translate"))
                             .tooltip(t("common.changeLanguage"))
                             .on_click(|_, _, cx| toggle_language(cx)),
@@ -557,7 +562,7 @@ impl Shell {
             state.status,
             UpdateStatus::Downloading(_) | UpdateStatus::Installing
         );
-        let button = bar_pill("update", label)
+        let button = strong_bar_pill("update", label)
             .primary()
             .icon(icon(name))
             .loading(busy);
@@ -650,12 +655,16 @@ impl Shell {
                                 .gap(px(8.))
                                 .rounded_full()
                                 .border_1()
-                                .border_color(p.border_default)
+                                .border_color(match p.dark {
+                                    true => p.border_strong,
+                                    false => p.border_default,
+                                })
                                 .bg(p.surface_input)
+                                .font_family(FONT_BUTTON)
                                 .text_color(p.text_tertiary)
-                                .cursor_pointer()
+                                .cursor_text()
                                 .hover(move |style| style.bg(p.surface_hover))
-                                .child(icon("magnifying-glass").size(px(14.)))
+                                .child(icon("magnifying-glass").size(px(13.)).flex_none())
                                 .child(
                                     div()
                                         .flex_1()
@@ -680,6 +689,7 @@ impl Shell {
                         .child(self.drawer.clone()),
                 )
             })
+            .child(panel_corners(cx))
             .into_any_element()
     }
 
@@ -712,6 +722,7 @@ impl Shell {
                 }))
                 .on_drag(Resize(edge), |drag, _, _, cx| cx.new(|_| Resize(drag.0)));
         }
+        let held = self.held == Some(edge) && cx.has_active_drag();
         div()
             .id(id)
             .group("resize")
@@ -722,14 +733,16 @@ impl Shell {
             .h_full()
             .justify_center()
             .cursor_col_resize()
-            .child(
-                div()
-                    .w(px(4.))
-                    .h(px(34.))
-                    .rounded_full()
-                    .bg(p.border_default)
-                    .group_hover("resize", move |style| style.bg(p.border_strong)),
-            )
+            .child(div().flex_none().rounded_full().map(|this| {
+                match held {
+                    true => this.w(px(4.)).h(px(70.)).bg(p.primary),
+                    false => this
+                        .w(px(3.))
+                        .h(px(34.5))
+                        .bg(p.border_default)
+                        .group_hover("resize", move |style| style.h(px(48.)).bg(p.primary)),
+                }
+            }))
             .on_drag(Resize(edge), |drag, _, _, cx| cx.new(|_| Resize(drag.0)))
             .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
                 if event.click_count() == 2 {
@@ -751,6 +764,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let edge = event.drag(cx).0;
+        self.held = Some(edge);
         let x: f32 = event.event.position.x.into();
         let left: f32 = event.bounds.left().into();
         let right: f32 = event.bounds.right().into();
@@ -795,13 +809,16 @@ impl Shell {
                 let panel = panel(cx)
                     .flex_none()
                     .w(sidebar_width)
-                    .child(self.sidebar.clone());
+                    .child(self.sidebar.clone())
+                    .child(panel_corners(cx));
                 this.child(enter("sidebar-panel", point(px(-52.), px(0.)), panel))
                     .child(self.handle(Edge::Sidebar, cx))
             })
             .when(!maximized, |this| this.child(self.center(window, cx)))
             .when(inspector, |this| {
-                let panel = panel(cx).child(self.inspector.clone());
+                let panel = panel(cx)
+                    .child(self.inspector.clone())
+                    .child(panel_corners(cx));
                 if maximized {
                     this.child(panel.flex_1())
                 } else {
@@ -841,8 +858,8 @@ impl Shell {
             files = format!("{files} {more}");
         }
         let title = h_flex()
+            .items_baseline()
             .gap(px(8.))
-            .text_size(px(12.))
             .child(
                 eyebrow(
                     tr!("conflicts.operation", operation = name).to_uppercase(),
@@ -901,17 +918,34 @@ impl Shell {
         let card =
             h_flex()
                 .relative()
-                .overflow_hidden()
                 .min_h(px(52.))
                 .py(px(8.))
-                .pl(px(15.))
+                .pl(px(14.))
                 .pr(px(12.))
                 .gap(px(12.))
                 .rounded(RADIUS_PANEL)
                 .border_1()
-                .border_color(p.warning.opacity(0.3))
+                .border_color(p.border_subtle.blend(p.warning.opacity(0.22)))
                 .bg(p.surface_primary)
-                .shadow_xs()
+                .shadow(p.shadow(Height::Low))
+                // The left side is thicker and has its own color.
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(-1.))
+                        .top(px(-1.))
+                        .bottom(px(-1.))
+                        .w(RADIUS_PANEL)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .w(RADIUS_PANEL * 2.)
+                                .h_full()
+                                .rounded_l(RADIUS_PANEL)
+                                .border_l_3()
+                                .border_color(p.warning),
+                        ),
+                )
                 .child(
                     h_flex()
                         .flex_none()
@@ -930,6 +964,7 @@ impl Shell {
                                 .truncate()
                                 .font_family(mono(cx))
                                 .text_size(px(11.))
+                                .line_height(relative(1.4))
                                 .text_color(p.text_tertiary)
                                 .child(files),
                         )
@@ -1149,6 +1184,7 @@ fn sync_count(count: u32, cx: &App) -> impl IntoElement + use<> {
         .justify_center()
         .h(px(18.))
         .min_w(px(18.))
+        .ml(px(2.))
         .px(px(5.))
         .rounded_full()
         .border_1()
@@ -1195,9 +1231,9 @@ pub fn key_hint(text: String, cx: &App) -> impl IntoElement + use<> {
         .border_color(p.border_default)
         .bg(p.surface_primary)
         .font_family(mono(cx))
-        .text_size(px(10.))
+        .text_size(px(9.))
         .line_height(px(20.))
-        .text_color(p.text_secondary)
+        .text_color(p.text_tertiary)
         .child(text)
 }
 

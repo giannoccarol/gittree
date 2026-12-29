@@ -18,11 +18,11 @@ use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::services::{Services, open_terminal};
 use crate::session::{Session, SessionEvent};
-use crate::theme::{ActivePalette, RADIUS};
+use crate::theme::{ActivePalette, FONT_BUTTON, Height, RADIUS};
 use crate::tr;
 use crate::ui::{
     Align, Disableable, Form, Menu, Question, Segment, Tone, badge, danger_item, dropdown,
-    empty_state, hint, icon_button, list_row, menu_item, primary, ring, segmented, small_pill,
+    empty_state, hint, icon_button, list_row, menu_item, outline, primary, segmented, small_pill,
     toast_error,
 };
 use crate::work::Work;
@@ -134,18 +134,28 @@ pub fn worktree_rows(session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
             None => worktree.head.clone().into(),
         };
         let agent = task.as_ref().map(|task| task.agent.id());
+        // The two marks and the button share three columns of 1.x: what is
+        // missing leaves its room at the end.
+        let end = match (worktree.locked.is_some(), agent.is_some()) {
+            (false, false) => 44.,
+            (true, true) => -6.,
+            _ => 36.,
+        };
         list_row(("worktree", index), false, cx)
             .cursor_default()
-            .h(px(43.))
+            .h(px(42.5))
             .flex_none()
             .pl(px(8.))
             .pr(px(4.))
             .gap(px(8.))
-            .child(div().flex_none().size(px(7.)).rounded_full().bg(if dirty {
-                p.warning
-            } else {
-                p.success
-            }))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(7.))
+                    .mr(px(3.))
+                    .rounded_full()
+                    .bg(if dirty { p.warning } else { p.success }),
+            )
             .child(
                 v_flex()
                     .flex_1()
@@ -154,22 +164,22 @@ pub fn worktree_rows(session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
                         div()
                             .id(("worktree-name", index))
                             .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(18.))
+                            .font_weight(FontWeight::BOLD)
+                            .line_height(px(19.))
                             .tooltip(hint(name.clone()))
                             .child(name),
                     )
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(11.))
-                            .line_height(px(16.))
+                            .text_size(px(10.8))
+                            .line_height(px(15.5))
                             .text_color(p.text_tertiary)
                             .child(folder),
                     ),
             )
             .when(worktree.locked.is_some(), |this| {
-                this.child(icon("lock-key").size(px(14.)).text_color(p.text_tertiary))
+                this.child(icon("lock-key").size(px(13.)).text_color(p.text_tertiary))
             })
             .when_some(agent, |this, agent| {
                 this.child(
@@ -177,11 +187,12 @@ pub fn worktree_rows(session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
                         .id(("worktree-agent", index))
                         .flex_none()
                         .tooltip(hint(agent))
-                        .child(icon("robot").size(px(14.)).text_color(p.signal_text)),
+                        .child(icon("robot").size(px(13.)).text_color(p.signal_text)),
                 )
             })
             .child(
                 icon_button(("worktree-menu", index), "dots-three", t("agents.actions"))
+                    .mr(px(end))
                     .opens(Align::Right, move |menu, _, _| {
                         worktree_menu(menu, &place, enabled)
                     }),
@@ -591,7 +602,7 @@ impl AgentPanel {
                 )
             }
         };
-        let button = button.secondary().border_1();
+        let button = button.border_1();
         let (path, id) = (worktree.path.clone(), task.map(|task| task.id));
         let mark = if id.is_some() { "robot" } else { "git-branch" };
         let shown = worktree.clone();
@@ -615,35 +626,18 @@ impl AgentPanel {
             .cursor_pointer()
             .hover(move |style| style.border_color(p.border_strong).bg(p.surface_hover))
             .tab_index(0)
-            .focus_visible(move |style| style.border_color(p.focus_ring).shadow(ring(p.focus_ring)))
+            .focus_visible(move |style| style.shadow(outline(p.focus_ring, p.surface_primary)))
             .child(
                 h_flex()
                     .gap(px(8.))
                     .child(mark_icon(mark, cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.))
-                                    .text_color(p.text_tertiary)
-                                    .child(subtitle),
-                            ),
-                    )
+                    .child(two_lines(title, subtitle, cx).flex_1())
                     .child(
                         badge(state, tone, cx)
                             .px(px(7.))
                             .py(px(3.))
                             .text_size(px(11.))
-                            .line_height(px(14.))
+                            .line_height(px(16.))
                             .font_weight(FontWeight::NORMAL),
                     ),
             )
@@ -651,14 +645,16 @@ impl AgentPanel {
                 h_flex()
                     .gap(px(8.))
                     .text_size(px(11.))
+                    .line_height(px(16.))
                     .text_color(p.text_secondary)
-                    .child(icon("git-branch").size(px(13.)))
+                    .child(icon("git-branch").size(px(11.)))
                     .child(div().min_w_0().truncate().child(branch_name(&worktree))),
             )
             .child(
                 h_flex()
                     .gap(px(8.))
                     .text_size(px(11.))
+                    .line_height(px(16.))
                     .text_color(p.text_secondary)
                     .child(format!("WIP {changes}"))
                     .child(format!("↑{ahead}"))
@@ -691,7 +687,28 @@ fn mark_icon(name: &'static str, cx: &App) -> impl IntoElement + use<> {
         .rounded(px(8.))
         .bg(p.signal_soft)
         .text_color(p.signal_text)
-        .child(icon(name).size(px(16.)))
+        .child(icon(name).size(px(13.)))
+}
+
+/// A name with something smaller under it.
+fn two_lines(name: impl Into<SharedString>, under: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    v_flex()
+        .min_w_0()
+        .child(
+            div()
+                .truncate()
+                .font_weight(FontWeight::BOLD)
+                .line_height(px(19.))
+                .child(name.into()),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(10.8))
+                .line_height(px(15.5))
+                .text_color(cx.palette().text_tertiary)
+                .child(under.into()),
+        )
 }
 
 fn stop(id: &str, window: &mut Window, cx: &mut App) {
@@ -833,7 +850,7 @@ impl AgentDrawer {
                     this.child(
                         div()
                             .absolute()
-                            .top(px(28.))
+                            .top(px(26.))
                             .bottom_0()
                             .left(px(14.))
                             .w(px(1.))
@@ -844,22 +861,14 @@ impl AgentDrawer {
                     h_flex()
                         .flex_none()
                         .size(px(28.))
+                        .mr(px(2.))
                         .justify_center()
                         .rounded_full()
                         .bg(p.signal_soft)
                         .text_color(p.signal_text)
-                        .child(icon(name).size(px(14.))),
+                        .child(icon(name).size(px(13.))),
                 )
-                .child(
-                    v_flex()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(text))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(p.text_tertiary)
-                                .child(iso_date_time(&event.timestamp)),
-                        ),
-                )
+                .child(two_lines(text, iso_date_time(&event.timestamp), cx))
         });
         v_flex()
             .id("agent-activity")
@@ -890,7 +899,7 @@ impl Render for AgentDrawer {
         let this = cx.weak_entity();
         let tabs = segmented(
             "agent-tabs",
-            24.,
+            26.,
             [
                 Segment::new(false, t("agents.activity")),
                 Segment::new(true, t("agents.terminal")),
@@ -938,23 +947,11 @@ impl Render for AgentDrawer {
                             .min_w_0()
                             .gap(px(8.))
                             .child(mark_icon("robot", cx))
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(task.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(11.))
-                                            .text_color(p.text_tertiary)
-                                            .child(format!("{} · {place}", task.agent.id())),
-                                    ),
-                            ),
+                            .child(two_lines(
+                                task.title.clone(),
+                                format!("{} · {place}", task.agent.id()),
+                                cx,
+                            )),
                     )
                     .child(
                         h_flex()
@@ -990,16 +987,21 @@ pub fn mode_switch(session: &Entity<Session>, cx: &App) -> impl IntoElement + us
         let on = active == agents;
         h_flex()
             .id(id)
+            // Equal parts, unless a name needs more.
             .flex_1()
             .h(px(34.))
+            .px(px(16.))
             .justify_center()
-            .gap(px(6.))
+            .gap(px(8.))
             .rounded_full()
             .cursor_pointer()
+            .font_family(FONT_BUTTON)
             .text_size(px(12.))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(FontWeight::MEDIUM)
             .text_color(if on { p.text_primary } else { p.text_secondary })
-            .when(on, |this| this.bg(p.surface_primary).shadow_xs())
+            .when(on, |this| {
+                this.bg(p.surface_primary).shadow(p.shadow(Height::Low))
+            })
             .when(!on, |this| {
                 this.hover(move |style| style.bg(p.surface_hover))
             })
