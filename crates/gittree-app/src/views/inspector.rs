@@ -3,8 +3,8 @@
 use gittree_core::git::{CommitDetail, Side, WorkingFileDiff};
 use gpui::prelude::*;
 use gpui::{
-    App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, SharedString,
-    UniformListScrollHandle, Window, div, point, px, relative, uniform_list,
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, KeyDownEvent,
+    SharedString, UniformListScrollHandle, Window, div, point, px, relative, uniform_list,
 };
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
@@ -21,11 +21,11 @@ use crate::format::{error_text, file_name, long_date_time, short_hash};
 use crate::i18n::t;
 use crate::preferences::{InspectorState, Preferences};
 use crate::session::{Session, SessionEvent, Target};
-use crate::theme::{ActivePalette, RADIUS_PANEL, mono};
+use crate::theme::{ActivePalette, FONT_TITLE, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Align, Disableable, Segment, Tone, badge, empty_state, enter, eyebrow, hint, icon_button,
-    icon_pill, list_row, segmented, small_pill, spinner, toast,
+    Align, Button, Disableable, Segment, Tone, badge, empty_state, enter, eyebrow, hint,
+    icon_button, icon_pill, list_row, small_pill, small_segmented, spinner, toast,
 };
 use crate::work::Work;
 
@@ -337,10 +337,12 @@ impl Inspector {
         let title = div()
             .id("inspector-title")
             .tooltip(hint(whole))
+            .font_family(FONT_TITLE)
             .text_size(px(if wide { 20. } else { 13. }))
             .line_height(relative(1.45))
             .font_weight(FontWeight::SEMIBOLD)
-            .line_clamp(2)
+            .when(wide, |this| this.max_w(px(900.)))
+            .line_clamp(if wide { 1 } else { 2 })
             .text_ellipsis()
             .child(title);
         v_flex()
@@ -351,20 +353,18 @@ impl Inspector {
                 }
             })
             .flex_none()
-            .px(px(if wide { 24. } else { 16. }))
-            .pt(px(16.))
-            .pb(px(12.))
-            .gap(px(8.))
-            .min_h(px(77.))
             .child(
                 h_flex()
-                    .items_start()
                     .gap(px(12.))
+                    .map(|this| match wide {
+                        true => this.min_h(px(88.)).px(px(24.)).py(px(20.)),
+                        false => this.items_start().min_h(px(76.)).p(px(16.)),
+                    })
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(3.))
+                            .gap(px(4.))
                             .child(
                                 h_flex()
                                     .gap(px(8.))
@@ -393,7 +393,20 @@ impl Inspector {
         let p = *cx.palette();
         let commit = self.commit.as_ref()?;
         let files = self.diff.read(cx).files.len();
-        let dot = || div().child("·");
+        // The point stays on the line of what is before it.
+        let part = |text: AnyElement, last: bool| {
+            h_flex().gap(px(8.)).child(text).when(!last, |this| {
+                this.child(div().text_color(p.border_strong).child("·"))
+            })
+        };
+        let hash = div()
+            .text_color(p.text_secondary)
+            .child(short_hash(&commit.hash).to_owned());
+        let author = div()
+            .id("author")
+            .child(commit.author_name.clone())
+            .tooltip(hint(commit.author_email.clone()));
+        let date = div().child(long_date_time(commit.date));
         Some(
             h_flex()
                 .flex_wrap()
@@ -401,22 +414,11 @@ impl Inspector {
                 .gap_y(px(4.))
                 .pt(px(4.))
                 .text_size(px(11.))
+                .line_height(relative(1.45))
                 .text_color(p.text_tertiary)
-                .child(
-                    div()
-                        .font_family(mono(cx))
-                        .text_color(p.text_secondary)
-                        .child(short_hash(&commit.hash).to_owned()),
-                )
-                .child(dot())
-                .child(
-                    div()
-                        .id("author")
-                        .child(commit.author_name.clone())
-                        .tooltip(hint(commit.author_email.clone())),
-                )
-                .child(dot())
-                .child(long_date_time(commit.date))
+                .child(part(hash.into_any_element(), false).font_family(mono(cx)))
+                .child(part(author.into_any_element(), false))
+                .child(part(date.into_any_element(), files == 0))
                 .when(files > 0, |this| {
                     this.child(badge(tr!("details.files", count = files), Tone::Info, cx))
                 }),
@@ -446,13 +448,17 @@ impl Inspector {
         let badges: Vec<_> = badges.collect();
         let parents = commit.parents.iter().enumerate().map(|(index, parent)| {
             let target = parent.clone();
-            small_pill(("parent", index), short_hash(parent).to_owned())
+            let short = short_hash(parent).to_owned();
+            Button::new(("parent", index))
+                .secondary()
+                .flat()
                 .h(px(20.))
                 .px(px(8.))
-                .border_color(p.border_subtle)
-                .bg(p.surface_secondary)
                 .text_color(p.text_link)
                 .font_family(mono(cx))
+                .text_size(px(11.))
+                .accessibility_label(short.clone())
+                .child(short)
                 .tooltip(tr!("details.openParent", hash = short_hash(parent)))
                 .on_click(move |_, window, cx| menus::show_commit(target.clone(), window, cx))
         });
@@ -471,8 +477,14 @@ impl Inspector {
             icon_pill(id, name, t(key))
         };
         let step = |id: &'static str, name: &'static str, key: &str| icon_button(id, name, t(key));
+        let after_badges = !badges.is_empty();
         Some(
             v_flex()
+                .mt(px(-8.))
+                .map(|this| match wide {
+                    true => this.px(px(24.)).pb(px(16.)),
+                    false => this.px(px(16.)).pb(px(12.)),
+                })
                 .gap(px(8.))
                 .when(!badges.is_empty() || !parents.is_empty(), |this| {
                     this.child(h_flex().flex_wrap().gap(px(4.)).children(badges).when(
@@ -480,7 +492,7 @@ impl Inspector {
                         |this| {
                             this.child(
                                 div()
-                                    .px(px(4.))
+                                    .when(after_badges, |this| this.ml(px(8.)))
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
                                     .child(t(label)),
@@ -547,12 +559,11 @@ impl Inspector {
                             ),
                         )
                         .child(
-                            icon_pill("commit-more", "dots-three", t("details.moreActions")).opens(
-                                Align::Left,
-                                move |popup, window, cx| {
+                            icon_pill("commit-more", "dots-three", t("details.moreActions"))
+                                .when(wide, |this| this.w(px(42.)))
+                                .opens(Align::Left, move |popup, window, cx| {
                                     menus::commit_menu(popup, vec![menu.clone()], None, window, cx)
-                                },
-                            ),
+                                }),
                         )
                         .child(div().flex_1())
                         .child(
@@ -579,9 +590,8 @@ impl Inspector {
         let preferences = Preferences::get(cx);
         let (split, words) = (self.diff.read(cx).is_split(), preferences.word_diff);
         let diff = self.diff.clone();
-        let modes = segmented(
+        let modes = small_segmented(
             "diff-mode",
-            26.,
             [
                 Segment::new(false, t("details.unified")),
                 Segment::new(true, t("details.split")),
@@ -589,7 +599,7 @@ impl Inspector {
             split,
             move |split, _, cx| {
                 Preferences::update(cx, |preferences| preferences.split_diff = split);
-                diff.update(cx, |diff, cx| diff.set_wide(false, cx));
+                diff.update(cx, |diff, cx| diff.use_preference(cx));
             },
             cx,
         );
@@ -662,7 +672,8 @@ impl Inspector {
                 .rounded_none()
                 .border_b_1()
                 .border_color(p.border_subtle)
-                .child(state_icon(file.state, cx))
+                .when(chosen, |this| this.bg(p.surface_selected))
+                .child(state_icon(file.state, 22., cx))
                 .child(
                     h_flex()
                         .flex_1()
@@ -680,11 +691,15 @@ impl Inspector {
                         .child(
                             div()
                                 .flex_none()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .child(file_name(&file.path).to_owned()),
                         ),
                 )
-                .child(line_counts(file.additions, file.deletions, cx))
+                .child(
+                    line_counts(file.additions, file.deletions, cx)
+                        .gap(px(4.))
+                        .text_size(px(10.)),
+                )
                 .tooltip(hint(path.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.file = Some(path.clone());
@@ -696,30 +711,17 @@ impl Inspector {
         let rows: Vec<_> = rows.collect();
         let header = h_flex()
             .flex_none()
-            .h(px(if wide { 49. } else { 43. }))
+            .h(px(if wide { 51. } else { 42. }))
             .when(open || !wide, |this| this.px(px(12.)))
             .when(!open && wide, |this| this.justify_center())
             .gap(px(8.))
-            .border_b_1()
-            .border_color(p.border_subtle)
+            .when(wide, |this| this.border_b_1().border_color(p.border_subtle))
             .when(open || !wide, |this| {
-                this.child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(t("details.fileListTitle")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(9.5))
-                                .text_color(p.text_tertiary)
-                                .child(tr!("details.files", count = count)),
-                        ),
-                )
+                this.child(side_title(
+                    t("details.fileListTitle"),
+                    tr!("details.files", count = count),
+                    cx,
+                ))
             })
             .child(toggle);
         v_flex()
@@ -732,7 +734,11 @@ impl Inspector {
                     .border_l_1()
             })
             .when(!wide, |this| {
-                this.max_h(relative(0.28)).min_h(px(43.)).overflow_hidden()
+                this.max_h(relative(0.28))
+                    .min_h(px(43.))
+                    .overflow_hidden()
+                    .border_l_1()
+                    .border_b_1()
             })
             .child(header)
             .when(open, |this| {
@@ -740,6 +746,11 @@ impl Inspector {
                     .id("changed-files")
                     .min_h_0()
                     .overflow_y_scroll()
+                    // The room of a scrollbar.
+                    .pr(px(14.))
+                    .when(!wide, |this| {
+                        this.border_t_1().border_color(p.border_subtle)
+                    })
                     .when(rows.is_empty(), |this| {
                         this.child(
                             div()
@@ -789,35 +800,52 @@ impl Inspector {
             .border_r_1()
             .border_color(p.border_subtle)
             .child(
-                v_flex()
+                h_flex()
                     .flex_none()
-                    .justify_center()
-                    .h(px(49.))
+                    .h(px(49.4))
                     .px(px(12.))
                     .border_b_1()
                     .border_color(p.border_subtle)
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(t("details.graphTitle")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(9.5))
-                            .text_color(p.text_tertiary)
-                            .child(t("details.graphHint")),
-                    ),
+                    .child(side_title(
+                        t("details.graphTitle"),
+                        t("details.graphHint"),
+                        cx,
+                    )),
             )
             .child(div().id("strip-area").flex_1().min_h_0().map(|this| {
                 match count {
                     0 => this.child(empty_state("git-commit", t("details.graphEmpty"), cx)),
                     _ => this
-                        .child(rows.track_scroll(&self.strip).size_full())
+                        // On the right the room of the scrollbar.
+                        .child(rows.track_scroll(&self.strip).size_full().pr(px(14.)))
                         .vertical_scrollbar(&self.strip),
                 }
             }))
     }
+}
+
+/// Name of a panel next to the diff, over a line that says more.
+fn side_title(title: SharedString, more: SharedString, cx: &App) -> impl IntoElement + use<> {
+    let p = cx.palette();
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .line_height(relative(1.45))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(10.))
+                .text_color(p.text_tertiary)
+                .child(more),
+        )
 }
 
 /// Joins the lines of a paragraph, which are cut at 72 columns in most

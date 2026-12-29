@@ -614,7 +614,7 @@ fn pull_requests() {
     stage.click(1356., 146.);
     stage.shot("pull-request-wide");
     // A comment on the third line, then the whole review.
-    stage.click(454., 642.);
+    stage.click(454., 655.);
     stage.write("too bright");
     stage.shot("pull-request-comment");
     stage.click(930., 560.);
