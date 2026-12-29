@@ -294,7 +294,7 @@ pub fn field_dropdown<T: Clone + PartialEq + 'static>(
     let button = Button::new(id)
         .h(px(height))
         .pl(px(16.))
-        .pr(px(6.))
+        .pr(px(2.))
         .rounded(radius)
         .bg(p.surface_input)
         .text_color(p.text_primary)
@@ -996,7 +996,7 @@ pub fn picker_field(
         .child(
             h_flex()
                 .absolute()
-                .right(px(7.))
+                .right(px(3.))
                 .top_0()
                 .bottom_0()
                 .child(icon("caret-down").size(px(12.))),

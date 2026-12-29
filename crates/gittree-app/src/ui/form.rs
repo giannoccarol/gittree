@@ -609,12 +609,12 @@ impl FormView {
                         })
                         .when(*masked, |this| this.mask_toggle())
                         .when(missing, |this| this.border_color(p.error));
-                    ring(
-                        field.into_any_element(),
-                        &state.focus_handle(cx),
-                        window,
-                        cx,
-                    )
+                    let handle = state.focus_handle(cx);
+                    // A secret stands a little apart from what follows.
+                    div()
+                        .when(*masked, |this| this.pb(px(12.)))
+                        .child(ring(field.into_any_element(), &handle, window, cx))
+                        .into_any_element()
                 }
                 Control::Area { state, required } => {
                     let height = if look == Look::Commit { 98. } else { 120. };

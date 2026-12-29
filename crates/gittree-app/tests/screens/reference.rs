@@ -221,6 +221,15 @@ fn dark() {
     stage.shot("dark");
     stage.right_click(560., COMMIT + ROW);
     stage.shot("dark-menu");
+    stage.key("escape");
+    stage.window(menus::new_branch);
+    stage.shot("dark-new-branch");
+    stage.close_dialogs();
+    for page in ["appearance", "toolbar", "shortcuts", "agents", "ai"] {
+        stage.window(|window, cx| menus::open_settings(Some(page), window, cx));
+        stage.shot(&format!("dark-settings-{page}"));
+        stage.close_dialogs();
+    }
 }
 
 /// How long the program takes to prepare a frame. Only an optimized build says

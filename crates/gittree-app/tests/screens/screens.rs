@@ -301,6 +301,11 @@ fn settings() {
     stage.close_dialogs();
     stage.window(|window, cx| menus::open_settings(Some("auto-fetch"), window, cx));
     stage.shot("settings-fetch-from");
+    stage.close_dialogs();
+    // A provider with a key has more rows.
+    use_ai(&mut stage);
+    stage.window(|window, cx| menus::open_settings(Some("ai"), window, cx));
+    stage.shot("settings-ai-key");
 }
 
 /// The keyboard, the last page, the size, and what is left without a

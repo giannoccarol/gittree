@@ -1559,6 +1559,7 @@ impl Settings {
                 .disabled(self.testing)
                 .on_click(cx.listener(|this, _, window, cx| this.test_ai(window, cx)));
             let result = self.test.clone().unwrap_or_default();
+            let button = div().flex_none().pr(px(8.)).child(button);
             rows.push(self.setting(t("ai.testConnection"), result, button, cx));
         }
         v_flex()
@@ -1809,8 +1810,11 @@ fn reset_credentials(window: &mut Window, cx: &mut App) {
 
 /// Name and explanation of a setting.
 fn copy(title: SharedString, detail: SharedString, cx: &App) -> Div {
+    let word = detail.is_empty() && !title.contains(' ');
     v_flex()
         .min_w_0()
+        // A word alone never breaks. Below it stays the room of a detail.
+        .when(word, |this| this.flex_none().pb(px(4.)))
         .child(
             div()
                 .text_size(px(12.))

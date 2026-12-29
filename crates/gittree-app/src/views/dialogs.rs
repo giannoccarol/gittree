@@ -426,6 +426,7 @@ impl Render for GitFlow {
                         Flow::Release => Tone::Warning,
                         Flow::Hotfix => Tone::Error,
                     };
+                    let kind = badge(flow.name(), tone, cx);
                     let selected = self.finished.as_ref() == Some(&name);
                     let row = h_flex()
                         .id(("flow", index))
@@ -437,7 +438,10 @@ impl Render for GitFlow {
                         .gap(px(12.))
                         .rounded(RADIUS)
                         .border_1()
-                        .child(badge(flow.name(), tone, cx))
+                        .child(match flow {
+                            Flow::Feature => kind.bg(p.primary_soft).text_color(p.text_link),
+                            _ => kind,
+                        })
                         .child(code(name.clone(), cx).flex_1().min_w_0().truncate())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.finished = Some(name.clone());
@@ -1157,8 +1161,11 @@ impl Render for Explanation {
                     .overflow_y_scroll()
                     .p(px(12.))
                     .text_size(px(12.))
-                    .text_color(p.text_secondary)
-                    .child(selectable(text.body.clone()).line_height(px(18.6))),
+                    .child(
+                        selectable(text.body.clone())
+                            .line_height(px(18.6))
+                            .text_color(p.text_secondary),
+                    ),
             )
             .when(!authors.is_empty(), |this| {
                 this.child(
