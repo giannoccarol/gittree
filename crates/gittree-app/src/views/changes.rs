@@ -21,12 +21,12 @@ use crate::i18n::{language, t};
 use crate::preferences::{CommitChoices, Preferences, WorkspaceMode};
 use crate::services::Services;
 use crate::session::{Session, SessionEvent, Target};
-use crate::theme::{ActivePalette, Height, Palette, RADIUS, mono};
+use crate::theme::{ActivePalette, FONT_BUTTON, Height, Palette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
     Check, Disableable, Form, GRIP_CENTER, Grip, Question, Tone, Translated, badge, eyebrow, grip,
-    hint, icon_button, list_row, outline, panel, pill, primary, selectable,
-    small_icon_button, small_pill, toast, toast_error, with_height,
+    hint, icon_button, list_row, outline, panel, pill, primary, selectable, small_icon_button,
+    small_pill, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -679,6 +679,7 @@ impl Changes {
                     .flex_1()
                     .min_w_0()
                     .truncate()
+                    .font_family(FONT_BUTTON)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if selected {
                         p.text_primary
@@ -866,6 +867,7 @@ impl Changes {
         let focused = self.body.focus_handle(cx).is_focused(window);
         div()
             .relative()
+            .font_family(FONT_BUTTON)
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<Grip>, _, cx| {
                     if event.drag(cx).0 == "stretch-description" {
@@ -917,6 +919,7 @@ impl Changes {
             let focused = state.focus_handle(cx).is_focused(window);
             div()
                 .relative()
+                .font_family(FONT_BUTTON)
                 .child(
                     with_height(Input::new(state), 35.)
                         .px(px(12.))
