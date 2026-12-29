@@ -53,7 +53,7 @@ pub fn buttons() -> Div {
 
 /// What every dialog has in common: the edge, the shadow, the place. Escape
 /// and a click outside close it, unless it waits for an operation.
-fn frame(dialog: Dialog, width: f32, cx: &App) -> Dialog {
+pub fn dialog_frame(dialog: Dialog, width: f32, cx: &App) -> Dialog {
     let p = cx.palette();
     dialog
         .w(px(width))
@@ -75,7 +75,7 @@ fn frame(dialog: Dialog, width: f32, cx: &App) -> Dialog {
 pub fn framed(dialog: Dialog, width: f32, content: impl IntoElement, cx: &App) -> Dialog {
     // The padding is of the content, so that nothing cuts the line around what
     // has the keyboard.
-    frame(dialog, width, cx).child(div().p(px(24.)).child(content))
+    dialog_frame(dialog, width, cx).child(div().p(px(24.)).child(content))
 }
 
 /// Dialog around a view that keeps its own state.
@@ -85,14 +85,18 @@ pub fn show_view<V: Render>(width: f32, view: Entity<V>, window: &mut Window, cx
     });
 }
 
+/// Hides the window behind a dialog. The library has one color for what is
+/// behind all of them.
+pub fn ground(cx: &App) -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), cx.palette().surface_overlay).spread_radius(px(9999.))
+}
+
 /// The wide dialogs about repositories, on a ground that hides the window.
 pub fn wide_frame(dialog: Dialog, cx: &App) -> Dialog {
     let p = cx.palette();
     let mut shadow = p.shadow(Height::High);
-    // The library has one color for what is behind all dialogs.
-    let ground = BoxShadow::new(px(0.), px(0.), p.surface_overlay).spread_radius(px(9999.));
-    shadow.insert(0, ground);
-    frame(dialog, 760., cx).shadow(shadow)
+    shadow.insert(0, ground(cx));
+    dialog_frame(dialog, 760., cx).shadow(shadow)
 }
 
 /// The top of a [`wide_frame`]. `note` is a path under the title.
@@ -283,9 +287,11 @@ pub fn topic(name: &'static str, title: SharedString, help: Div, cx: &App) -> Di
             v_flex()
                 .min_w_0()
                 .child(
+                    // A line of 20.8, with its letters where a browser puts them.
                     window_title(title)
                         .font_family(FONT_TITLE)
-                        .line_height(px(20.8)),
+                        .line_height(px(19.))
+                        .pb(px(1.8)),
                 )
                 .child(
                     help.mt(px(4.))

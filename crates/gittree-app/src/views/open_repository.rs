@@ -5,7 +5,7 @@ use gittree_services::scanner::scan_repositories;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, ScrollStrategy, SharedString, Stateful,
-    StyleRefinement, UniformListScrollHandle, Window, div, px, relative, uniform_list,
+    StyleRefinement, UniformListScrollHandle, Window, div, point, px, relative, uniform_list,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use super::menus::choose_folder;
 use crate::assets::icon;
@@ -25,9 +26,10 @@ use crate::services::Services;
 use crate::session::Session;
 use crate::theme::{ActivePalette, FONT_BUTTON, FONT_DISPLAY, Height, RADIUS, RADIUS_PANEL, mono};
 use crate::tr;
+use crate::ui::motion::{self, mix};
 use crate::ui::{
-    Check, Disableable, Form, Tone, badge, card, empty_state, eyebrow, filter_field, pill, primary,
-    secondary_text, show_wide, toast, toast_error, wide_foot, wide_head,
+    Check, Disableable, Form, Tone, badge, card, empty_state, enter_after, eyebrow, filter_field,
+    pill, primary, reacting, secondary_text, show_wide, toast, toast_error, wide_foot, wide_head,
 };
 use crate::work::Work;
 
@@ -124,21 +126,13 @@ pub fn welcome(window: &mut Window, cx: &mut App) -> AnyElement {
 fn recent_card(index: usize, entry: &RepositoryEntry, cx: &App) -> impl IntoElement + use<> {
     let p = *cx.palette();
     let path = entry.path.clone();
-    v_flex()
+    let card = v_flex()
         .id(("recent", index))
         .p(px(12.))
         .gap(px(2.))
         .rounded(RADIUS)
         .border_1()
-        .border_color(p.border_subtle)
-        .bg(p.surface_secondary)
         .cursor_pointer()
-        .hover(move |style| {
-            style
-                .border_color(p.border_default)
-                .bg(p.surface_hover)
-                .shadow(p.shadow(Height::Low))
-        })
         .child(
             div()
                 .truncate()
@@ -156,7 +150,25 @@ fn recent_card(index: usize, entry: &RepositoryEntry, cx: &App) -> impl IntoElem
         )
         .on_click(move |_, window, cx| {
             Session::global(cx).update(cx, |session, cx| session.select_tab(&path, window, cx));
-        })
+        });
+    let card = reacting(("recent", index), card, move |card, touched| {
+        let mut shadow = p.shadow(Height::Low);
+        for layer in &mut shadow {
+            layer.color = layer.color.opacity(touched.color * (1. - touched.press));
+        }
+        card.top(px(-2. * touched.place * (1. - touched.press)))
+            .border_color(mix(p.border_subtle, p.border_default, touched.color))
+            .bg(mix(p.surface_secondary, p.surface_hover, touched.color))
+            .shadow(shadow)
+    });
+    let wait = Duration::from_millis(40).saturating_mul(u32::try_from(index).unwrap_or(0));
+    enter_after(
+        wait,
+        motion::NORMAL,
+        ("recent-enters", index),
+        point(px(0.), px(6.)),
+        div().child(card),
+    )
 }
 
 /// The first steps, until all of them are done.
@@ -489,6 +501,7 @@ impl Render for Scan {
                         let (path, known) = (found.path.clone(), found.known);
                         h_flex()
                             .id(("found", row))
+                            .w_full()
                             .h(px(54.))
                             .px(px(20.))
                             .gap(px(12.))
@@ -538,7 +551,11 @@ impl Render for Scan {
                                     ),
                             )
                             .when(found.known, |this| {
-                                this.child(badge(t("discovery.alreadyAdded"), Tone::Neutral, cx))
+                                this.child(
+                                    badge(t("discovery.alreadyAdded"), Tone::Neutral, cx)
+                                        .bg(gpui::transparent_black())
+                                        .text_color(p.text_tertiary),
+                                )
                             })
                     })
                     .collect::<Vec<_>>()

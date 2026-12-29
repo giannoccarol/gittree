@@ -3,13 +3,15 @@
 use gittree_core::git::{CommitDetail, Side, WorkingFileDiff};
 use gpui::prelude::*;
 use gpui::{
-    App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, SharedString,
-    UniformListScrollHandle, Window, div, point, px, relative, uniform_list,
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, KeyDownEvent,
+    SharedString, UniformListScrollHandle, Window, div, point, px, relative, uniform_list,
 };
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 
-use super::diff_view::{DiffEvent, DiffView, line_counts, state_icon};
+use std::time::Duration;
+
+use super::diff_view::{DiffEvent, DiffView, Entrance, come_in, line_counts, state_icon};
 use super::history::History;
 use super::menus;
 use super::pull_request::PullRequestView;
@@ -21,11 +23,12 @@ use crate::format::{error_text, file_name, long_date_time, short_hash};
 use crate::i18n::t;
 use crate::preferences::{InspectorState, Preferences};
 use crate::session::{Session, SessionEvent, Target};
-use crate::theme::{ActivePalette, RADIUS_PANEL, mono};
+use crate::theme::{ActivePalette, FONT_TITLE, RADIUS_PANEL, mono};
 use crate::tr;
+use crate::ui::motion::{self, Curve, follow};
 use crate::ui::{
-    Align, Disableable, Segment, Tone, badge, empty_state, enter, eyebrow, hint, icon_button,
-    icon_pill, list_row, segmented, small_pill, spinner, toast,
+    Align, Button, Disableable, Segment, Tone, badge, empty_state, enter, eyebrow, hint,
+    icon_button, icon_pill, list_row, small_pill, small_segmented, spinner, toast,
 };
 use crate::work::Work;
 
@@ -45,6 +48,9 @@ pub struct Inspector {
     revealed: Option<String>,
     /// Drops answers of earlier requests.
     request: u64,
+    /// Counts the commits that were shown: each of them comes in.
+    shown: u64,
+    files_entrance: Entrance,
     /// It has a window of its own.
     detached: bool,
     pub maximized: bool,
@@ -112,6 +118,8 @@ impl Inspector {
             strip_focus: cx.focus_handle(),
             revealed: None,
             request: 0,
+            shown: 0,
+            files_entrance: Entrance::new(motion::FAST, Duration::from_millis(22), 8),
             detached: false,
             maximized: false,
         };
@@ -123,8 +131,10 @@ impl Inspector {
         let maximized = Preferences::get(cx).inspector() == InspectorState::Maximized;
         if self.maximized != maximized {
             self.maximized = maximized;
-            self.diff
-                .update(cx, |diff, cx| diff.set_wide(maximized, cx));
+            self.diff.update(cx, |diff, cx| {
+                diff.set_wide(maximized, cx);
+                diff.arrive(cx);
+            });
             cx.notify();
         }
     }
@@ -195,12 +205,17 @@ impl Inspector {
                     }
                     let error = detail.as_ref().err().map(error_text);
                     this.diff.update(cx, |diff, cx| match &detail {
-                        Ok(detail) => diff.show_patch(&detail.diff.text, cx),
+                        Ok(detail) => {
+                            diff.show_patch(&detail.diff.text, cx);
+                            diff.arrive(cx);
+                        }
                         Err(_) => {
                             diff.show_message("warning", error.unwrap_or_default().into(), cx)
                         }
                     });
                     this.commit = detail.ok();
+                    this.shown += 1;
+                    this.files_entrance.start(cx);
                     cx.notify();
                 },
             ),
@@ -337,10 +352,12 @@ impl Inspector {
         let title = div()
             .id("inspector-title")
             .tooltip(hint(whole))
+            .font_family(FONT_TITLE)
             .text_size(px(if wide { 20. } else { 13. }))
             .line_height(relative(1.45))
             .font_weight(FontWeight::SEMIBOLD)
-            .line_clamp(2)
+            .when(wide, |this| this.max_w(px(900.)))
+            .line_clamp(if wide { 1 } else { 2 })
             .text_ellipsis()
             .child(title);
         v_flex()
@@ -351,20 +368,18 @@ impl Inspector {
                 }
             })
             .flex_none()
-            .px(px(if wide { 24. } else { 16. }))
-            .pt(px(16.))
-            .pb(px(12.))
-            .gap(px(8.))
-            .min_h(px(77.))
             .child(
                 h_flex()
-                    .items_start()
                     .gap(px(12.))
+                    .map(|this| match wide {
+                        true => this.min_h(px(88.)).px(px(24.)).py(px(20.)),
+                        false => this.items_start().min_h(px(76.)).p(px(16.)),
+                    })
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(3.))
+                            .gap(px(4.))
                             .child(
                                 h_flex()
                                     .gap(px(8.))
@@ -393,7 +408,20 @@ impl Inspector {
         let p = *cx.palette();
         let commit = self.commit.as_ref()?;
         let files = self.diff.read(cx).files.len();
-        let dot = || div().child("·");
+        // The point stays on the line of what is before it.
+        let part = |text: AnyElement, last: bool| {
+            h_flex().gap(px(8.)).child(text).when(!last, |this| {
+                this.child(div().text_color(p.border_strong).child("·"))
+            })
+        };
+        let hash = div()
+            .text_color(p.text_secondary)
+            .child(short_hash(&commit.hash).to_owned());
+        let author = div()
+            .id("author")
+            .child(commit.author_name.clone())
+            .tooltip(hint(commit.author_email.clone()));
+        let date = div().child(long_date_time(commit.date));
         Some(
             h_flex()
                 .flex_wrap()
@@ -401,22 +429,11 @@ impl Inspector {
                 .gap_y(px(4.))
                 .pt(px(4.))
                 .text_size(px(11.))
+                .line_height(relative(1.45))
                 .text_color(p.text_tertiary)
-                .child(
-                    div()
-                        .font_family(mono(cx))
-                        .text_color(p.text_secondary)
-                        .child(short_hash(&commit.hash).to_owned()),
-                )
-                .child(dot())
-                .child(
-                    div()
-                        .id("author")
-                        .child(commit.author_name.clone())
-                        .tooltip(hint(commit.author_email.clone())),
-                )
-                .child(dot())
-                .child(long_date_time(commit.date))
+                .child(part(hash.into_any_element(), false).font_family(mono(cx)))
+                .child(part(author.into_any_element(), false))
+                .child(part(date.into_any_element(), files == 0))
                 .when(files > 0, |this| {
                     this.child(badge(tr!("details.files", count = files), Tone::Info, cx))
                 }),
@@ -446,13 +463,17 @@ impl Inspector {
         let badges: Vec<_> = badges.collect();
         let parents = commit.parents.iter().enumerate().map(|(index, parent)| {
             let target = parent.clone();
-            small_pill(("parent", index), short_hash(parent).to_owned())
+            let short = short_hash(parent).to_owned();
+            Button::new(("parent", index))
+                .secondary()
+                .flat()
                 .h(px(20.))
                 .px(px(8.))
-                .border_color(p.border_subtle)
-                .bg(p.surface_secondary)
                 .text_color(p.text_link)
                 .font_family(mono(cx))
+                .text_size(px(11.))
+                .accessibility_label(short.clone())
+                .child(short)
                 .tooltip(tr!("details.openParent", hash = short_hash(parent)))
                 .on_click(move |_, window, cx| menus::show_commit(target.clone(), window, cx))
         });
@@ -471,8 +492,14 @@ impl Inspector {
             icon_pill(id, name, t(key))
         };
         let step = |id: &'static str, name: &'static str, key: &str| icon_button(id, name, t(key));
+        let after_badges = !badges.is_empty();
         Some(
             v_flex()
+                .mt(px(-8.))
+                .map(|this| match wide {
+                    true => this.px(px(24.)).pb(px(16.)),
+                    false => this.px(px(16.)).pb(px(12.)),
+                })
                 .gap(px(8.))
                 .when(!badges.is_empty() || !parents.is_empty(), |this| {
                     this.child(h_flex().flex_wrap().gap(px(4.)).children(badges).when(
@@ -480,7 +507,7 @@ impl Inspector {
                         |this| {
                             this.child(
                                 div()
-                                    .px(px(4.))
+                                    .when(after_badges, |this| this.ml(px(8.)))
                                     .text_size(px(11.))
                                     .text_color(p.text_tertiary)
                                     .child(t(label)),
@@ -547,12 +574,11 @@ impl Inspector {
                             ),
                         )
                         .child(
-                            icon_pill("commit-more", "dots-three", t("details.moreActions")).opens(
-                                Align::Left,
-                                move |popup, window, cx| {
+                            icon_pill("commit-more", "dots-three", t("details.moreActions"))
+                                .when(wide, |this| this.w(px(42.)))
+                                .opens(Align::Left, move |popup, window, cx| {
                                     menus::commit_menu(popup, vec![menu.clone()], None, window, cx)
-                                },
-                            ),
+                                }),
                         )
                         .child(div().flex_1())
                         .child(
@@ -579,9 +605,8 @@ impl Inspector {
         let preferences = Preferences::get(cx);
         let (split, words) = (self.diff.read(cx).is_split(), preferences.word_diff);
         let diff = self.diff.clone();
-        let modes = segmented(
+        let modes = small_segmented(
             "diff-mode",
-            26.,
             [
                 Segment::new(false, t("details.unified")),
                 Segment::new(true, t("details.split")),
@@ -589,7 +614,10 @@ impl Inspector {
             split,
             move |split, _, cx| {
                 Preferences::update(cx, |preferences| preferences.split_diff = split);
-                diff.update(cx, |diff, cx| diff.set_wide(false, cx));
+                diff.update(cx, |diff, cx| {
+                    diff.use_preference(cx);
+                    diff.arrive(cx);
+                });
             },
             cx,
         );
@@ -626,9 +654,19 @@ impl Inspector {
     }
 
     /// Next to the diff when there is room for it, over the diff otherwise.
-    fn file_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn file_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = *cx.palette();
         let (open, wide) = (Preferences::get(cx).inspector_files, self.maximized);
+        // At the side the content comes from the edge. The panel is at its width
+        // at once, as in 1.x.
+        let to = if open { 1. } else { 0. };
+        let part = follow("files", to, motion::FAST, Curve::Smooth, window, cx);
+        let part = if wide { part } else { 1. };
+        let from_edge = move |element: gpui::Div| {
+            element.when(part < 1., |this| {
+                this.relative().left(px(8. * (1. - part))).opacity(part)
+            })
+        };
         let key = if open {
             "details.filesClose"
         } else {
@@ -640,11 +678,15 @@ impl Inspector {
             (false, true) => "caret-down",
             (false, false) => "caret-right",
         };
-        let toggle =
-            icon_button("toggle-files", arrow, t(key)).on_click(cx.listener(move |_, _, _, cx| {
+        let toggle = icon_button("toggle-files", arrow, t(key)).on_click(cx.listener(
+            move |this, _, _, cx| {
                 Preferences::update(cx, |preferences| preferences.inspector_files = !open);
+                if !open && !wide {
+                    this.files_entrance.start(cx);
+                }
                 cx.notify();
-            }));
+            },
+        ));
         let files = &self.diff.read(cx).files;
         let count = files.len();
         let rows = files.iter().enumerate().map(|(index, file)| {
@@ -653,7 +695,8 @@ impl Inspector {
             let folder = path
                 .rsplit_once('/')
                 .map(|(folder, _)| format!("{folder}/"));
-            list_row(("changed-file", index), chosen, cx)
+            let row = list_row(("changed-file", index), chosen, cx);
+            come_in(row, self.files_entrance.part(index, cx))
                 .tab_index(0)
                 .flex_none()
                 .h(px(39.))
@@ -662,7 +705,8 @@ impl Inspector {
                 .rounded_none()
                 .border_b_1()
                 .border_color(p.border_subtle)
-                .child(state_icon(file.state, cx))
+                .when(chosen, |this| this.bg(p.surface_selected))
+                .child(state_icon(file.state, 22., cx))
                 .child(
                     h_flex()
                         .flex_1()
@@ -680,11 +724,15 @@ impl Inspector {
                         .child(
                             div()
                                 .flex_none()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .font_weight(FontWeight::MEDIUM)
                                 .child(file_name(&file.path).to_owned()),
                         ),
                 )
-                .child(line_counts(file.additions, file.deletions, cx))
+                .child(
+                    line_counts(file.additions, file.deletions, cx)
+                        .gap(px(4.))
+                        .text_size(px(10.)),
+                )
                 .tooltip(hint(path.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.file = Some(path.clone());
@@ -696,30 +744,17 @@ impl Inspector {
         let rows: Vec<_> = rows.collect();
         let header = h_flex()
             .flex_none()
-            .h(px(if wide { 49. } else { 43. }))
+            .h(px(if wide { 51. } else { 42. }))
             .when(open || !wide, |this| this.px(px(12.)))
             .when(!open && wide, |this| this.justify_center())
             .gap(px(8.))
-            .border_b_1()
-            .border_color(p.border_subtle)
+            .when(wide, |this| this.border_b_1().border_color(p.border_subtle))
             .when(open || !wide, |this| {
-                this.child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(t("details.fileListTitle")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(9.5))
-                                .text_color(p.text_tertiary)
-                                .child(tr!("details.files", count = count)),
-                        ),
-                )
+                this.child(from_edge(side_title(
+                    t("details.fileListTitle"),
+                    tr!("details.files", count = count),
+                    cx,
+                )))
             })
             .child(toggle);
         v_flex()
@@ -728,18 +763,28 @@ impl Inspector {
             .border_color(p.border_subtle)
             .when(wide, |this| {
                 this.h_full()
+                    .overflow_hidden()
                     .w(px(if open { 272. } else { 44. }))
                     .border_l_1()
             })
             .when(!wide, |this| {
-                this.max_h(relative(0.28)).min_h(px(43.)).overflow_hidden()
+                this.max_h(relative(0.28))
+                    .min_h(px(43.))
+                    .overflow_hidden()
+                    .border_l_1()
+                    .border_b_1()
             })
             .child(header)
-            .when(open, |this| {
-                let list = v_flex()
+            .when(open || (wide && part > 0.), |this| {
+                let list = from_edge(v_flex())
                     .id("changed-files")
                     .min_h_0()
                     .overflow_y_scroll()
+                    // The room of a scrollbar.
+                    .pr(px(14.))
+                    .when(!wide, |this| {
+                        this.border_t_1().border_color(p.border_subtle)
+                    })
                     .when(rows.is_empty(), |this| {
                         this.child(
                             div()
@@ -789,35 +834,52 @@ impl Inspector {
             .border_r_1()
             .border_color(p.border_subtle)
             .child(
-                v_flex()
+                h_flex()
                     .flex_none()
-                    .justify_center()
-                    .h(px(49.))
+                    .h(px(49.4))
                     .px(px(12.))
                     .border_b_1()
                     .border_color(p.border_subtle)
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(t("details.graphTitle")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(9.5))
-                            .text_color(p.text_tertiary)
-                            .child(t("details.graphHint")),
-                    ),
+                    .child(side_title(
+                        t("details.graphTitle"),
+                        t("details.graphHint"),
+                        cx,
+                    )),
             )
             .child(div().id("strip-area").flex_1().min_h_0().map(|this| {
                 match count {
                     0 => this.child(empty_state("git-commit", t("details.graphEmpty"), cx)),
                     _ => this
-                        .child(rows.track_scroll(&self.strip).size_full())
+                        // On the right the room of the scrollbar.
+                        .child(rows.track_scroll(&self.strip).size_full().pr(px(14.)))
                         .vertical_scrollbar(&self.strip),
                 }
             }))
     }
+}
+
+/// Name of a panel next to the diff, over a line that says more.
+fn side_title(title: SharedString, more: SharedString, cx: &App) -> gpui::Div {
+    let p = cx.palette();
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .line_height(relative(1.45))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(10.))
+                .text_color(p.text_tertiary)
+                .child(more),
+        )
 }
 
 /// Joins the lines of a paragraph, which are cut at 72 columns in most
@@ -849,7 +911,8 @@ fn reflow(body: &str) -> String {
 }
 
 impl Render for Inspector {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.files_entrance.go_on(window, cx);
         let p = *cx.palette();
         let wide = self.maximized;
         let files = self.commit.is_some();
@@ -860,7 +923,7 @@ impl Render for Inspector {
             .bg(p.surface_secondary)
             .when(!wide, |this| this.rounded_b(RADIUS_PANEL))
             .child(enter(
-                ("inspector", self.request),
+                ("inspector", self.shown),
                 point(px(0.), px(6.)),
                 div().size_full().child(self.diff.clone()),
             ));
@@ -901,7 +964,7 @@ impl Render for Inspector {
             .map(|this| {
                 if !wide {
                     return this
-                        .when(files, |this| this.child(self.file_list(cx)))
+                        .when(files, |this| this.child(self.file_list(window, cx)))
                         .child(diff);
                 }
                 this.child(
@@ -911,7 +974,7 @@ impl Render for Inspector {
                         .items_stretch()
                         .when(strip, |this| this.child(self.strip(cx)))
                         .child(diff.h_full())
-                        .when(files, |this| this.child(self.file_list(cx))),
+                        .when(files, |this| this.child(self.file_list(window, cx))),
                 )
             })
     }

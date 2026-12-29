@@ -3,27 +3,34 @@
 
 use super::fixture::{Stage, git};
 use super::screens::{session, use_ai};
-use gittree_app::preferences::{Appearance, LanguageCode, WorkspaceMode};
+use gittree_app::preferences::{
+    Appearance, InspectorState, LanguageCode, Preferences, WorkspaceMode,
+};
 use gittree_app::services::Services;
-use gittree_app::session::{Screen, Session};
+use gittree_app::session::{Screen, Session, Target};
 use gittree_app::ui::{Tone, toast};
+use gittree_app::views::shell::Shell;
 use gittree_app::views::{agents, compare, dialogs, menus, open_repository};
 use gittree_core::git::{BlameRow, CommitAction, MergeStrategy};
 use gittree_services::ai::AiText;
-use gpui::{Keystroke, SharedString};
+use gpui::{App, InputEvent, Keystroke, MouseMoveEvent, SharedString, Window, point, px};
+use image::RgbaImage;
 use std::time::{Duration, Instant};
 
-pub const ALL: [(&str, fn()); 12] = [
+pub const ALL: [(&str, fn()); 15] = [
     ("reference_menus", menus_of_branches),
     ("reference_dialogs", small_windows),
     ("reference_windows", windows),
     ("reference_views", views),
     ("reference_dark", dark),
+    ("reference_inspector", inspector),
+    ("commit_comes_in", commit_comes_in),
     ("frames", frames),
+    ("movements", movements),
     ("reference_changes", changes),
     ("reference_merge", merge),
     ("reference_search", results),
-    ("movements", movements),
+    ("movements_of_work", movements_of_work),
     ("reference_conflicts", conflicts),
     ("reference_comparisons", comparisons),
 ];
@@ -66,8 +73,12 @@ fn menus_of_branches() {
     stage.right_click(KNOWN.0, KNOWN.1);
     stage.shot("m-branch-multi");
     stage.key("escape");
-    stage.click(246., 728.);
-    stage.shot("m-worktree");
+    let still = stage.shot("m-still");
+    stage.click(188., 728.);
+    assert!(
+        stage.shot("m-worktree") != still,
+        "the button of the worktree opens no menu"
+    );
     stage.key("escape");
     stage.right_click(560., COMMIT + ROW);
     stage.shot("m-commit");
@@ -196,7 +207,7 @@ fn windows() {
     session(&mut stage, |session, window, cx| {
         session.set_mode(WorkspaceMode::Changes, window, cx);
     });
-    stage.click(330., 797.);
+    stage.click(1013., 656.);
     show(&mut stage, "d-identity");
 }
 
@@ -215,6 +226,73 @@ fn views() {
         session.set_mode(WorkspaceMode::Changes, window, cx);
     });
     stage.shot("r-changes");
+}
+
+/// The details of a commit in the whole window, and those of a changed file.
+fn inspector() {
+    let mut stage = Stage::new();
+    stage.window(|_, cx| Shell::set_inspector(InspectorState::Maximized, cx));
+    let split = stage.shot("maximized");
+    // The other layout, on the left of the toolbar.
+    stage.click(70., 322.);
+    let unified = stage.shot("maximized-unified");
+    assert!(unified != split, "the layout of the diff does not change");
+    stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
+    stage.shot("maximized-dark");
+    stage.preferences(|preferences| {
+        preferences.appearance = Appearance::Light;
+        preferences.split_diff = true;
+    });
+    stage.window(|_, cx| Shell::set_inspector(InspectorState::Open, cx));
+    stage.shot("narrow-split");
+    stage.preferences(|preferences| preferences.split_diff = false);
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+        let path = "dirty.txt".to_owned();
+        let staged = false;
+        session.inspect(Target::WorkingFile { path, staged }, cx);
+    });
+    stage.shot("changed-file");
+}
+
+/// A commit comes in from below and stops where it is without movements.
+fn commit_comes_in() {
+    let mut stage = Stage::new();
+    let [parent, tip] = ["main", "feature/palette"].map(|name| stage.rev_parse(name));
+    let choose = |hash: &str| {
+        let target = Target::Commit(hash.to_owned());
+        move |window: &mut Window, cx: &mut App| {
+            window.refresh();
+            Session::global(cx).update(cx, |session, cx| session.inspect(target, cx));
+        }
+    };
+    let still = stage.shot("arrival-still");
+    stage.window(choose(&parent));
+    stage.start_moving(choose(&tip));
+    let time = Duration::from_millis(60);
+    let moving = stage.frame_after("arrival", time);
+    assert!(moving != still, "the commit is there at once");
+    stage.frame_after("arrival-later", time);
+    let end = stage.frame_after("arrival-end", Duration::from_secs(1));
+    assert!(end == still, "the commit does not stop in its place");
+
+    // The list of the files at the side comes from the edge.
+    let mut stage = Stage::new();
+    stage.window(|_, cx| Shell::set_inspector(InspectorState::Maximized, cx));
+    let open = stage.shot("files-still");
+    stage.preferences(|preferences| preferences.inspector_files = false);
+    let closed = stage.shot("files-closed");
+    stage.start_moving(|window, cx| {
+        Preferences::update(cx, |preferences| preferences.inspector_files = true);
+        window.refresh();
+    });
+    let moving = stage.frame_after("files-opening", time);
+    assert!(
+        moving != open && moving != closed,
+        "the files are at once there"
+    );
+    let end = stage.frame_after("files-open", Duration::from_secs(1));
+    assert!(end == open, "the files do not stop in their place");
 }
 
 fn dark() {
@@ -303,35 +381,46 @@ fn results() {
 }
 
 /// The movements of the working views go through the middle and arrive.
-fn movements() {
+fn movements_of_work() {
     let mut stage = Stage::new();
-    let still = |stage: &mut Stage, still| {
-        stage.window(|_, cx| cx.set_reduce_motion(still));
-    };
-    let at = |image: &image::RgbaImage, x: f32, y: f32| {
+    let at = |image: &RgbaImage, x: f32, y: f32| {
         let scale = image.width() as f32 / 1440.;
         image.get_pixel((x * scale) as u32, (y * scale) as u32).0
+    };
+    // At the start, on the way and once it is over.
+    let three = |stage: &mut Stage, name: &str| {
+        [("start", 0), ("middle", 60), ("end", 500)].map(|(moment, time)| {
+            stage.frame_after(
+                &format!("film-{name}-{moment}"),
+                Duration::from_millis(time),
+            )
+        })
+    };
+    let moves = |images: &[RgbaImage; 3], x: f32, y: f32| {
+        let [start, middle, end] = images.each_ref().map(|image| at(image, x, y));
+        assert!(start != end, "nothing changes at {x}, {y}");
+        assert!(start != middle && middle != end, "it jumps at {x}, {y}");
     };
     let hash = |name| stage.rev_parse(name);
     let commits = Screen::CompareCommits(hash("main"), hash("feature/palette"));
     stage.window(|_, cx| menus::show_screen(commits, cx));
-    still(&mut stage, false);
-    let rest = stage.frame_after(0);
-    stage.point_at(150., 110.);
-    let (middle, end) = (stage.frame_after(60), stage.frame_after(400));
-    let row = |image| at(image, 200., 98.);
-    assert!(row(&rest) != row(&middle) && row(&middle) != row(&end));
+    stage.start_moving(|window, cx| {
+        let over = MouseMoveEvent {
+            position: point(px(150.), px(110.)),
+            ..MouseMoveEvent::default()
+        };
+        window.dispatch_event(over.to_platform_input(), cx);
+    });
+    let row = three(&mut stage, "row");
+    moves(&row, 200., 98.);
     // The row leaves its first two points.
-    assert_eq!(at(&end, 27., 98.), at(&rest, 27., 98.));
+    assert_eq!(at(&row[2], 27., 98.), at(&row[0], 27., 98.));
 
     git(&stage.path(), &["reset", "-q"]);
     refresh(&mut stage);
     let (source, target) = ("feature/palette".to_owned(), "main".to_owned());
-    stage.window_now(|_, cx| menus::show_screen(Screen::Merge { source, target }, cx));
-    let start = stage.frame_after(0);
-    let (middle, end) = (stage.frame_after(60), stage.frame_after(400));
-    let card = |image| at(image, 720., 100.);
-    assert!(card(&start) != card(&middle) && card(&middle) != card(&end));
+    stage.start_moving(|_, cx| menus::show_screen(Screen::Merge { source, target }, cx));
+    moves(&three(&mut stage, "merge"), 720., 100.);
     stage.window(|_, cx| menus::show_screen(Screen::Workspace, cx));
 
     // Two conflicts: the next one becomes the chosen one.
@@ -350,20 +439,14 @@ fn movements() {
     write("main");
     let repository = stage.window(|_, cx| Session::global(cx).read(cx).repository.clone().unwrap());
     let _ = repository.merge("topic", MergeStrategy::NoFastForward);
-    still(&mut stage, true);
+    stage.window(|_, cx| cx.set_reduce_motion(true));
     refresh(&mut stage);
-    still(&mut stage, false);
-    let rest = stage.frame_after(0);
-    let next = Keystroke::parse("alt-down").unwrap();
-    stage.window_now(|window, cx| {
-        window.dispatch_keystroke(next, cx);
+    stage.start_moving(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("alt-down").unwrap(), cx);
     });
-    let (middle, end) = (stage.frame_after(60), stage.frame_after(400));
-    for y in [304., 430.] {
-        let line = |image| at(image, 700., y);
-        assert!(line(&rest) != line(&end), "nothing changed at {y}");
-        assert!(line(&middle) != line(&rest) && line(&middle) != line(&end));
-    }
+    let conflicts = three(&mut stage, "conflicts");
+    moves(&conflicts, 700., 304.);
+    moves(&conflicts, 700., 430.);
 }
 
 /// Nothing in the index: what is changed stays where it is.
@@ -447,4 +530,42 @@ fn comparisons() {
     stage.shot("r-commits");
     stage.click(150., 110.);
     stage.shot("r-commits-file");
+}
+
+/// What moves has to end exactly where it is without movements.
+fn movements() {
+    let mut stage = stage();
+    let ends = |stage: &mut Stage, name: &str, times: &[u64], action: &dyn Fn(&mut Stage)| {
+        let before = stage.shot(&format!("film-{name}-before"));
+        let end = stage.film(name, times, action);
+        let still = stage.shot(&format!("film-{name}-still"));
+        let changed = |a: &RgbaImage, b: &RgbaImage| {
+            let pairs = a.pixels().zip(b.pixels());
+            pairs.filter(|(a, b)| a != b).count()
+        };
+        assert_eq!(changed(&end, &still), 0, "{name} does not end in place");
+        assert!(changed(&before, &still) > 1000, "{name} shows nothing");
+    };
+    let quick = [0, 40, 80, 120, 180];
+    let slow = [0, 60, 120, 180, 280];
+    ends(&mut stage, "menu", &quick, &|stage| {
+        stage.right_click(PALETTE.0, PALETTE.1);
+    });
+    stage.key("escape");
+    ends(&mut stage, "sidebar-out", &slow, &|stage| {
+        stage.click(64., 77.)
+    });
+    ends(&mut stage, "sidebar-in", &slow, &|stage| {
+        stage.click(64., 77.)
+    });
+    ends(&mut stage, "modes", &quick, &|stage| {
+        stage.click(455., 151.)
+    });
+    ends(&mut stage, "dialog", &slow, &|stage| {
+        stage.window(menus::open_search)
+    });
+    stage.close_dialogs();
+    ends(&mut stage, "toast", &quick, &|stage| {
+        stage.window(|window, cx| toast(Tone::Success, "Repository refreshed", window, cx));
+    });
 }

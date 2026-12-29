@@ -17,8 +17,8 @@ mod translated;
 pub use button::Button;
 pub use check::Check;
 pub use dialog::{
-    FRAME, Question, buttons, first_focus, framed, page_head, show_view, show_wide, topic,
-    wide_foot, wide_frame, wide_head, window_title,
+    FRAME, Question, buttons, dialog_frame, first_focus, framed, ground, page_head, show_view,
+    show_wide, topic, wide_foot, wide_frame, wide_head, window_title,
 };
 pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip};
@@ -27,7 +27,7 @@ pub use menu::{
     menu_item, menu_open, menu_words, noted_item,
 };
 use menu::{choice, menu_layer};
-pub use moving::{Caret, Reacting, caret, reacting};
+pub use moving::{Caret, Counter, Reacting, caret, reacting};
 use moving::{Choices, Knob};
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
@@ -87,6 +87,8 @@ fn of_window<T: 'static>(
 /// What goes over everything else in a window: its menus and its messages.
 pub fn top_layers(window: &Window, cx: &mut App) -> impl IntoElement + use<> {
     div()
+        .absolute()
+        .inset_0()
         .child(menu_layer(window, cx))
         .child(toast_layer(window, cx))
 }
@@ -317,6 +319,7 @@ pub struct Segment<T> {
     count: usize,
     hint: Option<SharedString>,
     disabled: bool,
+    gap: f32,
 }
 
 impl<T> Segment<T> {
@@ -328,7 +331,14 @@ impl<T> Segment<T> {
             count: 0,
             hint: None,
             disabled: false,
+            gap: 8.,
         }
+    }
+
+    /// Brings the icon nearer to the words.
+    pub fn tight(mut self) -> Self {
+        self.gap = 6.;
+        self
     }
 
     /// Says more under the pointer.
@@ -362,7 +372,19 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Stateful<Div> {
-    segments(id, height, false, options, active, on_change, cx)
+    segments(id, height, Parts::Plain, options, active, on_change, cx)
+}
+
+/// Like [`segmented`], where all parts are as wide as the others.
+pub fn even_segmented<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    height: f32,
+    options: impl IntoIterator<Item = Segment<T>>,
+    active: T,
+    on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    segments(id, height, Parts::Even, options, active, on_change, cx)
 }
 
 /// Like [`segmented`], with the smaller text of the panels at the side.
@@ -373,19 +395,29 @@ pub fn small_segmented<T: Copy + PartialEq + 'static>(
     on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Stateful<Div> {
-    segments(id, 26., true, options, active, on_change, cx)
+    segments(id, 26., Parts::Small, options, active, on_change, cx)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Parts {
+    Plain,
+    /// With the smaller text of the panels at the side.
+    Small,
+    /// As wide as each other.
+    Even,
 }
 
 fn segments<T: Copy + PartialEq + 'static>(
     id: &'static str,
     height: f32,
-    small: bool,
+    parts: Parts,
     options: impl IntoIterator<Item = Segment<T>>,
     active: T,
     on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Stateful<Div> {
     let p = cx.palette();
+    let small = parts == Parts::Small;
     let mut chosen = None;
     let buttons = options.into_iter().enumerate().map(|(index, option)| {
         let on_change = on_change.clone();
@@ -399,8 +431,7 @@ fn segments<T: Copy + PartialEq + 'static>(
             .w_full()
             .h(px(height))
             .px(px(if small { 12. } else { 16. }))
-            // The row over the workspace has less room.
-            .gap(px(if small || height > 26. { 8. } else { 6. }))
+            .gap(px(option.gap))
             .chosen(selected)
             .when(selected, |this| this.text_color(p.text_primary))
             .disabled(option.disabled)
@@ -425,23 +456,15 @@ fn segments<T: Copy + PartialEq + 'static>(
         .border_1()
         .border_color(p.border_subtle)
         .bg(p.surface_secondary)
-        .child(Choices { chosen, buttons })
+        .child(Choices {
+            chosen,
+            even: parts == Parts::Even,
+            buttons,
+        })
 }
 
-pub fn counter(count: usize, cx: &App) -> impl IntoElement + use<> {
-    let p = cx.palette();
-    h_flex()
-        .flex_none()
-        .justify_center()
-        .h(px(18.))
-        .min_w(px(18.))
-        .px(px(5.))
-        .rounded_full()
-        .bg(p.primary_soft)
-        .text_color(p.text_link)
-        .text_size(px(10.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(count.to_string())
+pub fn counter(count: usize, _: &App) -> Counter {
+    Counter(count)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -673,7 +696,22 @@ pub fn enter_in(
     from: Point<Pixels>,
     content: Div,
 ) -> impl IntoElement {
-    let motion = Animation::new(time).with_easing(|passed| motion::Curve::Settle.at(passed));
+    enter_after(Duration::ZERO, time, id, from, content)
+}
+
+/// [`enter_in`], for the items that come one after the other.
+pub fn enter_after(
+    wait: Duration,
+    time: Duration,
+    id: impl Into<ElementId>,
+    from: Point<Pixels>,
+    content: Div,
+) -> impl IntoElement {
+    let whole = wait + time;
+    let start = wait.div_duration_f32(whole);
+    let motion = Animation::new(whole).with_easing(move |passed| {
+        motion::Curve::Settle.at(((passed - start) / (1. - start)).clamp(0., 1.))
+    });
     content
         .relative()
         .with_animation(id, motion, move |content, part| {
@@ -681,6 +719,12 @@ pub fn enter_in(
             let top = from.y * (1. - part);
             content.left(left).top(top).opacity(part)
         })
+}
+
+/// New content appears where it is.
+pub fn fade_in(time: Duration, id: impl Into<ElementId>, content: Div) -> impl IntoElement {
+    let motion = Animation::new(time).with_easing(|passed| motion::Curve::Smooth.at(passed));
+    content.with_animation(id, motion, |content, part| content.opacity(part))
 }
 
 /// Code, hashes, branches and paths.
@@ -694,7 +738,7 @@ pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
 /// Shown where there is nothing to list.
 pub fn empty_state(name: &'static str, text: impl Into<SharedString>, cx: &App) -> Div {
     let p = cx.palette();
-    v_flex()
+    let content = v_flex()
         .size_full()
         .min_h(px(90.))
         .items_center()
@@ -703,7 +747,11 @@ pub fn empty_state(name: &'static str, text: impl Into<SharedString>, cx: &App) 
         .p(px(20.))
         .text_color(p.text_tertiary)
         .child(icon(name).size(px(26.)))
-        .child(div().max_w(px(380.)).text_center().child(text.into()))
+        .child(div().max_w(px(380.)).text_center().child(text.into()));
+    let below = point(px(0.), px(12.));
+    div()
+        .size_full()
+        .child(enter_in(motion::SLOW, name, below, content))
 }
 
 pub fn spinner(cx: &App) -> impl IntoElement + use<> {
@@ -859,6 +907,9 @@ pub fn text_area(
         // The border of the library changes with the keyboard.
         .bordered(false)
         .border_1()
+        // The editor has room of its own, but less than 1.x.
+        .px(px(2.))
+        .py(px(4.))
         .rounded(RADIUS_SMALL)
         .bg(p.surface_input)
         .font_family(FONT_BUTTON)
@@ -893,7 +944,8 @@ pub fn picker_field(
     let p = cx.palette();
     let select = Select::new(picker)
         .appearance(false)
-        .icon(icon("caret-down"))
+        // The library draws it in its own color.
+        .icon(gpui_component::Icon::empty())
         .accessibility_label(label)
         .h(px(36.))
         .pl(px(16.))
@@ -905,7 +957,15 @@ pub fn picker_field(
         .border_1()
         .border_color(p.border_default)
         .bg(p.surface_input)
-        .child(select);
+        .child(select)
+        .child(
+            h_flex()
+                .absolute()
+                .right(px(7.))
+                .top_0()
+                .bottom_0()
+                .child(icon("caret-down").size(px(12.))),
+        );
     ringed(field, radius, &picker.focus_handle(cx), window, cx)
 }
 

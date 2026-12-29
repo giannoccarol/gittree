@@ -27,6 +27,8 @@ pub struct Stage {
     events: Receiver<ServiceEvent>,
     folder: TempDir,
     pub github: GitHub,
+    /// Time passes only where a film says so.
+    filming: bool,
 }
 
 #[derive(Default)]
@@ -194,6 +196,7 @@ impl Stage {
             events,
             folder,
             github: provider,
+            filming: false,
         };
         stage.settle();
         stage
@@ -206,6 +209,16 @@ impl Stage {
 
     /// Waits for the work on other threads: nothing new for a while.
     pub fn settle(&mut self) {
+        if self.filming {
+            return self.cx.run_until_parked();
+        }
+        self.wait_for_work();
+        self.cx.advance_clock(Duration::from_millis(600));
+        self.cx.run_until_parked();
+    }
+
+    /// The clock of the timers and of the movements stands still.
+    fn wait_for_work(&mut self) {
         let end = Instant::now() + Duration::from_millis(700);
         while Instant::now() < end {
             self.cx.run_until_parked();
@@ -217,8 +230,24 @@ impl Stage {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        self.cx.advance_clock(Duration::from_millis(600));
+    }
+
+    /// Starts something with the movements on, and waits for its work.
+    pub fn start_moving(&mut self, action: impl FnOnce(&mut Window, &mut App)) {
+        self.cx.update(|cx| cx.set_reduce_motion(false));
+        self.window_now(action);
+        self.wait_for_work();
+    }
+
+    /// The screen after so much more time. Only the parts that asked for
+    /// another frame are drawn again, as on a real display.
+    pub fn frame_after(&mut self, name: &str, time: Duration) -> RgbaImage {
+        self.cx.advance_clock(time);
+        self.window_now(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
         self.cx.run_until_parked();
+        self.capture(name)
     }
 
     /// Like [`Self::window`], without waiting for what follows.
@@ -287,28 +316,6 @@ impl Stage {
     }
 
     /// Clicks where a picture 1440 points wide shows something.
-    /// Moves the pointer, without waiting for what follows.
-    pub fn point_at(&mut self, x: f32, y: f32) {
-        let moved = MouseMoveEvent {
-            position: point(px(x), px(y)),
-            pressed_button: None,
-            modifiers: Modifiers::default(),
-        };
-        self.window_now(|window, cx| {
-            window.dispatch_event(moved.to_platform_input(), cx);
-        });
-    }
-
-    /// What is on screen after some time of a movement.
-    pub fn frame_after(&mut self, milliseconds: u64) -> RgbaImage {
-        self.cx.advance_clock(Duration::from_millis(milliseconds));
-        self.window_now(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-        });
-        self.cx.capture_screenshot(self.window).unwrap()
-    }
-
     pub fn click(&mut self, x: f32, y: f32) {
         self.press(MouseButton::Left, Modifiers::default(), 1, x, y);
     }
@@ -469,8 +476,50 @@ impl Stage {
         self.window(|window, cx| window.close_all_dialogs(cx));
     }
 
+    /// Draws what moves after an action, at these milliseconds from it. The last
+    /// picture is of when it is over.
+    pub fn film(&mut self, name: &str, times: &[u64], action: impl FnOnce(&mut Self)) -> RgbaImage {
+        self.settle();
+        self.cx.update(|cx| cx.set_reduce_motion(false));
+        self.filming = true;
+        action(self);
+        let mut passed = 0;
+        for time in times {
+            // As the frames of a display would do.
+            while passed < *time {
+                let step = (time - passed).min(8);
+                self.cx.advance_clock(Duration::from_millis(step));
+                passed += step;
+                self.frame();
+            }
+            self.frame();
+            let image = self.cx.capture_screenshot(self.window).unwrap();
+            save(&image, &format!("film-{name}-{time:03}"));
+        }
+        self.cx.advance_clock(Duration::from_secs(1));
+        self.frame();
+        let image = self.cx.capture_screenshot(self.window).unwrap();
+        self.filming = false;
+        self.cx.update(|cx| cx.set_reduce_motion(true));
+        image
+    }
+
+    fn frame(&mut self) {
+        self.cx.run_until_parked();
+        self.window_now(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        self.cx.run_until_parked();
+    }
+
     pub fn shot(&mut self, name: &str) -> RgbaImage {
         self.settle();
+        self.capture(name)
+    }
+
+    fn capture(&mut self, name: &str) -> RgbaImage {
         let image = self.cx.capture_screenshot(self.window).unwrap();
         // Something was drawn: more than a few colors.
         let colors: std::collections::HashSet<_> = image.pixels().map(|pixel| pixel.0).collect();
@@ -479,12 +528,15 @@ impl Stage {
             "{name} is empty: {} colors",
             colors.len()
         );
-        if let Some(folder) = std::env::var_os("GITTREE_SCREENSHOTS") {
-            std::fs::create_dir_all(&folder).unwrap();
-            image
-                .save(Path::new(&folder).join(format!("{name}.png")))
-                .unwrap();
-        }
+        save(&image, name);
         image
+    }
+}
+
+fn save(image: &RgbaImage, name: &str) {
+    if let Some(folder) = std::env::var_os("GITTREE_SCREENSHOTS") {
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = Path::new(&folder).join(format!("{name}.png"));
+        image.save(file).unwrap();
     }
 }

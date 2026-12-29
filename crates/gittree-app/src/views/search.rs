@@ -3,8 +3,8 @@
 use gittree_core::git::BranchKind;
 use gpui::prelude::*;
 use gpui::{
-    App, BoxShadow, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle,
-    SharedString, StyledText, WeakEntity, Window, div, px, relative,
+    App, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle, SharedString,
+    StyledText, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::dialog::DialogEntrance;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -19,7 +19,8 @@ use crate::preferences::WorkspaceMode;
 use crate::services::Services;
 use crate::session::{RemoteAction, Session, Target};
 use crate::theme::{ActivePalette, FONT_CAPTION, Height, RADIUS, RADIUS_COVER};
-use crate::ui::{Disableable, Tone, list_row, small_pill, toast, toast_error};
+use crate::ui::motion::mix;
+use crate::ui::{Disableable, Tone, ground, reacting, small_pill, toast, toast_error};
 use crate::work::Work;
 
 /// Results shown for each group; a longer query finds the others.
@@ -107,9 +108,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, cx| {
         let p = cx.palette();
         let mut shadow = p.shadow(Height::High);
-        // It hides the window, unlike what the library puts behind a dialog.
-        let ground = BoxShadow::new(px(0.), px(0.), p.surface_overlay).spread_radius(px(9999.));
-        shadow.insert(0, ground);
+        shadow.insert(0, ground(cx));
         dialog
             .w(px(640.))
             .margin_top(window.viewport_size().height * 0.14)
@@ -342,13 +341,15 @@ impl Search {
             .collect();
         let label = StyledText::new(item.label.clone()).with_highlights(found);
         let selected = Some(index) == self.selected;
-        list_row(("result", index), selected, cx)
+        let row = h_flex()
+            .id(("result", index))
+            .w_full()
             .flex_none()
             .min_h(px(48.))
             .p(px(8.))
             .gap(px(12.))
             .rounded(RADIUS)
-            .when(selected, |this| this.bg(p.surface_hover))
+            .cursor_pointer()
             .child(
                 h_flex()
                     .flex_none()
@@ -389,7 +390,14 @@ impl Search {
                     .text_color(p.text_tertiary)
                     .child(item.detail.clone()),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)));
+        reacting(("result-touch", index), row, move |row, touched| {
+            row.bg(match selected {
+                true => p.surface_hover,
+                false => mix(p.surface_primary, p.surface_hover, touched.color),
+            })
+        })
+        .shift(3.)
     }
 }
 
@@ -472,9 +480,9 @@ impl Render for Search {
                     .child(
                         div().flex_1().child(
                             Input::new(&self.input)
-                                .px(px(0.))
                                 .text_size(px(14.))
                                 .appearance(false)
+                                .px_0()
                                 .cleanable(true),
                         ),
                     )

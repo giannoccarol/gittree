@@ -251,7 +251,7 @@ fn dialogs() {
         assert!(shown != plain, "{name} is not on the screen");
         if name == "gitflow" {
             // The half that ends a branch.
-            stage.click(564., 294.);
+            stage.click(580., 311.);
             assert!(stage.shot("gitflow-finish") != shown);
         }
         stage.close_dialogs();
@@ -296,6 +296,10 @@ fn settings() {
         remotes = names.map(|remote| remote.name.clone()).collect();
     });
     assert_eq!(remotes, ["backup"]);
+    stage.shot("settings-remote");
+    stage.close_dialogs();
+    stage.window(|window, cx| menus::open_settings(Some("auto-fetch"), window, cx));
+    stage.shot("settings-fetch-from");
 }
 
 /// The keyboard, the last page, the size, and what is left without a
@@ -371,10 +375,10 @@ fn agent_limit(stage: &mut Stage) {
     stage.window(|window, cx| menus::open_settings(Some("agents"), window, cx));
     let before = limit(stage);
     stage.shot("settings-limit");
-    // The plus, then the number.
-    stage.click(1344., 383.);
+    // The arrow up, that is there under the pointer, then the number.
+    stage.click(1131., 376.);
     assert_eq!(limit(stage), before + 1);
-    stage.click(1296., 383.);
+    stage.click(1092., 383.);
     stage.key("ctrl-a");
     stage.write("12");
     assert_eq!(limit(stage), 12);
@@ -614,7 +618,7 @@ fn pull_requests() {
     stage.click(1356., 146.);
     stage.shot("pull-request-wide");
     // A comment on the third line, then the whole review.
-    stage.click(454., 642.);
+    stage.click(454., 655.);
     stage.write("too bright");
     stage.shot("pull-request-comment");
     stage.click(930., 560.);

@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Corners, Div, ElementId, Hsla, IntoElement, Pixels, Stateful, Window, canvas, div,
-    fill, point, px, radians, size,
+    App, Bounds, Corners, Div, ElementId, FontWeight, Hsla, IntoElement, Pixels, Stateful, Window,
+    canvas, div, fill, point, px, radians, size,
 };
 use gpui_component::{ElementExt, h_flex};
 
 use super::Button;
-use super::motion::{self, Curve, Glide, Touched, follow, mix};
+use super::motion::{self, Curve, Glide, Touched, follow, mix, since_change};
 use crate::assets::icon;
 use crate::theme::{ActivePalette, Height};
 
@@ -49,6 +49,46 @@ impl RenderOnce for Caret {
             .when(open < 1., |this| {
                 this.rotate(radians((open - 1.) * std::f32::consts::FRAC_PI_2))
             })
+    }
+}
+
+/// How many there are of something. It jumps when the number changes.
+#[derive(IntoElement)]
+pub struct Counter(pub(super) usize);
+
+impl RenderOnce for Counter {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = *cx.palette();
+        let passed = since_change("counter", self.0, true, motion::NORMAL, window, cx);
+        // Larger than it will be for a moment.
+        let scale = match passed {
+            1.0.. => 1.,
+            0.7.. => 1.1 - 0.1 * Curve::Smooth.at((passed - 0.7) / 0.3),
+            _ => 0.6 + 0.5 * Curve::Settle.at(passed / 0.7),
+        };
+        h_flex()
+            .relative()
+            .flex_none()
+            .justify_center()
+            .h(px(18.))
+            .min_w(px(18.))
+            .px(px(5.))
+            .opacity(passed)
+            .child(
+                div()
+                    .absolute()
+                    .inset(px(9. * (1. - scale)))
+                    .rounded_full()
+                    .bg(p.primary_soft),
+            )
+            .child(
+                div()
+                    .relative()
+                    .text_color(p.text_link)
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.0.to_string()),
+            )
     }
 }
 
@@ -146,18 +186,23 @@ impl RenderOnce for Knob {
 #[derive(IntoElement)]
 pub(super) struct Choices {
     pub chosen: Option<usize>,
+    /// Equal parts, unless a name needs more.
+    pub even: bool,
     pub buttons: Vec<Button>,
 }
 
 impl RenderOnce for Choices {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let chosen = self.chosen;
+        let (chosen, even) = (self.chosen, self.even);
         let thumb = Thumb::new(chosen, window, cx);
         let buttons = self.buttons.into_iter().enumerate().map(|(index, button)| {
             let place = thumb.chosen.clone();
             // Shares the room when the control is as wide as its parent.
             div()
-                .flex_grow(1.)
+                .map(|this| match even {
+                    true => this.flex_1(),
+                    false => this.flex_grow(1.),
+                })
                 .child(button)
                 .when(chosen == Some(index), |this| {
                     this.on_prepaint(move |bounds, _, _| place.set(Some(bounds)))
