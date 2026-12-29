@@ -55,7 +55,7 @@ jobs:
           cache: npm
       - name: Install system libraries
         if: runner.os == 'Linux'
-        run: packaging/install-linux-libraries.sh libarchive-tools mesa-vulkan-drivers
+        run: packaging/install-linux-libraries.sh libarchive-tools mesa-vulkan-drivers xvfb imagemagick
       - name: Reuse compiled dependencies
         uses: actions/cache@v4
         with:
@@ -84,14 +84,37 @@ jobs:
       - name: Check Linux packages
         if: runner.os == 'Linux'
         run: packaging/check-linux-packages.sh dist/packages
+      - name: Install the package on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install --yes --no-install-recommends ./dist/packages/GitTree-*.deb
+          echo "PROGRAM=/opt/GitTree/gittree" >> "$GITHUB_ENV"
+      - name: Update an installed 1.2.0 on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: packaging/try-windows-update.ps1 (Get-Item dist/packages/GitTree-*.exe).FullName
+      - name: Open the disk image on macOS
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/gittree-image dist/packages/GitTree-*.dmg
+          cp -R /tmp/gittree-image/GitTree.app /Applications/
+          hdiutil detach /tmp/gittree-image
+          codesign --verify --deep --strict /Applications/GitTree.app
+          echo "PROGRAM=/Applications/GitTree.app/Contents/MacOS/GitTree" >> "$GITHUB_ENV"
+      - name: Start the installed program
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a -s "-screen 0 1440x900x24"' || '' }} node packaging/try-program.mjs "$PROGRAM" "dist/packages/window-${{ matrix.name }}.png"
       # So that each system can be tried by hand before a release.
       - name: Keep the packages
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: gittree-${{ matrix.name }}
           path: |
             dist/packages/GitTree-*
             dist/packages/*.yml
+            dist/packages/window-*.png
           retention-days: 14
 
   linux:
