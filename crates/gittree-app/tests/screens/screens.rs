@@ -11,6 +11,7 @@ use gittree_app::views::shell::can_leave;
 use gittree_core::git::{BranchKind, MergeStrategy};
 use gittree_core::remote_url::Provider;
 use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
+use gpui_component::WindowExt;
 
 pub const ALL: [(&str, fn()); 8] = [
     ("history", history),
@@ -111,6 +112,26 @@ fn changes() {
     stage.shot("changes");
     stage.preferences(|preferences| preferences.split_diff = true);
     stage.shot("changes-split");
+    // The keys of the window do nothing while somebody writes.
+    let url = "https://example.invalid/gittree.git";
+    git(&stage.path(), &["remote", "add", "origin", url]);
+    session(&mut stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    stage.click(400., 760.);
+    stage.write("a message");
+    let mut started = true;
+    stage.window(|window, cx| {
+        let push = if cfg!(target_os = "macos") {
+            "cmd-shift-p"
+        } else {
+            "ctrl-shift-p"
+        };
+        window.dispatch_keystroke(gpui::Keystroke::parse(push).unwrap(), cx);
+        started = Session::global(cx).read(cx).running.is_some();
+    });
+    assert!(!started, "a push started while writing");
+    stage.shot("changes-writing");
 }
 
 fn dialogs() {
@@ -152,6 +173,22 @@ fn settings() {
         shown.push(picture);
         stage.close_dialogs();
     }
+    // Enter in a field adds the remote and leaves the settings open.
+    stage.window(|window, cx| menus::open_settings(Some("remotes"), window, cx));
+    stage.click(592., 420.);
+    stage.write("backup");
+    stage.key("enter");
+    stage.click(851., 420.);
+    stage.write("https://example.com/backup.git");
+    stage.key("enter");
+    let open = stage.window(|window, cx| window.has_active_dialog(cx));
+    assert!(open, "Enter closed the settings");
+    let mut remotes = Vec::new();
+    session(&mut stage, |session, _, _| {
+        let names = session.branches.remotes.iter();
+        remotes = names.map(|remote| remote.name.clone()).collect();
+    });
+    assert_eq!(remotes, ["backup"]);
 }
 
 fn merge_and_conflicts() {
@@ -205,6 +242,42 @@ fn merge_and_conflicts() {
         "the merge is still there"
     );
     stage.shot("conflicts-finished");
+    abandoned_merge(&mut stage);
+}
+
+/// The push of "Merge and push" ends with its merge, and a closed banner comes
+/// back with the next refresh.
+fn abandoned_merge(stage: &mut Stage) {
+    let repository = stage.window(|_, cx| Session::global(cx).read(cx).repository.clone().unwrap());
+    git(&stage.path(), &["switch", "-q", "-c", "side", "HEAD~1"]);
+    std::fs::write(stage.path().join("src/theme.js"), "another\n").unwrap();
+    git(&stage.path(), &["commit", "-q", "-am", "Another theme"]);
+    let merged = repository.merge("feature/palette", MergeStrategy::NoFastForward);
+    session(stage, |session, window, cx| {
+        session.push_after_merge = true;
+        session.refresh(None, window, cx);
+    });
+    session(stage, |session, _, cx| {
+        assert!(session.operation.is_some(), "no conflict: {merged:?}");
+        session.show_screen(Screen::Workspace, cx);
+    });
+    let banner = stage.shot("banner");
+    // Its close button.
+    stage.click(1406., 132.);
+    let closed = stage.shot("banner-closed");
+    assert!(closed != banner, "the banner does not close");
+    session(stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    assert!(stage.shot("banner-again") != closed, "no way back");
+    repository.abort_operation().unwrap();
+    session(stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    session(stage, |session, _, _| {
+        assert!(session.operation.is_none());
+        assert!(!session.push_after_merge, "the next operation would push");
+    });
 }
 
 fn pull_requests() {
@@ -325,6 +398,10 @@ fn agents() {
     stage.shot("agents");
     let text = stage.window(|_, cx| Services::get(cx).agents.terminal(&id).unwrap().text());
     assert!(text.contains("Reading src/theme.js"), "{text}");
+    let closed = stage.window(|window, cx| can_leave(window, cx, |_, _| ()));
+    assert!(!closed, "the window closes while an agent works");
+    stage.shot("agents-quit");
+    stage.close_dialogs();
     stage.window(|_, cx| {
         Services::get(cx)
             .agents

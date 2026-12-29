@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use crate::assets::icon;
 use crate::i18n::t;
 use crate::preferences::Preferences;
-use crate::session::{RemoteAction, Session};
+use crate::session::Session;
 use crate::theme::ActivePalette;
 use crate::tr;
 use crate::ui::{icon_button, menu_choice, pill, small_icon_button};
@@ -204,32 +204,10 @@ fn tab(
                 ahead = sync.ahead,
                 behind = sync.behind
             );
-            let mut text = Vec::new();
-            if sync.ahead > 0 {
-                text.push(format!("↑{}", sync.ahead));
-            }
-            if sync.behind > 0 {
-                text.push(format!("↓{}", sync.behind));
-            }
-            let action = if sync.behind > 0 {
-                RemoteAction::Pull
-            } else {
-                RemoteAction::Push
-            };
-            let session = session.clone();
             this.child(
-                crate::ui::small_pill(("sync", index), text.join(" "))
-                    .h(px(20.))
-                    .px(px(7.))
-                    .text_size(px(10.))
-                    .tooltip(label)
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        session.update(cx, |session, cx| {
-                            session.open(&path, window, cx);
-                            session.remote(action, window, cx);
-                        });
-                    }),
+                crate::ui::sync_badge(sync.ahead, sync.behind, cx)
+                    .id(("sync", index))
+                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx)),
             )
         })
         .child(

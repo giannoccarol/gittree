@@ -8,7 +8,7 @@ use gittree_services::hosting::{
 };
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, SharedString, Window, div, px};
-use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::select::Select;
 use gpui_component::{WindowExt, h_flex, v_flex};
@@ -25,8 +25,8 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::ActivePalette;
 use crate::tr;
 use crate::ui::{
-    Disableable, Picker, Tone, branch_picker, checkbox, field, picker_value, pill, primary,
-    show_view, small_pill, toast, toast_error, with_height,
+    Disableable, Picker, Tone, branch_picker, checkbox, field, framed, picker_value, pill, primary,
+    small_pill, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -86,14 +86,14 @@ pub fn usual_branches(
 pub fn open(request: NewRequest, window: &mut Window, cx: &mut App) {
     let caption = provider_name(request.hosted.repository.provider);
     let view = cx.new(|cx| NewPullRequestForm::new(request, window, cx));
-    show_view(
-        Some(caption.into()),
-        t("pullRequests.createTitle"),
-        560.,
-        view,
-        window,
-        cx,
-    );
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let caption = Some(caption.into());
+        // Only its buttons close it: what was written is not to be lost.
+        framed(dialog, 560., caption, t("pullRequests.createTitle"), cx)
+            .overlay_closable(false)
+            .keyboard(false)
+            .child(view.clone())
+    });
 }
 
 struct NewPullRequestForm {
@@ -142,6 +142,18 @@ impl NewPullRequestForm {
         let assignees = input("pullRequests.createAssigneesHint");
         let labels = input("pullRequests.createLabelsHint");
         let work_items = input("pullRequests.createWorkItemsHint");
+        for input in [&title, &reviewers, &assignees, &labels, &work_items] {
+            let entered = |this: &mut Self,
+                           _: &Entity<InputState>,
+                           event: &InputEvent,
+                           window: &mut Window,
+                           cx: &mut Context<Self>| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.send(window, cx);
+                }
+            };
+            cx.subscribe_in(input, window, entered).detach();
+        }
         let body = cx.new(|cx| {
             TextareaState::new(window, cx).placeholder(t("pullRequests.createBodyPlaceholder"))
         });
@@ -234,6 +246,9 @@ impl NewPullRequestForm {
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
         let title = self.title.read(cx).value().trim().to_owned();
         if title.is_empty() {
             self.missing_title = true;

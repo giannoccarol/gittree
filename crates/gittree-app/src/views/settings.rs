@@ -9,7 +9,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, px, relative,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{WindowExt, h_flex, v_flex};
 use std::path::Path;
@@ -107,6 +107,27 @@ struct Settings {
     diagnostics: Option<SharedString>,
 }
 
+/// Enter in these fields is the button next to them.
+fn on_enter(
+    inputs: &[Entity<InputState>],
+    window: &mut Window,
+    cx: &mut Context<Settings>,
+    action: fn(&mut Settings, &mut Window, &mut Context<Settings>),
+) {
+    for input in inputs {
+        let entered = move |this: &mut Settings,
+                            _: &Entity<InputState>,
+                            event: &InputEvent,
+                            window: &mut Window,
+                            cx: &mut Context<Settings>| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                action(this, window, cx);
+            }
+        };
+        cx.subscribe_in(input, window, entered).detach();
+    }
+}
+
 /// Opens the settings, on the page with the given name.
 pub fn open(page: Option<&'static str>, window: &mut Window, cx: &mut App) {
     let page = match page {
@@ -130,6 +151,7 @@ pub fn open(page: Option<&'static str>, window: &mut Window, cx: &mut App) {
             .centered()
             .rounded(px(20.))
             .close_button(false)
+            .on_ok(|_, _, _| false)
             .child(view.clone())
     });
 }
@@ -159,6 +181,8 @@ impl Settings {
         ]
         .map(|hint| input("", hint));
         let key = cx.new(|cx| InputState::new(window, cx).placeholder("sk-…").masked(true));
+        on_enter(&remote, window, cx, Self::add_remote);
+        on_enter(&profile, window, cx, Self::add_profile);
         cx.work(window, detect_agents, |this, found, _, cx| {
             this.agents = Some(found);
             cx.notify();

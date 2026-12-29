@@ -327,6 +327,37 @@ pub fn badge(text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// Commits to push and to pull.
+pub fn sync_badge(ahead: u32, behind: u32, cx: &App) -> Div {
+    let p = *cx.palette();
+    let part = |name: &'static str, count: u32| {
+        h_flex()
+            .h_full()
+            .min_w(px(23.))
+            .justify_center()
+            .gap(px(2.))
+            .px(px(4.))
+            .child(icon(name).size(px(10.)))
+            .child(count.to_string())
+    };
+    h_flex()
+        .flex_none()
+        .h(px(18.))
+        .rounded_full()
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_secondary)
+        .text_color(p.signal)
+        .font_family(crate::theme::mono(cx))
+        .text_size(px(9.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .when(ahead > 0, |this| this.child(part("arrow-up", ahead)))
+        .when(ahead > 0 && behind > 0, |this| {
+            this.child(div().w(px(1.)).h_full().bg(p.border_subtle))
+        })
+        .when(behind > 0, |this| this.child(part("arrow-down", behind)))
+}
+
 /// A rounded area of the window.
 pub fn panel(cx: &App) -> Div {
     let p = cx.palette();
@@ -682,6 +713,8 @@ pub fn framed(
         .gap(px(16.))
         .rounded(px(20.))
         .close_button(false)
+        // Enter in a text field would close it, with what was written.
+        .on_ok(|_, _, _| false)
         .title(
             h_flex()
                 .w_full()

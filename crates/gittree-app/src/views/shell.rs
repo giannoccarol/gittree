@@ -23,13 +23,13 @@ use crate::assets::icon;
 use crate::frame;
 use crate::i18n::{self, t};
 use crate::preferences::{Appearance, LanguageCode, Preferences, WorkspaceMode};
-use crate::services::open_terminal;
+use crate::services::{Services, open_terminal};
 use crate::session::{RemoteAction, Screen, Session, SessionEvent, Target};
 use crate::theme::{self, ActivePalette, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Segment, SmoothScroll, Tone, icon_button, notice, panel, pill, segmented,
-    small_icon_button, small_pill, toast_error,
+    Disableable, Question, Segment, SmoothScroll, Tone, icon_button, notice, panel, pill,
+    segmented, small_icon_button, small_pill, toast_error,
 };
 
 actions!(
@@ -49,6 +49,8 @@ actions!(
 );
 
 const CONTEXT: &str = "GitTree";
+/// Where these keys may not start an operation: somebody is writing.
+const NOT_WRITING: &str = "GitTree && !Input && !Dialog";
 
 /// The keys with the main modifier of the system.
 macro_rules! main {
@@ -62,14 +64,14 @@ macro_rules! main {
 }
 
 pub fn bind_keys(cx: &mut App) {
-    let context = Some(CONTEXT);
+    let (context, free) = (Some(CONTEXT), Some(NOT_WRITING));
     cx.bind_keys([
-        KeyBinding::new(main!("o"), OpenRepository, context),
+        KeyBinding::new(main!("o"), OpenRepository, free),
         KeyBinding::new(main!("p"), Search, context),
-        KeyBinding::new(main!("shift-f"), Fetch, context),
-        KeyBinding::new(main!("shift-l"), Pull, context),
-        KeyBinding::new(main!("shift-p"), Push, context),
-        KeyBinding::new(main!("shift-b"), NewBranch, context),
+        KeyBinding::new(main!("shift-f"), Fetch, free),
+        KeyBinding::new(main!("shift-l"), Pull, free),
+        KeyBinding::new(main!("shift-p"), Push, free),
+        KeyBinding::new(main!("shift-b"), NewBranch, free),
         KeyBinding::new("ctrl-tab", NextRepository, context),
         KeyBinding::new("ctrl-shift-tab", PreviousRepository, context),
         KeyBinding::new("escape", RestoreInspector, context),
@@ -102,23 +104,44 @@ fn quit(cx: &mut App) {
     });
 }
 
-/// False when a conflict has a result that was not saved: then it asks, and
-/// the answer runs the action.
+/// False when a conflict has a result that was not saved, or when agents are
+/// working: then it asks, and the answer runs the action.
 pub fn can_leave(
     window: &mut Window,
     cx: &mut App,
     action: impl FnOnce(&mut Window, &mut App) + 'static,
 ) -> bool {
-    let unsaved = window
+    let shell = window
         .root::<Root>()
         .flatten()
-        .and_then(|root| root.read(cx).view().clone().downcast::<Shell>().ok())
-        .and_then(|shell| shell.read(cx).conflicts.clone())
-        .is_some_and(|conflicts| conflicts.read(cx).is_dirty(cx));
-    if unsaved && !window.has_active_dialog(cx) {
-        discard_question().ask(window, cx, action);
+        .and_then(|root| root.read(cx).view().clone().downcast::<Shell>().ok());
+    // The other windows can close at any time.
+    let Some(shell) = shell else { return true };
+    let conflicts = shell.read(cx).conflicts.clone();
+    let unsaved = conflicts.is_some_and(|conflicts| conflicts.read(cx).is_dirty(cx));
+    let tasks = Services::get(cx).agents.tasks(None);
+    let working = tasks.iter().any(|task| task.status.is_active());
+    if window.has_active_dialog(cx) {
+        return !unsaved && !working;
     }
-    !unsaved
+    let stop_agents = move |window: &mut Window, cx: &mut App| {
+        if !working {
+            return action(window, cx);
+        }
+        let question = Question {
+            title: t("agents.quitTitle"),
+            message: t("agents.quitConfirm"),
+            action: t("agents.quit"),
+            danger: true,
+        };
+        question.ask(window, cx, action);
+    };
+    if unsaved {
+        discard_question().ask(window, cx, stop_agents);
+    } else if working {
+        stop_agents(window, cx);
+    }
+    !unsaved && !working
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -173,6 +196,8 @@ impl Shell {
                     SessionEvent::Inspect(target) if *target != Target::Nothing => {
                         Self::set_inspector(true, cx);
                     }
+                    // A closed banner is only out of the way until then.
+                    SessionEvent::History { .. } => this.banner_hidden = false,
                     SessionEvent::Opened => {
                         this.restore_inspector(cx);
                         this.banner_hidden = false;
@@ -272,8 +297,10 @@ impl Shell {
                 }
             },
             Screen::Workspace => {
-                if self.page.take().is_some() {
+                if let Some((left, _)) = self.page.take() {
                     self.focus.focus(window, cx);
+                    // The way back to conflicts that were put aside.
+                    self.banner_hidden &= left != Screen::Conflicts;
                 }
                 return;
             }

@@ -463,6 +463,11 @@ impl Session {
         if let Some(path) = self.path().map(Path::to_path_buf) {
             self.sync.insert(path, sync_of(&snapshot.status));
         }
+        // However the merge ended, the push it asked for is not for the next
+        // operation.
+        if self.operation.is_some() && snapshot.operation.is_none() {
+            self.push_after_merge = false;
+        }
         self.branches = snapshot.branches;
         self.status = Some(snapshot.status);
         self.tags = snapshot.tags;
