@@ -1,3 +1,25 @@
+# [2.0.0](https://github.com/giannoccarol/gittree/compare/v1.2.0...v2.0.0) (2026-12-29)
+
+
+* feat!: rewrite GitTree as a native Rust application ([f16ff36](https://github.com/giannoccarol/gittree/commit/f16ff36f19fba539a9e429ee91c94856263483ca))
+
+
+### Bug Fixes
+
+* **conflicts:** ask before the window closes with an unsaved result ([563b4b5](https://github.com/giannoccarol/gittree/commit/563b4b54a576e8b9106630e4c4e98262be8fee07))
+* **instance:** let a new version take over on Windows ([cd77dee](https://github.com/giannoccarol/gittree/commit/cd77deee55edbea2d77f6e4ef3c66e1c547575c8))
+* **shell:** leave the history its room in a narrow window ([1a727e5](https://github.com/giannoccarol/gittree/commit/1a727e5f21920426244a2cdacf86947784c7b4c9))
+* **theme:** find DM Sans on Windows ([622c282](https://github.com/giannoccarol/gittree/commit/622c28214e4c6890ac51ea8763a60d96674d5d50))
+* **worktrees:** read the list with Git older than 2.36 ([34b6a36](https://github.com/giannoccarol/gittree/commit/34b6a36b931844dcdaa82c00e2669751b1274f6b))
+
+
+### BREAKING CHANGES
+
+* accounts and the AI key must be connected again and the
+preferences start from their defaults, because the files encrypted by 1.x
+cannot be read. The list of repositories is kept. On Linux glibc 2.35 or
+newer is required (Ubuntu 22.04, Debian 12).
+
 # [1.2.0](https://github.com/giannoccarol/gittree/compare/v1.1.0...v1.2.0) (2026-11-14)
 
 
