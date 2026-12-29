@@ -2,12 +2,13 @@
 
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, ElementId, PathBuilder, Role, SharedString, Toggled, Window, canvas, div,
-    point, px,
+    App, ClickEvent, ElementId, PathBuilder, Role, SharedString, StyleRefinement, Styled, Toggled,
+    Window, canvas, div, point, px,
 };
-use gpui_component::h_flex;
+use gpui_component::{StyledExt, h_flex};
 
 use super::{hint, outline};
+use crate::assets::icon;
 use crate::theme::ActivePalette;
 
 type OnChange = Box<dyn Fn(bool, &mut Window, &mut App)>;
@@ -17,10 +18,19 @@ type OnChange = Box<dyn Fn(bool, &mut Window, &mut App)>;
 pub struct Check {
     id: ElementId,
     label: SharedString,
+    name: Option<SharedString>,
     checked: bool,
     disabled: bool,
     help: Option<SharedString>,
+    icon: Option<&'static str>,
+    style: StyleRefinement,
     on_change: OnChange,
+}
+
+impl Styled for Check {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
 }
 
 impl Check {
@@ -33,15 +43,30 @@ impl Check {
         Self {
             id: id.into(),
             label: label.into(),
+            name: None,
             checked,
             disabled: false,
             help: None,
+            icon: None,
+            style: StyleRefinement::default(),
             on_change: Box::new(on_change),
         }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// The spoken name, when the label is somewhere else.
+    pub fn named(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Before the label, as high as its letters.
+    pub fn icon(mut self, name: &'static str) -> Self {
+        self.icon = Some(name);
         self
     }
 
@@ -109,15 +134,17 @@ impl RenderOnce for Check {
             .id(self.id)
             .group(group)
             .role(Role::CheckBox)
-            .aria_label(self.label.clone())
+            .aria_label(self.name.unwrap_or_else(|| self.label.clone()))
             .aria_toggled(match checked {
                 true => Toggled::True,
                 false => Toggled::False,
             })
             .flex_none()
             .gap(px(6.))
+            .refine_style(&self.style)
             .child(square)
-            .child(self.label)
+            .children(self.icon.map(|name| icon(name).size(px(11.))))
+            .when(!self.label.is_empty(), |this| this.child(self.label))
             .when_some(self.help, |this, help| this.tooltip(hint(help)))
             .map(|this| match self.disabled {
                 true => this.cursor_not_allowed(),

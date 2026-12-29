@@ -413,10 +413,9 @@ pub fn show_screen(screen: Screen, cx: &mut App) {
     Session::global(cx).update(cx, |session, cx| session.show_screen(screen, cx));
 }
 
-fn rename_branch(name: String, window: &mut Window, cx: &mut App) {
+pub fn rename_branch(name: String, window: &mut Window, cx: &mut App) {
     Form::new(t("branchMenu.renameTitle"))
         .text("name", t("branchMenu.branchNameLabel"), name.clone())
-        .code()
         .open(window, cx, move |values, window, cx| {
             let next = values.text("name");
             if next != name {
@@ -427,7 +426,7 @@ fn rename_branch(name: String, window: &mut Window, cx: &mut App) {
         });
 }
 
-fn delete_branch(branch: Branch, window: &mut Window, cx: &mut App) {
+pub fn delete_branch(branch: Branch, window: &mut Window, cx: &mut App) {
     Question {
         title: t("branchMenu.deleteTitle"),
         message: tr!("branchMenu.deleteConfirm", branch = branch.name),
@@ -466,7 +465,7 @@ fn delete_branch(branch: Branch, window: &mut Window, cx: &mut App) {
     });
 }
 
-fn push_tags(remotes: Vec<String>, first: String, window: &mut Window, cx: &mut App) {
+pub fn push_tags(remotes: Vec<String>, first: String, window: &mut Window, cx: &mut App) {
     Form::new(t("branchMenu.pushTags"))
         .search("remote", t("branchMenu.remoteLabel"), remotes, first)
         .open(window, cx, |values, window, cx| {
@@ -517,9 +516,7 @@ fn new_worktree(base: String, window: &mut Window, cx: &mut App) {
                 "new",
             )
             .text("base", t("agents.baseRef"), base.clone())
-            .code()
             .text("branch", t("agents.branch"), format!("{base}-worktree"))
-            .code()
             .open(window, cx, move |values, window, cx| {
                 Session::global(cx).update(cx, |session, cx| {
                     let job = move |repository: &Repository| {
@@ -586,7 +583,6 @@ fn create_pull_request(branch: Branch, window: &mut Window, cx: &mut App) {
     Form::new(t("branchMenu.prTitle"))
         .search("remote", t("branchMenu.remoteLabel"), names, remote.name)
         .text("target", t("branchMenu.targetLabel"), target)
-        .code()
         .open(window, cx, move |values, window, cx| {
             let name = values.text("remote");
             let info = hosted.into_iter().find(|remote| remote.name == name);
@@ -777,19 +773,21 @@ fn commit_entries(
     ))
 }
 
-fn create_tag(hash: String, window: &mut Window, cx: &mut App) {
+pub fn create_tag(hash: String, window: &mut Window, cx: &mut App) {
     let tags = &Session::global(cx).read(cx).tags;
     let names: Vec<String> = tags.iter().map(|tag| tag.name.clone()).collect();
     let (latest, next) = next_tag(&names);
-    let form = Form::new(t("commitMenu.createTagTitle")).eyebrow(short_hash(&hash).to_owned());
+    let form = Form::new(t("commitMenu.createTagTitle"))
+        .about_commit()
+        .icon("tag")
+        .eyebrow(short_hash(&hash).to_owned());
     let form = match latest {
-        Some(latest) => form.note(format!("{}: {latest}", t("commitMenu.lastTag"))),
+        Some(latest) => form.last(t("commitMenu.lastTag"), latest),
         None => form,
     };
     form.action(t("commitMenu.createTagTitle"))
         .text("name", t("commitMenu.tagName"), next)
         .placeholder(t("commitMenu.tagNamePlaceholder"))
-        .code()
         .area("message", t("commitMenu.tagMessage"), "")
         .placeholder(t("commitMenu.tagMessagePlaceholder"))
         .attempt(
@@ -807,7 +805,6 @@ pub fn branch_at_commit(hash: String, window: &mut Window, cx: &mut App) {
     Form::new(tr!("details.createBranchTitle", hash = short_hash(&hash)))
         .action(t("sidebar.createBranch"))
         .text("name", t("details.branchName"), "")
-        .code()
         .attempt(
             window,
             cx,

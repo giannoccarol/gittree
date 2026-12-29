@@ -2,6 +2,7 @@
 
 pub mod attempt;
 mod check;
+mod dialog;
 mod form;
 mod grip;
 mod menu;
@@ -10,6 +11,10 @@ mod scroll;
 mod translated;
 
 pub use check::Check;
+pub use dialog::{
+    FRAME, Question, buttons, first_focus, framed, page_head, show_view, show_wide, topic,
+    wide_foot, wide_frame, wide_head, window_title,
+};
 pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip};
 pub use menu::{
@@ -23,13 +28,11 @@ pub use translated::Translated;
 use gpui::prelude::*;
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Div, ElementId, Entity,
-    FocusHandle, Focusable, FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, div,
-    px, relative,
+    Focusable, FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::dialog::Dialog;
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::label::Label;
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::notification::Notification;
@@ -38,12 +41,11 @@ use gpui_component::{Icon, Sizable, Size, WindowExt, h_flex, v_flex};
 
 use std::time::Duration;
 
-use attempt::waiting;
-
 use crate::assets::icon;
 use crate::i18n::t;
 use crate::theme::{
-    ActivePalette, FONT_BUTTON, FONT_CAPTION, FONT_TITLE, Height, RADIUS, RADIUS_PANEL, mono,
+    ActivePalette, FONT_BUTTON, FONT_CAPTION, FONT_TITLE, Height, RADIUS, RADIUS_PANEL,
+    RADIUS_SMALL, mono,
 };
 
 const PILL: ButtonRounded = ButtonRounded::Size(px(999.));
@@ -653,6 +655,28 @@ pub fn search_field(
         )
 }
 
+/// A capsule to filter a list of a window. Its edge stays as it is.
+pub fn filter_field(state: &Entity<InputState>, height: f32, cx: &App) -> Div {
+    let p = cx.palette();
+    h_flex()
+        .h(px(height))
+        .min_w_0()
+        .px(px(12.))
+        .gap(px(8.))
+        .rounded_full()
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_secondary)
+        .child(icon("magnifying-glass").size(px(13.)).flex_none())
+        .child(
+            with_height(Input::new(state), height - 2.)
+                .appearance(false)
+                .px_0()
+                .text_size(px(13.))
+                .cleanable(true),
+        )
+}
+
 /// A switch that is on or off.
 pub fn switch(id: impl Into<ElementId>, on: bool, label: SharedString, cx: &App) -> Stateful<Div> {
     let p = *cx.palette();
@@ -689,7 +713,62 @@ pub fn switch(id: impl Into<ElementId>, on: bool, label: SharedString, cx: &App)
 
 /// The height of an input: its own `h` is only for the ones with many lines.
 pub fn with_height(input: Input, height: f32) -> Input {
-    Styled::h(input, px(height))
+    Styled::h(input, px(height)).font_family(FONT_BUTTON)
+}
+
+/// Like [`outline`], but behind the field, that has no room for a child. `back`
+/// is the color between the two.
+fn halo(back: Hsla, cx: &App) -> Vec<BoxShadow> {
+    let line = |color, width| BoxShadow::new(px(0.), px(0.), color).spread_radius(px(width));
+    vec![line(cx.palette().border_focus, 4.), line(back, 2.)]
+}
+
+/// A text field of a window. With the keyboard its edge takes the color
+/// `focus`; without one, an outline goes around it.
+pub fn text_field(
+    state: &Entity<InputState>,
+    height: f32,
+    focus: Option<Hsla>,
+    window: &Window,
+    cx: &App,
+) -> Input {
+    let p = cx.palette();
+    let focused = state.focus_handle(cx).contains_focused(window, cx);
+    with_height(Input::new(state), height)
+        .focus_bordered(false)
+        .px(px(12.))
+        .rounded(RADIUS_SMALL)
+        .bg(p.surface_input)
+        .text_size(px(12.))
+        .border_color(focus.filter(|_| focused).unwrap_or(p.border_default))
+        .when(focused && focus.is_none(), |this| {
+            this.shadow(halo(p.surface_primary, cx))
+        })
+}
+
+/// Like [`text_field`], with many lines.
+pub fn text_area(
+    state: &Entity<TextareaState>,
+    height: f32,
+    focus: Option<Hsla>,
+    window: &Window,
+    cx: &App,
+) -> Textarea {
+    let p = cx.palette();
+    let focused = state.focus_handle(cx).contains_focused(window, cx);
+    Textarea::new(state)
+        .h(px(height))
+        // The border of the library changes with the keyboard.
+        .bordered(false)
+        .border_1()
+        .rounded(RADIUS_SMALL)
+        .bg(p.surface_input)
+        .font_family(FONT_BUTTON)
+        .text_size(px(12.))
+        .border_color(focus.filter(|_| focused).unwrap_or(p.border_default))
+        .when(focused && focus.is_none(), |this| {
+            this.shadow(halo(p.surface_primary, cx))
+        })
 }
 
 /// A message inside a view, with optional buttons.
@@ -747,11 +826,10 @@ pub fn list_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<
 pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
     v_flex()
         .w_full()
-        .gap(px(6.))
+        .gap(px(8.))
         .child(
             div()
                 .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
                 .text_color(cx.palette().text_secondary)
                 .child(label.into()),
         )
@@ -875,151 +953,6 @@ fn message(kind: Tone, text: SharedString, cx: &mut Context<Notification>) -> An
 pub fn toast_error(error: &gittree_core::Error, window: &mut Window, cx: &mut App) {
     log::warn!("{error}");
     toast(Tone::Error, crate::format::error_text(error), window, cx);
-}
-
-/// For the button that Enter presses in a dialog about to open.
-pub fn first_focus(window: &mut Window, cx: &mut App) -> FocusHandle {
-    let focus = cx.focus_handle();
-    let wanted = focus.clone();
-    window.defer(cx, move |window, cx| wanted.focus(window, cx));
-    focus
-}
-
-/// Asks before an operation.
-pub struct Question {
-    pub title: SharedString,
-    pub message: SharedString,
-    pub action: SharedString,
-    pub danger: bool,
-}
-
-impl Question {
-    pub fn ask(
-        self,
-        window: &mut Window,
-        cx: &mut App,
-        on_yes: impl FnOnce(&mut Window, &mut App) + 'static,
-    ) {
-        let on_yes = std::rc::Rc::new(std::cell::Cell::new(Some(on_yes)));
-        let focus = first_focus(window, cx);
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let confirm = {
-                let on_yes = on_yes.clone();
-                std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
-                    if let Some(on_yes) = on_yes.take() {
-                        window.defer(cx, on_yes);
-                    }
-                })
-            };
-            let button = if self.danger { danger } else { primary };
-            let button = button("confirm", self.action.clone())
-                .track_focus(&focus)
-                .on_click({
-                    let confirm = confirm.clone();
-                    move |_, window, cx| {
-                        window.close_dialog(cx);
-                        confirm(window, cx);
-                    }
-                });
-            dialog
-                .w(px(480.))
-                .centered()
-                .p(px(24.))
-                .gap(px(8.))
-                .rounded(px(20.))
-                .close_button(false)
-                .title(heading(self.title.clone()))
-                .on_ok(move |_, window, cx| {
-                    confirm(window, cx);
-                    true
-                })
-                .child(
-                    div()
-                        .line_height(relative(1.6))
-                        .text_color(cx.palette().text_secondary)
-                        .child(self.message.clone()),
-                )
-                .footer(
-                    h_flex()
-                        .pt(px(12.))
-                        .gap(px(8.))
-                        .justify_end()
-                        .child(
-                            pill("cancel", t("common.cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(button),
-                )
-        });
-    }
-}
-
-/// Dialog with free content and a close button.
-pub fn show_dialog(
-    caption: Option<SharedString>,
-    title: impl Into<SharedString>,
-    width: f32,
-    window: &mut Window,
-    cx: &mut App,
-    content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
-) {
-    let title = title.into();
-    window.open_dialog(cx, move |dialog, window, cx| {
-        framed(dialog, width, caption.clone(), title.clone(), cx).child(content(window, cx))
-    });
-}
-
-/// The frame of every dialog: caption, title and a button to close it.
-pub fn framed(
-    dialog: Dialog,
-    width: f32,
-    caption: Option<SharedString>,
-    title: SharedString,
-    cx: &App,
-) -> Dialog {
-    dialog
-        .w(px(width))
-        .centered()
-        .p(px(24.))
-        .gap(px(16.))
-        .rounded(px(20.))
-        .close_button(false)
-        // Enter in a text field would close it, with what was written.
-        .on_ok(|_, _, _| false)
-        .overlay_closable(!waiting(cx))
-        .keyboard(!waiting(cx))
-        .title(
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap(px(12.))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .children(caption.map(|text| eyebrow(text.to_uppercase(), cx)))
-                        .child(heading(title)),
-                )
-                .child(
-                    icon_button("dialog-close", "x", t("common.close"))
-                        .disabled(waiting(cx))
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                ),
-        )
-}
-
-/// Dialog around a view that keeps its own state.
-pub fn show_view<V: Render>(
-    caption: Option<SharedString>,
-    title: impl Into<SharedString>,
-    width: f32,
-    view: Entity<V>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    show_dialog(caption, title, width, window, cx, move |_, _| {
-        view.clone().into_any_element()
-    });
 }
 
 pub fn caret(open: bool) -> Icon {

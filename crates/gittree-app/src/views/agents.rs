@@ -366,7 +366,6 @@ fn session_form(
         (program, format!("{program} {}", arguments.join(" ")).into())
     }));
     let mut form = Form::new(t("agents.newSession"))
-        .eyebrow(t("agents.agents").to_uppercase())
         .action(t("agents.start"))
         .text("title", t("agents.title"), "")
         .limit(TITLE_LIMIT)
@@ -380,10 +379,8 @@ fn session_form(
                 t("agents.baseRef"),
                 base.unwrap_or_else(|| "HEAD".to_owned()),
             )
-            .code()
             .text("branch", t("agents.branch"), "")
             .optional()
-            .code()
             .placeholder("agent/task-shortId");
     }
     form = form

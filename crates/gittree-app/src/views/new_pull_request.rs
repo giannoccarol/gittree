@@ -4,14 +4,14 @@ use gittree_core::git::BranchKind;
 use gittree_core::remote_url::Provider;
 use gittree_services::ai::AiText;
 use gittree_services::hosting::{
-    NewPullRequest, compose_pull_request, provider_name, split_names, split_work_items,
+    NewPullRequest, compose_pull_request, split_names, split_work_items,
 };
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, SharedString, Window, div, px};
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::select::Select;
-use gpui_component::{WindowExt, h_flex, v_flex};
+use gpui_component::{WindowExt, v_flex};
 use std::collections::BTreeSet;
 
 use super::agents;
@@ -22,11 +22,11 @@ use crate::i18n::{language, t};
 use crate::preferences::WorkspaceMode;
 use crate::services::Services;
 use crate::session::{Session, SessionEvent, Target};
-use crate::theme::ActivePalette;
+use crate::theme::{ActivePalette, RADIUS_SMALL};
 use crate::tr;
 use crate::ui::{
-    Disableable, Picker, Tone, branch_picker, checkbox, field, framed, picker_value, pill, primary,
-    small_pill, toast, toast_error, with_height,
+    Check, Disableable, Picker, Tone, branch_picker, buttons, field, framed, picker_value, pill,
+    primary, small_pill, text_area, text_field, toast, toast_error, window_title,
 };
 use crate::work::Work;
 
@@ -80,15 +80,12 @@ pub fn usual_branches(session: &Session, source: Option<String>) -> (String, Str
 }
 
 pub fn open(request: NewRequest, window: &mut Window, cx: &mut App) {
-    let caption = provider_name(request.hosted.repository.provider);
     let view = cx.new(|cx| NewPullRequestForm::new(request, window, cx));
     window.open_dialog(cx, move |dialog, _, cx| {
-        let caption = Some(caption.into());
         // Only its buttons close it: what was written is not to be lost.
-        framed(dialog, 560., caption, t("pullRequests.createTitle"), cx)
+        framed(dialog, 560., view.clone(), cx)
             .overlay_closable(false)
             .keyboard(false)
-            .child(view.clone())
     });
 }
 
@@ -319,37 +316,73 @@ impl Render for NewPullRequestForm {
         let provider = self.hosted.repository.provider;
         let error = cx.palette().error;
         let missing = self.missing_title && self.title.read(cx).value().trim().is_empty();
-        let text = |key: &str, state: &Entity<InputState>, cx: &App| {
-            field(
-                t(key),
-                with_height(Input::new(state).aria_label(t(key)), 36.),
-                cx,
-            )
+        let text = |key: &str, state: &Entity<InputState>, window: &mut Window, cx: &App| {
+            let input = text_field(state, 38., None, window, cx).aria_label(t(key));
+            field(t(key), input, cx)
         };
-        let check = |id: &'static str, key: &str, on: bool| checkbox(id).label(t(key)).checked(on);
+        let title = text_field(&self.title, 38., None, window, cx)
+            .aria_label(t("pullRequests.createTitleField"))
+            .when(missing, |this| this.border_color(error));
+        let body = text_area(&self.body, 113., None, window, cx)
+            .aria_label(t("pullRequests.createBodyField"));
+        let view = cx.weak_entity();
+        let check = |id: &'static str, key: &str, on: bool, set: fn(&mut Self, bool)| {
+            let view = view.clone();
+            Check::new(id, t(key), on, move |on, _, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    set(this, on);
+                    cx.notify();
+                });
+            })
+            .gap(px(8.))
+        };
+        let flags = v_flex()
+            .items_start()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .text_color(cx.palette().text_secondary)
+            .child(check(
+                "new-draft",
+                "pullRequests.createDraft",
+                self.draft,
+                |this, on| this.draft = on,
+            ))
+            .child(check(
+                "new-push",
+                "pullRequests.createPush",
+                self.push,
+                |this, on| this.push = on,
+            ))
+            .when(provider == Provider::GitHub, |this| {
+                this.child(check(
+                    "new-maintainers",
+                    "pullRequests.createMaintainer",
+                    self.maintainers,
+                    |this, on| this.maintainers = on,
+                ))
+            })
+            .when(provider == Provider::GitLab, |this| {
+                this.child(check(
+                    "new-remove",
+                    "pullRequests.createRemoveSource",
+                    self.remove_source,
+                    |this, on| this.remove_source = on,
+                ))
+            });
+        let select = |state: &Picker| Select::new(state).h(px(38.)).rounded(RADIUS_SMALL);
         let area = v_flex()
-            .gap(px(14.))
-            .child(field(
-                t("pullRequests.createTitleField"),
-                with_height(Input::new(&self.title), 36.)
-                    .aria_label(t("pullRequests.createTitleField"))
-                    .when(missing, |this| this.border_color(error)),
-                cx,
-            ))
-            .child(field(
-                t("pullRequests.createBodyField"),
-                Textarea::new(&self.body)
-                    .aria_label(t("pullRequests.createBodyField"))
-                    .h(px(120.)),
-                cx,
-            ))
+            // Room for the line around the field with the keyboard.
+            .p(px(4.))
+            .gap(px(16.))
+            .child(field(t("pullRequests.createTitleField"), title, cx))
+            .child(field(t("pullRequests.createBodyField"), body, cx))
             .when(agents::enabled(cx), |this| {
                 let label = match self.writing {
                     true => "pullRequests.aiGenerating",
                     false => "pullRequests.aiGenerate",
                 };
                 this.child(
-                    div().flex().child(
+                    div().flex().mb(px(12.)).child(
                         small_pill("pull-request-write", t(label))
                             .icon(icon("sparkle"))
                             .loading(self.writing)
@@ -359,63 +392,63 @@ impl Render for NewPullRequestForm {
                 )
             })
             .child(
-                h_flex()
+                div()
+                    .grid()
+                    .grid_cols(2)
                     .gap(px(12.))
                     .child(field(
                         t("pullRequests.createSource"),
-                        Select::new(&self.source),
+                        select(&self.source),
                         cx,
                     ))
                     .child(field(
                         t("pullRequests.createTarget"),
-                        Select::new(&self.target),
+                        select(&self.target),
                         cx,
                     )),
             )
-            .child(text("pullRequests.createReviewers", &self.reviewers, cx))
+            .child(text(
+                "pullRequests.createReviewers",
+                &self.reviewers,
+                window,
+                cx,
+            ))
             .when(provider != Provider::Azure, |this| {
-                this.child(text("pullRequests.createAssignees", &self.assignees, cx))
+                this.child(text(
+                    "pullRequests.createAssignees",
+                    &self.assignees,
+                    window,
+                    cx,
+                ))
             })
-            .child(text("pullRequests.createLabels", &self.labels, cx))
+            .child(text("pullRequests.createLabels", &self.labels, window, cx))
             .when(provider == Provider::Azure, |this| {
-                this.child(text("pullRequests.createWorkItems", &self.work_items, cx))
+                this.child(text(
+                    "pullRequests.createWorkItems",
+                    &self.work_items,
+                    window,
+                    cx,
+                ))
             })
-            .child(
-                check("new-draft", "pullRequests.createDraft", self.draft)
-                    .on_change(cx.listener(|this, on: &bool, _, _| this.draft = *on)),
-            )
-            .child(
-                check("new-push", "pullRequests.createPush", self.push)
-                    .on_change(cx.listener(|this, on: &bool, _, _| this.push = *on)),
-            )
-            .when(provider == Provider::GitHub, |this| {
-                this.child(
-                    check(
-                        "new-maintainers",
-                        "pullRequests.createMaintainer",
-                        self.maintainers,
-                    )
-                    .on_change(cx.listener(|this, on: &bool, _, _| this.maintainers = *on)),
-                )
-            })
-            .when(provider == Provider::GitLab, |this| {
-                this.child(
-                    check(
-                        "new-remove",
-                        "pullRequests.createRemoveSource",
-                        self.remove_source,
-                    )
-                    .on_change(cx.listener(|this, on: &bool, _, _| this.remove_source = *on)),
-                )
-            });
-        let height = (window.viewport_size().height - px(220.)).max(px(240.));
+            .child(flags);
+        // The window minus the margins, the title and the buttons.
+        let height = (window.viewport_size().height - px(182.)).max(px(240.));
         v_flex()
-            .gap(px(16.))
-            .child(div().max_h(height).child(area).overflow_y_scrollbar())
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap(px(8.))
+                window_title(t("pullRequests.createTitle"))
+                    .text_size(px(15.21))
+                    .line_height(px(22.05)),
+            )
+            .child(
+                div()
+                    .mx(px(-4.))
+                    .my(px(12.))
+                    .max_h(height)
+                    .child(area)
+                    .overflow_y_scrollbar(),
+            )
+            .child(
+                buttons()
                     .child(
                         pill("new-cancel", t("common.cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
