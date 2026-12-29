@@ -457,6 +457,8 @@ impl DiffView {
                     .when(self.explain, |this| {
                         this.child(
                             small_icon_button(("explain", index), "sparkle", t("details.aiBlame"))
+                                .icon_size(px(11.))
+                                .text_color(p.text_link)
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.stop_propagation();
                                     cx.emit(DiffEvent::Explain(path.clone()));

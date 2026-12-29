@@ -258,6 +258,30 @@ pub fn dropdown_with_reasons<T: Clone + PartialEq + 'static>(
     choosing(button, options, selected, on_change)
 }
 
+/// Like [`dropdown`], lower and squarer: what a list shows.
+pub fn filter_dropdown<T: Clone + PartialEq + 'static>(
+    id: impl Into<ElementId>,
+    options: Vec<(T, SharedString)>,
+    selected: &T,
+    on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let p = cx.palette();
+    let button = Button::new(id)
+        .h(px(34.))
+        .pl(px(8.))
+        .pr(px(4.))
+        .rounded(RADIUS_SMALL)
+        .bg(p.surface_input)
+        .border_color(p.border_default)
+        .text_color(p.text_secondary)
+        .text_size(px(12.5));
+    let options = options
+        .into_iter()
+        .map(|(value, label)| (value, label, None));
+    choosing(button, options.collect(), selected, on_change)
+}
+
 /// Like [`dropdown_with_reasons`], among the fields of a form.
 pub fn field_dropdown<T: Clone + PartialEq + 'static>(
     id: impl Into<ElementId>,
