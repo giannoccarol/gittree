@@ -619,7 +619,7 @@ impl FormView {
                 Control::Area { state, required } => {
                     let height = if look == Look::Commit { 98. } else { 120. };
                     let missing = missing(*required, state.read(cx).value());
-                    stretching(*name, height, window, cx, |height, window, cx| {
+                    stretching(name, height, window, cx, |height, window, cx| {
                         let handle = state.focus_handle(cx);
                         let field = text_area(state, height, focus, window, cx)
                             .aria_label(label.clone())

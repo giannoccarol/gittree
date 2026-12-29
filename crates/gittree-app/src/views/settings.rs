@@ -1814,7 +1814,7 @@ fn copy(title: SharedString, detail: SharedString, cx: &App) -> Div {
     v_flex()
         .min_w_0()
         // A word alone never breaks. Below it stays the room of a detail.
-        .when(word, |this| this.flex_none().pb(px(4.)))
+        .when(word, |this| this.whitespace_nowrap().pb(px(4.)))
         .child(
             div()
                 .text_size(px(12.))
