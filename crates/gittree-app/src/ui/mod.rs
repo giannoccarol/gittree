@@ -27,8 +27,8 @@ pub use menu::{
     menu_item, menu_open, menu_words, noted_item,
 };
 use menu::{choice, menu_layer};
-use moving::Knob;
 pub use moving::{Caret, caret};
+use moving::{Choices, Knob};
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
 pub use toast::toast;
@@ -386,22 +386,23 @@ fn segments<T: Copy + PartialEq + 'static>(
     cx: &App,
 ) -> Stateful<Div> {
     let p = cx.palette();
+    let mut chosen = None;
     let buttons = options.into_iter().enumerate().map(|(index, option)| {
         let on_change = on_change.clone();
         let value = option.value;
         let selected = value == active;
+        if selected {
+            chosen = Some(index);
+        }
         Button::new((id, index))
             .ghost()
-            // Shares the room when the control is as wide as its parent.
-            .flex_grow(1.)
+            .w_full()
             .h(px(height))
             .px(px(if small { 12. } else { 16. }))
             // The row over the workspace has less room.
             .gap(px(if small || height > 26. { 8. } else { 6. }))
-            .raised(selected)
-            .when(selected, |this| {
-                this.bg(p.surface_primary).text_color(p.text_primary)
-            })
+            .chosen(selected)
+            .when(selected, |this| this.text_color(p.text_primary))
             .disabled(option.disabled)
             .aria_selected(selected)
             .accessibility_label(option.label.clone())
@@ -415,16 +416,16 @@ fn segments<T: Copy + PartialEq + 'static>(
             })
             .on_click(move |_, window, cx| on_change(value, window, cx))
     });
+    let buttons = buttons.collect();
     h_flex()
         .id(id)
         .flex_none()
-        .gap(px(2.))
         .p(px(3.))
         .rounded_full()
         .border_1()
         .border_color(p.border_subtle)
         .bg(p.surface_secondary)
-        .children(buttons)
+        .child(Choices { chosen, buttons })
 }
 
 pub fn counter(count: usize, cx: &App) -> impl IntoElement + use<> {

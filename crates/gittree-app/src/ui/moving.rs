@@ -8,8 +8,9 @@ use gpui::{
     App, Bounds, Corners, Hsla, IntoElement, Pixels, Window, canvas, div, fill, point, px, radians,
     size,
 };
-use gpui_component::ElementExt;
+use gpui_component::{ElementExt, h_flex};
 
+use super::Button;
 use super::motion::{self, Curve, Glide, follow, mix};
 use crate::assets::icon;
 use crate::theme::{ActivePalette, Height};
@@ -86,9 +87,39 @@ impl RenderOnce for Knob {
     }
 }
 
+/// The buttons of a row of choices. The white part slides to the chosen one.
+#[derive(IntoElement)]
+pub(super) struct Choices {
+    pub chosen: Option<usize>,
+    pub buttons: Vec<Button>,
+}
+
+impl RenderOnce for Choices {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let chosen = self.chosen;
+        let thumb = Thumb::new(chosen, window, cx);
+        let buttons = self.buttons.into_iter().enumerate().map(|(index, button)| {
+            let place = thumb.chosen.clone();
+            // Shares the room when the control is as wide as its parent.
+            div()
+                .flex_grow(1.)
+                .child(button)
+                .when(chosen == Some(index), |this| {
+                    this.on_prepaint(move |bounds, _, _| place.set(Some(bounds)))
+                })
+        });
+        let buttons: Vec<_> = buttons.collect();
+        h_flex()
+            .relative()
+            .flex_1()
+            .gap(px(2.))
+            .child(thumb.draw(cx))
+            .children(buttons)
+    }
+}
+
 /// The white part of a row of choices: it slides to the chosen one.
-#[derive(Clone)]
-pub(super) struct Thumb {
+struct Thumb {
     state: Rc<Cell<Slide>>,
     chosen: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -103,7 +134,7 @@ struct Slide {
 
 impl Thumb {
     /// `index` is the place of the chosen one.
-    pub fn new(index: Option<usize>, window: &mut Window, cx: &mut App) -> Self {
+    fn new(index: Option<usize>, window: &mut Window, cx: &mut App) -> Self {
         let state = window.use_keyed_state("thumb", cx, |_, _| {
             Rc::new(Cell::new(Slide {
                 index,
@@ -129,14 +160,8 @@ impl Thumb {
         Self { state, chosen }
     }
 
-    /// Around the chosen one.
-    pub fn follows<E: ElementExt>(&self, element: E) -> E {
-        let chosen = self.chosen.clone();
-        element.on_prepaint(move |bounds, _, _| chosen.set(Some(bounds)))
-    }
-
     /// Goes before the choices, in what holds them.
-    pub fn draw(self, cx: &App) -> impl IntoElement + use<> {
+    fn draw(self, cx: &App) -> impl IntoElement + use<> {
         let p = *cx.palette();
         canvas(
             |_, _, _| (),
