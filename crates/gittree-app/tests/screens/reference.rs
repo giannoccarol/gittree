@@ -8,12 +8,12 @@ use gittree_app::services::Services;
 use gittree_app::session::{Screen, Session};
 use gittree_app::ui::{Tone, toast};
 use gittree_app::views::{agents, compare, dialogs, menus, open_repository};
-use gittree_core::git::{BlameRow, CommitAction};
+use gittree_core::git::{BlameRow, CommitAction, MergeStrategy};
 use gittree_services::ai::AiText;
-use gpui::SharedString;
+use gpui::{Keystroke, SharedString};
 use std::time::{Duration, Instant};
 
-pub const ALL: [(&str, fn()); 10] = [
+pub const ALL: [(&str, fn()); 12] = [
     ("reference_menus", menus_of_branches),
     ("reference_dialogs", small_windows),
     ("reference_windows", windows),
@@ -22,6 +22,8 @@ pub const ALL: [(&str, fn()); 10] = [
     ("frames", frames),
     ("reference_changes", changes),
     ("reference_merge", merge),
+    ("reference_search", results),
+    ("movements", movements),
     ("reference_conflicts", conflicts),
     ("reference_comparisons", comparisons),
 ];
@@ -281,6 +283,87 @@ fn changes() {
     refresh(&mut stage);
     stage.preferences(|preferences| preferences.appearance = Appearance::Light);
     stage.shot("r-nothing");
+}
+
+fn results() {
+    let mut stage = Stage::new();
+    stage.window(menus::open_search);
+    stage.shot("r-search-open");
+    stage.write("palette");
+    stage.shot("r-search-found");
+    stage.key("down");
+    stage.shot("r-search-chosen");
+    stage.write("zzzz");
+    stage.shot("r-search-none");
+    stage.close_dialogs();
+    stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
+    stage.window(menus::open_search);
+    stage.write("palette");
+    stage.shot("r-dark-search");
+}
+
+/// The movements of the working views go through the middle and arrive.
+fn movements() {
+    let mut stage = Stage::new();
+    let still = |stage: &mut Stage, still| {
+        stage.window(|_, cx| cx.set_reduce_motion(still));
+    };
+    let at = |image: &image::RgbaImage, x: f32, y: f32| {
+        let scale = image.width() as f32 / 1440.;
+        image.get_pixel((x * scale) as u32, (y * scale) as u32).0
+    };
+    let hash = |name| stage.rev_parse(name);
+    let commits = Screen::CompareCommits(hash("main"), hash("feature/palette"));
+    stage.window(|_, cx| menus::show_screen(commits, cx));
+    still(&mut stage, false);
+    let rest = stage.frame_after(0);
+    stage.point_at(150., 110.);
+    let (middle, end) = (stage.frame_after(60), stage.frame_after(400));
+    let row = |image| at(image, 200., 98.);
+    assert!(row(&rest) != row(&middle) && row(&middle) != row(&end));
+    // The row leaves its first two points.
+    assert_eq!(at(&end, 27., 98.), at(&rest, 27., 98.));
+
+    git(&stage.path(), &["reset", "-q"]);
+    refresh(&mut stage);
+    let (source, target) = ("feature/palette".to_owned(), "main".to_owned());
+    stage.window_now(|_, cx| menus::show_screen(Screen::Merge { source, target }, cx));
+    let start = stage.frame_after(0);
+    let (middle, end) = (stage.frame_after(60), stage.frame_after(400));
+    let card = |image| at(image, 720., 100.);
+    assert!(card(&start) != card(&middle) && card(&middle) != card(&end));
+    stage.window(|_, cx| menus::show_screen(Screen::Workspace, cx));
+
+    // Two conflicts: the next one becomes the chosen one.
+    let path = stage.path();
+    let write = |color: &str| {
+        let text = format!("one\n{color}\n2\n3\n4\n5\n6\n{color} too\nlast\n");
+        std::fs::write(path.join("src/theme.js"), text).unwrap();
+        git(&path, &["commit", "-q", "-am", color]);
+    };
+    git(&path, &["reset", "-q", "--hard"]);
+    git(&path, &["clean", "-fdq"]);
+    write("base");
+    git(&path, &["switch", "-q", "-c", "topic"]);
+    write("topic");
+    git(&path, &["switch", "-q", "main"]);
+    write("main");
+    let repository = stage.window(|_, cx| Session::global(cx).read(cx).repository.clone().unwrap());
+    let _ = repository.merge("topic", MergeStrategy::NoFastForward);
+    still(&mut stage, true);
+    refresh(&mut stage);
+    still(&mut stage, false);
+    let rest = stage.frame_after(0);
+    let next = Keystroke::parse("alt-down").unwrap();
+    stage.window_now(|window, cx| {
+        window.dispatch_keystroke(next, cx);
+    });
+    let (middle, end) = (stage.frame_after(60), stage.frame_after(400));
+    for y in [304., 430.] {
+        let line = |image| at(image, 700., y);
+        assert!(line(&rest) != line(&end), "nothing changed at {y}");
+        assert!(line(&middle) != line(&rest) && line(&middle) != line(&end));
+    }
 }
 
 /// Nothing in the index: what is changed stays where it is.

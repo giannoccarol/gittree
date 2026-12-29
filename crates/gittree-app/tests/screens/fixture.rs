@@ -287,6 +287,28 @@ impl Stage {
     }
 
     /// Clicks where a picture 1440 points wide shows something.
+    /// Moves the pointer, without waiting for what follows.
+    pub fn point_at(&mut self, x: f32, y: f32) {
+        let moved = MouseMoveEvent {
+            position: point(px(x), px(y)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        };
+        self.window_now(|window, cx| {
+            window.dispatch_event(moved.to_platform_input(), cx);
+        });
+    }
+
+    /// What is on screen after some time of a movement.
+    pub fn frame_after(&mut self, milliseconds: u64) -> RgbaImage {
+        self.cx.advance_clock(Duration::from_millis(milliseconds));
+        self.window_now(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        self.cx.capture_screenshot(self.window).unwrap()
+    }
+
     pub fn click(&mut self, x: f32, y: f32) {
         self.press(MouseButton::Left, Modifiers::default(), 1, x, y);
     }
