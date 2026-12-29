@@ -7,10 +7,9 @@ use gittree_services::hosting::{
     NewPullRequest, compose_pull_request, split_names, split_work_items,
 };
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, SharedString, Window, div, px};
+use gpui::{App, Context, Entity, Focusable, SharedString, Window, div, px};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::select::Select;
 use gpui_component::{WindowExt, v_flex};
 use std::collections::BTreeSet;
 
@@ -25,8 +24,9 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, RADIUS_SMALL};
 use crate::tr;
 use crate::ui::{
-    Check, Disableable, Picker, Tone, branch_picker, buttons, field, framed, picker_value, pill,
-    primary, small_pill, text_area, text_field, toast, toast_error, window_title,
+    Check, Disableable, Picker, Tone, branch_picker, buttons, field, framed, picker_field,
+    picker_value, pill, primary, ringed, small_pill, text_area, text_field, toast, toast_error,
+    window_title,
 };
 use crate::work::Work;
 
@@ -318,13 +318,22 @@ impl Render for NewPullRequestForm {
         let missing = self.missing_title && self.title.read(cx).value().trim().is_empty();
         let text = |key: &str, state: &Entity<InputState>, window: &mut Window, cx: &App| {
             let input = text_field(state, 38., None, window, cx).aria_label(t(key));
-            field(t(key), input, cx)
+            let focus = state.focus_handle(cx);
+            field(t(key), ringed(input, RADIUS_SMALL, &focus, window, cx), cx)
         };
         let title = text_field(&self.title, 38., None, window, cx)
             .aria_label(t("pullRequests.createTitleField"))
             .when(missing, |this| this.border_color(error));
+        let title = ringed(
+            title,
+            RADIUS_SMALL,
+            &self.title.focus_handle(cx),
+            window,
+            cx,
+        );
         let body = text_area(&self.body, 113., None, window, cx)
             .aria_label(t("pullRequests.createBodyField"));
+        let body = ringed(body, RADIUS_SMALL, &self.body.focus_handle(cx), window, cx);
         let view = cx.weak_entity();
         let check = |id: &'static str, key: &str, on: bool, set: fn(&mut Self, bool)| {
             let view = view.clone();
@@ -369,7 +378,15 @@ impl Render for NewPullRequestForm {
                     |this, on| this.remove_source = on,
                 ))
             });
-        let select = |state: &Picker| Select::new(state).h(px(38.)).rounded(RADIUS_SMALL);
+        let select = |state: &Picker, key: &str, cx: &App| {
+            field(
+                t(key),
+                picker_field(state, t(key), RADIUS_SMALL, window, cx),
+                cx,
+            )
+        };
+        let source = select(&self.source, "pullRequests.createSource", cx);
+        let target = select(&self.target, "pullRequests.createTarget", cx);
         let area = v_flex()
             // Room for the line around the field with the keyboard.
             .p(px(4.))
@@ -396,16 +413,8 @@ impl Render for NewPullRequestForm {
                     .grid()
                     .grid_cols(2)
                     .gap(px(12.))
-                    .child(field(
-                        t("pullRequests.createSource"),
-                        select(&self.source),
-                        cx,
-                    ))
-                    .child(field(
-                        t("pullRequests.createTarget"),
-                        select(&self.target),
-                        cx,
-                    )),
+                    .child(source)
+                    .child(target),
             )
             .child(text(
                 "pullRequests.createReviewers",

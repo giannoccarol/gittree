@@ -10,7 +10,6 @@ use gpui::{
 };
 use gpui_component::h_flex;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::menu::ContextMenuExt;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::v_flex;
@@ -29,7 +28,7 @@ use crate::preferences::{ColumnWidths, HistoryFilters, HistorySort, Preferences,
 use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, mono};
 use crate::ui::{
-    Translated, dropdown, empty_state, enter, hint, icon_button, loading, search_field,
+    ContextMenu, Translated, dropdown, empty_state, enter, hint, icon_button, loading, search_field,
 };
 use crate::work::Work;
 

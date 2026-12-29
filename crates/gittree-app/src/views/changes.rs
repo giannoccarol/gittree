@@ -10,7 +10,6 @@ use gpui::{
     AnyElement, App, Context, DragMoveEvent, Entity, Focusable, FontWeight, SharedString,
     UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
-use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
@@ -24,9 +23,9 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, FONT_BUTTON, Height, Palette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Check, Disableable, Form, GRIP_CENTER, Grip, Question, Tone, Translated, badge, eyebrow, grip,
-    hint, icon_button, list_row, outline, panel, pill, primary, selectable, small_icon_button,
-    small_pill, toast, toast_error, with_height,
+    Button, Check, Disableable, Form, GRIP_CENTER, Grip, Question, Tone, Translated, badge,
+    eyebrow, grip, hint, icon_button, list_row, outline, panel, pill, primary, selectable,
+    small_icon_button, small_pill, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -698,7 +697,7 @@ impl Changes {
                         cx.stop_propagation();
                         this.discard(vec![discarded.clone()], window, cx);
                     }));
-                this.child(throwing_away(button, true, cx))
+                this.child(button.discards())
             })
             .child(
                 row_button(
@@ -770,7 +769,7 @@ impl Changes {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.discard(this.paths(false, cx), window, cx);
                         }));
-                    throwing_away(button, false, cx).into_any_element()
+                    button.discards().into_any_element()
                 })
                 .child(
                     small_pill("stage-all", t("changes.stageAll"))
@@ -1107,39 +1106,6 @@ fn body_height(wanted: Option<f32>, window: f32) -> f32 {
         (58., 130.)
     };
     wanted.unwrap_or(50.).clamp(low, high)
-}
-
-/// Turns red under the pointer, border included, which a button cannot do.
-fn throwing_away(button: Button, in_row: bool, cx: &App) -> impl IntoElement {
-    let p = *cx.palette();
-    let (color, back, border, hovered) = if in_row {
-        (
-            p.text_tertiary,
-            p.surface_secondary,
-            p.border_subtle,
-            p.error_soft,
-        )
-    } else {
-        (
-            p.text_secondary,
-            p.surface_primary,
-            p.border_default,
-            p.surface_hover,
-        )
-    };
-    let style = ButtonCustomVariant::new(cx)
-        .foreground(color)
-        .hover_foreground(p.error_text)
-        .hover(hovered)
-        .active(hovered);
-    div()
-        .flex_none()
-        .rounded_full()
-        .border_1()
-        .border_color(border)
-        .bg(back)
-        .hover(move |style| style.border_color(p.error))
-        .child(button.custom(style).border_0())
 }
 
 /// Letter of the change of a file.

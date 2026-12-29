@@ -2,19 +2,18 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, SharedString, Subscription, WeakEntity, Window, div, px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, SharedString, Subscription,
+    WeakEntity, Window, div, px,
 };
-use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
-use gpui_component::select::Select;
 use gpui_component::{WindowExt, h_flex, v_flex};
 use std::collections::HashMap;
 
 use super::attempt::{Attempt, Attempts, Then, attempt, waiting};
 use super::{
-    Disableable, FRAME, Picker, branch_picker, buttons, checkbox, dropdown, eyebrow, framed,
-    picker_value, pill, primary, text_area, text_field, wide_foot, wide_frame, wide_head,
-    window_title,
+    Button, Check, Disableable, FRAME, Picker, branch_picker, buttons, eyebrow, field_dropdown,
+    framed, picker_field, picker_value, pill, primary, ringed, text_area, text_field, wide_foot,
+    wide_frame, wide_head, window_title,
 };
 use crate::assets::icon;
 use crate::i18n::t;
@@ -576,6 +575,10 @@ impl FormView {
             Look::Commit => (RADIUS, p.surface_secondary, 11., Some(p.primary)),
             Look::Wide | Look::Prompt => (px(18.), p.surface_secondary, 11., Some(p.signal)),
         };
+        let ring = |field: AnyElement, handle: &FocusHandle, cx: &App| match focus {
+            Some(_) => field,
+            None => ringed(field, radius, handle, window, cx).into_any_element(),
+        };
         let this = cx.weak_entity();
         let fields = self.fields.iter().enumerate();
         let fields = fields.map(|(index, (name, label, control))| {
@@ -592,19 +595,19 @@ impl FormView {
                         Look::Wide | Look::Prompt => 36.,
                     };
                     let missing = missing(*required, state.read(cx).value());
-                    text_field(state, height, focus, window, cx)
+                    let field = text_field(state, height, focus, window, cx)
                         .aria_label(label.clone())
                         .rounded(radius)
                         .bg(back)
                         .text_size(px(text))
                         .when(*masked, |this| this.mask_toggle())
-                        .when(missing, |this| this.border_color(p.error))
-                        .into_any_element()
+                        .when(missing, |this| this.border_color(p.error));
+                    ring(field.into_any_element(), &state.focus_handle(cx), cx)
                 }
                 Control::Area { state, required } => {
                     let height = if look == Look::Commit { 98. } else { 120. };
                     let missing = missing(*required, state.read(cx).value());
-                    text_area(state, height, focus, window, cx)
+                    let field = text_area(state, height, focus, window, cx)
                         .aria_label(label.clone())
                         .rounded(radius)
                         .bg(back)
@@ -612,8 +615,8 @@ impl FormView {
                         .when(look == Look::Commit, |this| {
                             this.font_family(mono(cx)).text_size(px(13.33))
                         })
-                        .when(missing, |this| this.border_color(p.error))
-                        .into_any_element()
+                        .when(missing, |this| this.border_color(p.error));
+                    ring(field.into_any_element(), &state.focus_handle(cx), cx)
                 }
                 Control::Choice { options, selected } => {
                     let all = options.clone();
@@ -621,21 +624,23 @@ impl FormView {
                         let options = all.clone();
                         Self::set(&this, index, Control::Choice { options, selected }, cx);
                     };
-                    dropdown(*name, options.clone(), selected, choose).into_any_element()
+                    let options = options.iter().cloned();
+                    let options = options.map(|(value, label)| (value, label, None)).collect();
+                    let shape = (38., radius, 13.33);
+                    field_dropdown(*name, shape, options, selected, choose, cx).into_any_element()
                 }
-                Control::Search(picker) => Select::new(picker)
-                    .h(px(38.))
-                    .rounded(radius)
-                    .bg(back)
-                    .into_any_element(),
+                Control::Search(picker) => {
+                    picker_field(picker, label.clone(), radius, window, cx).into_any_element()
+                }
                 Control::Flag(checked) => {
-                    return checkbox(*name)
-                        .label(label.clone())
-                        .checked(*checked)
-                        .on_change(move |checked, _, cx| {
-                            Self::set(&this, index, Control::Flag(*checked), cx);
-                        })
-                        .into_any_element();
+                    let change = move |checked, _: &mut Window, cx: &mut App| {
+                        Self::set(&this, index, Control::Flag(checked), cx);
+                    };
+                    let flag = Check::new(*name, label.clone(), *checked, change)
+                        .gap(px(8.))
+                        .text_size(px(12.))
+                        .text_color(p.text_secondary);
+                    return h_flex().child(flag).into_any_element();
                 }
             };
             labeled(label.clone(), control, look, cx).into_any_element()

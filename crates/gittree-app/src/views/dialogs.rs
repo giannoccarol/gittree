@@ -22,12 +22,12 @@ use crate::format::short_hash;
 use crate::i18n::t;
 use crate::naming::{BranchType, Flow, finish_flow, slug};
 use crate::session::Session;
-use crate::theme::{ActivePalette, FONT_BUTTON, Height, RADIUS, mono};
+use crate::theme::{ActivePalette, FONT_BUTTON, Height, RADIUS, RADIUS_SMALL, mono};
 use crate::tr;
 use crate::ui::attempt::{Attempt, Attempts, attempt, waiting};
 use crate::ui::{
     Check, Disableable, FRAME, Segment, Tone, badge, buttons, code, danger, empty_state, eyebrow,
-    field, filter_field, first_focus, framed, list_row, loading, page_head, pill, primary,
+    field, filter_field, first_focus, framed, list_row, loading, page_head, pill, primary, ringed,
     segmented, selectable, show_view, text_field, toast, toast_error, topic, window_title,
 };
 use crate::work::Work;
@@ -221,7 +221,13 @@ impl Render for NewBranch {
             .child(
                 field(
                     t("sidebar.branchDescription"),
-                    text_field(&self.description, 38., None, window, cx),
+                    ringed(
+                        text_field(&self.description, 38., None, window, cx),
+                        RADIUS_SMALL,
+                        &self.description.focus_handle(cx),
+                        window,
+                        cx,
+                    ),
                     cx,
                 )
                 .mt(px(16.)),
