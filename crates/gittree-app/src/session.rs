@@ -95,6 +95,7 @@ pub struct Session {
     pub worktree: Option<WorkingTree>,
     /// The main one comes first.
     pub worktrees: Vec<Worktree>,
+    pub worktrees_read: bool,
     /// The sidebar shows the agents instead of the branches.
     pub show_agents: bool,
     /// Id of the agent session under the main view.
@@ -170,6 +171,7 @@ impl Session {
                 operation: None,
                 worktree: None,
                 worktrees: Vec::new(),
+                worktrees_read: false,
                 show_agents: false,
                 drawer: None,
                 sync: HashMap::new(),
@@ -271,6 +273,7 @@ impl Session {
         self.operation = None;
         self.worktree = None;
         self.worktrees.clear();
+        self.worktrees_read = false;
         self.loaded = false;
         self.last_poll_error = None;
         self.push_after_merge = false;
@@ -433,13 +436,16 @@ impl Session {
         cx.work(
             window,
             move || repository.worktrees(),
-            move |this, read, _, cx| match read {
-                Ok(worktrees) if this.epoch == epoch => {
-                    this.worktrees = worktrees;
-                    cx.notify();
+            move |this, read, _, cx| {
+                if this.epoch != epoch {
+                    return;
                 }
-                Ok(_) => {}
-                Err(error) => log::warn!("Could not read the worktrees: {error}"),
+                match read {
+                    Ok(worktrees) => this.worktrees = worktrees,
+                    Err(error) => log::warn!("Could not read the worktrees: {error}"),
+                }
+                this.worktrees_read = true;
+                cx.notify();
             },
         );
     }

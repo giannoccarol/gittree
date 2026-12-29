@@ -955,6 +955,7 @@
     "pullComplete": "Pull complete",
     "pullAllComplete": "{{count}} branch pulled successfully",
     "pullPartialComplete": "{{success}} successful, {{failure}} failed",
+    "pullFailed": "Failed to pull {{branch}}: {{error}}",
     "pushing": "Pushing…",
     "pushComplete": "Push complete",
     "stashApplied": "Stash applied",

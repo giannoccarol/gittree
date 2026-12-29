@@ -16,7 +16,7 @@ use gittree_core::remote_url::Provider;
 use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
 use gpui_component::WindowExt;
 
-pub const ALL: [(&str, fn()); 8] = [
+pub const ALL: [(&str, fn()); 9] = [
     ("history", history),
     ("changes", changes),
     ("dialogs", dialogs),
@@ -25,6 +25,7 @@ pub const ALL: [(&str, fn()); 8] = [
     ("pull_requests", pull_requests),
     ("comparisons", comparisons),
     ("agents", agents),
+    ("sidebar", sidebar),
 ];
 
 fn session(
@@ -461,4 +462,74 @@ fn agents() {
             .agents
             .shutdown(std::time::Duration::from_millis(200))
     });
+}
+
+/// Several branches at once, and what the keys do with them.
+fn sidebar() {
+    let mut stage = Stage::new();
+    let path = stage.path();
+    // The remote is behind one branch and ahead of another.
+    git(&path, &["init", "-q", "--bare", "../origin.git"]);
+    git(&path, &["remote", "add", "origin", "../origin.git"]);
+    let (main, known) = ("main~1:refs/heads/main", "main:refs/heads/known");
+    git(&path, &["push", "-q", "origin", main, known]);
+    git(&path, &["branch", "-q", "-u", "origin/main", "main"]);
+    let known = ["branch", "-q", "-u", "origin/known", "feature/known-branch"];
+    git(&path, &known);
+    session(&mut stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    let plain = stage.shot("sidebar");
+    let screen =
+        |stage: &mut Stage| stage.window(|_, cx| Session::global(cx).read(cx).screen.clone());
+    // The first one chosen is the source.
+    stage.click(150., 449.);
+    stage.also_click(150., 345.);
+    let two = stage.shot("sidebar-two");
+    assert!(two != plain, "no bar for the chosen branches");
+    stage.click(150., 595.);
+    let (source, target) = ("feature/known-branch".to_owned(), "main".to_owned());
+    let compared = Screen::CompareBranches { source, target };
+    assert_eq!(screen(&mut stage), compared);
+    session(&mut stage, |session, _, cx| {
+        session.show_screen(Screen::Workspace, cx);
+    });
+    stage.click(150., 561.);
+    stage.shot("sidebar-pulled");
+    let pulled = [
+        "merge-base",
+        "--is-ancestor",
+        "main",
+        "feature/known-branch",
+    ];
+    git(&path, &pulled);
+    stage.click(150., 449.);
+    stage.also_click(150., 413.);
+    let chosen = stage.shot("sidebar-chosen");
+    stage.key("escape");
+    let escaped = stage.shot("sidebar-escape");
+    assert!(escaped != chosen, "Escape keeps the selection");
+    // What is not merged asks once more.
+    stage.click(150., 449.);
+    stage.also_click(150., 485.);
+    stage.click(150., 629.);
+    stage.shot("sidebar-delete");
+    stage.key("enter");
+    stage.shot("sidebar-force");
+    let names = |stage: &mut Stage| {
+        let mut names = Vec::new();
+        session(stage, |session, _, _| {
+            let branches = session.branches.branches.iter();
+            names = branches.map(|branch| branch.name.clone()).collect();
+        });
+        names.join(" ")
+    };
+    let left = "feature/fluid-workspace feature/palette main origin/known origin/main";
+    assert_eq!(names(&mut stage), left);
+    // The answer that changes nothing comes first.
+    stage.key("tab");
+    stage.key("enter");
+    let left = "feature/fluid-workspace main origin/known origin/main";
+    assert_eq!(names(&mut stage), left);
+    stage.shot("sidebar-deleted");
 }

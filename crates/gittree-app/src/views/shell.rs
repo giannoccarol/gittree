@@ -914,11 +914,12 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PreviousRepository, window, cx| {
                 this.step_repository(false, window, cx);
             }))
-            .on_action(cx.listener(|_, _: &RestoreInspector, window, cx| {
+            .on_action(cx.listener(|this, _: &RestoreInspector, window, cx| {
                 let maximized = Preferences::get(cx).inspector() == InspectorState::Maximized;
-                if maximized && !window.has_active_dialog(cx) {
+                let free = !window.has_active_dialog(cx);
+                if maximized && free {
                     Self::set_inspector(InspectorState::Open, cx);
-                } else {
+                } else if !free || !this.sidebar.update(cx, Sidebar::clear_selection) {
                     cx.propagate();
                 }
             }))
