@@ -4,16 +4,16 @@ use gittree_core::Result;
 use gittree_core::git::{GraphPage, GraphRef, RefKind};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity, FocusHandle, Hsla,
-    KeyDownEvent, PathBuilder, Pixels, Point, ScrollStrategy, SharedString, Task,
-    UniformListScrollHandle, Window, canvas, div, point, px, uniform_list,
+    AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity, FocusHandle,
+    Focusable, Hsla, KeyDownEvent, PathBuilder, Pixels, Point, ScrollStrategy, SharedString, Task,
+    UniformListScrollHandle, Window, canvas, div, point, px, relative, uniform_list,
 };
-use gpui_component::h_flex;
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::v_flex;
+use gpui_component::{Sizable, h_flex};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;
@@ -27,10 +27,8 @@ use crate::graph_layout::{Layout, Row};
 use crate::i18n::t;
 use crate::preferences::{ColumnWidths, HistoryFilters, HistorySort, Preferences, RefFilter};
 use crate::session::{Session, SessionEvent, Target};
-use crate::theme::{ActivePalette, mono};
-use crate::ui::{
-    Translated, dropdown, empty_state, enter, hint, icon_button, loading, search_field,
-};
+use crate::theme::{ActivePalette, FONT_BUTTON, FONT_CAPTION, Height, RADIUS, mono};
+use crate::ui::{Translated, dropdown, empty_state, enter, hint, icon_button, loading, reachable};
 use crate::work::Work;
 
 const PAGE: usize = 500;
@@ -645,7 +643,7 @@ impl History {
     ) {
         let column = event.drag(cx).0;
         let mut widths = self.widths(cx);
-        let mut left = f32::from(event.bounds.left()) + 16.;
+        let mut left = f32::from(event.bounds.left()) + 8.;
         for other in Column::ALL.into_iter().take_while(|other| *other != column) {
             left += *other.width(&mut widths);
         }
@@ -689,37 +687,39 @@ impl History {
             .map(|(column, edge)| {
                 let id = SharedString::from(format!("column-{column:?}"));
                 h_flex()
+                    .relative()
                     .flex_none()
                     .w(px(*column.width(&mut widths)))
                     .h_full()
-                    .justify_between()
+                    .px(px(8.))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .truncate()
-                            .text_size(px(9.5))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .when(column.right(), |this| this.flex_1().text_right().pr(px(4.)))
+                            .when(column.right(), |this| this.text_right())
                             .child(column.label().to_uppercase()),
                     )
                     .child(
-                        div()
-                            .id(id)
-                            .flex_none()
-                            .w(px(9.))
-                            .h_full()
+                        reachable(div().id(id), cx)
+                            .absolute()
+                            .right(px(-5.))
+                            .top_0()
+                            .bottom_0()
+                            .w(px(10.))
                             .cursor_col_resize()
-                            .flex()
-                            .justify_center()
                             .group("column")
                             .track_focus(edge)
-                            .focus_visible(move |style| style.bg(p.primary_soft))
                             .on_key_down(cx.listener(move |this, event, _, cx| {
                                 this.resize_key(column, event, cx);
                             }))
                             .child(
                                 div()
-                                    .w(px(2.))
-                                    .h_full()
+                                    .absolute()
+                                    .top(px(7.))
+                                    .bottom(px(7.))
+                                    .left(px(5.))
+                                    .w(px(1.))
                                     .group_hover("column", move |style| style.bg(p.border_strong)),
                             )
                             .on_drag(ResizeColumn(column), |drag, _, _, cx| {
@@ -742,10 +742,13 @@ impl History {
             .id("graph-header")
             .flex_none()
             .h(px(36.))
-            .px(px(16.))
+            .px(px(8.))
             .bg(p.surface_secondary)
             .border_b_1()
             .border_color(p.border_subtle)
+            .font_family(FONT_CAPTION)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_size(px(9.5))
             .text_color(p.text_tertiary)
             .on_drag_move(cx.listener(Self::resize))
             .on_mouse_up(
@@ -789,8 +792,9 @@ impl History {
             graph_cell(row.clone(), is_head, cx).into_any_element()
         } else {
             icon("git-commit")
-                .size(px(14.))
-                .text_color(p.text_tertiary)
+                .size(px(15.))
+                .ml(px(12.))
+                .text_color(p.primary)
                 .into_any_element()
         };
         // The branch comes before the mark of the current position.
@@ -809,7 +813,7 @@ impl History {
             .map(|(badge, it)| badge.tooltip(hint(it.name.clone())));
         let this = cx.weak_entity();
         let badged = !refs.is_empty();
-        let cell = |width: f32| div().flex_none().w(px(width)).pr(px(10.)).truncate();
+        let cell = |width: f32| div().flex_none().w(px(width)).px(px(8.)).truncate();
         div()
             .id(("commit", place))
             .w_full()
@@ -818,8 +822,7 @@ impl History {
                     .id(("commit-row", place))
                     .h(px(ROW))
                     .w_full()
-                    .pl(px(8.))
-                    .pr(px(16.))
+                    .px(px(8.))
                     .relative()
                     .cursor_pointer()
                     .when(selected, |this| this.bg(p.primary_soft))
@@ -839,7 +842,7 @@ impl History {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(widths.graph + 8.))
+                            .w(px(widths.graph))
                             .h_full()
                             .flex()
                             .items_center()
@@ -850,7 +853,7 @@ impl History {
                         h_flex()
                             .flex_none()
                             .w(px(widths.message))
-                            .pr(px(10.))
+                            .px(px(8.))
                             .gap(px(4.))
                             .overflow_hidden()
                             .children(badges)
@@ -867,7 +870,7 @@ impl History {
                     )
                     .child(
                         cell(widths.author)
-                            .text_size(px(11.5))
+                            .text_size(px(11.))
                             .text_color(p.text_secondary)
                             .child(commit.author_name.clone()),
                     )
@@ -875,7 +878,7 @@ impl History {
                         cell(widths.date)
                             .id("date")
                             .text_right()
-                            .text_size(px(10.5))
+                            .text_size(px(10.))
                             .text_color(p.text_tertiary)
                             .child(date_time(commit.date))
                             .tooltip(hint(date_time(commit.date))),
@@ -884,7 +887,7 @@ impl History {
                         cell(widths.hash)
                             .text_right()
                             .font_family(mono(cx))
-                            .text_size(px(11.))
+                            .text_size(px(10.))
                             .text_color(p.text_tertiary)
                             .child(short_hash(&hash).to_owned()),
                     )
@@ -958,7 +961,7 @@ impl History {
             .find_map(|kind| refs.iter().find(|it| it.kind == kind));
         let current = self.current.as_ref() == Some(&hash);
         #[expect(clippy::cast_precision_loss, reason = "a few hundred lanes at most")]
-        let width = (self.layout.width as f32 * LANE + 6.).clamp(28., 72.);
+        let width = (self.layout.width as f32 * LANE + 6.).clamp(28., 190.);
         let history = history.clone();
         let names = refs
             .iter()
@@ -980,7 +983,7 @@ impl History {
                 .border_color(p.border_subtle)
                 .cursor_pointer()
                 .when(current, |this| {
-                    this.bg(p.primary_soft)
+                    this.bg(p.surface_selected)
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                 })
                 .when(!current, |this| {
@@ -1002,13 +1005,44 @@ impl History {
                         .child(row.commit.subject.clone()),
                 )
                 .tooltip(move |window, cx| {
-                    commit_hint(short.clone(), branches.clone(), subject.clone()).build(window, cx)
+                    commit_hint(short.clone(), branches.clone(), subject.clone(), cx)
+                        .build(window, cx)
                 })
                 .on_click(move |_, window, cx| {
                     history.update(cx, |history, cx| history.select(&hash, window, cx));
                 })
                 .into_any_element(),
         )
+    }
+
+    /// Quieter than the other fields, because it belongs to the row of the lists.
+    fn query_field(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let writing = self.query.focus_handle(cx).contains_focused(window, cx);
+        let (border, sign) = match writing {
+            true => (p.primary, p.primary),
+            false => (p.border_subtle, p.text_tertiary),
+        };
+        h_flex()
+            .flex_grow(1.)
+            .flex_shrink(0.)
+            .flex_basis(px(180.))
+            .h(px(34.))
+            .pl(px(12.))
+            .pr(px(4.))
+            .rounded_full()
+            .border_1()
+            .border_color(border)
+            .bg(p.surface_secondary)
+            .child(icon("funnel").flex_none().size(px(13.)).text_color(sign))
+            .child(
+                Input::new(&self.query)
+                    .appearance(false)
+                    .small()
+                    .font_family(FONT_BUTTON)
+                    .text_size(px(11.))
+                    .cleanable(true),
+            )
     }
 
     fn filter_row(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1037,32 +1071,39 @@ impl History {
             (HistorySort::Hash, t("history.sortHash")),
         ];
         let (by_author, by_ref, by_sort) = (this.clone(), this.clone(), this);
+        // They become narrower by the same amount.
+        let list = |width: f32, least: f32| {
+            div()
+                .flex_basis(px(width))
+                .flex_shrink(170. / width)
+                .min_w(px(least))
+        };
         h_flex()
             .flex_none()
-            .h(px(52.))
+            .h(px(51.))
             .px(px(12.))
             .gap(px(8.))
             .border_b_1()
             .border_color(p.border_subtle)
+            .child(self.query_field(window, cx))
+            // Gets the first room that is left.
             .child(
-                search_field(&self.query, "funnel", window, cx)
-                    .flex_1()
-                    .min_w(px(110.))
-                    .bg(p.surface_secondary)
-                    .border_color(p.border_subtle),
+                list(170., 120.)
+                    .flex_grow(1000.)
+                    .max_w(px(180.))
+                    .child(dropdown(
+                        "author-filter",
+                        authors,
+                        &self.filters.author,
+                        move |author, window, cx| {
+                            let _ = by_author.update(cx, |this, cx| {
+                                this.filters.author = author;
+                                this.filters_changed(window, cx);
+                            });
+                        },
+                    )),
             )
-            .child(div().w(px(172.)).min_w(px(90.)).child(dropdown(
-                "author-filter",
-                authors,
-                &self.filters.author,
-                move |author, window, cx| {
-                    let _ = by_author.update(cx, |this, cx| {
-                        this.filters.author = author;
-                        this.filters_changed(window, cx);
-                    });
-                },
-            )))
-            .child(div().w(px(170.)).min_w(px(90.)).child(dropdown(
+            .child(list(170., 120.).child(dropdown(
                 "ref-filter",
                 refs,
                 &self.filters.refs,
@@ -1073,7 +1114,7 @@ impl History {
                     });
                 },
             )))
-            .child(div().w(px(190.)).min_w(px(90.)).child(dropdown(
+            .child(list(190., 140.).child(dropdown(
                 "sort",
                 sorts,
                 &self.filters.sort,
@@ -1102,7 +1143,7 @@ impl History {
 impl Render for History {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let widths = self.widths(cx);
-        let total = widths.graph + widths.message + widths.author + widths.date + widths.hash + 32.;
+        let total = widths.graph + widths.message + widths.author + widths.date + widths.hash + 16.;
         let table = |header: AnyElement, rows: AnyElement| {
             div()
                 .id("graph-scroll")
@@ -1224,34 +1265,54 @@ fn sort_key(text: &str) -> String {
     letters.flat_map(char::to_lowercase).collect()
 }
 
-fn commit_hint(hash: String, branches: SharedString, subject: String) -> Tooltip {
+fn commit_hint(hash: String, branches: SharedString, subject: String, cx: &App) -> Tooltip {
+    let p = *cx.palette();
     Tooltip::element(move |_, cx| {
         let p = *cx.palette();
         let part = |label: &str, text: SharedString| {
-            v_flex()
+            h_flex()
+                .items_start()
+                .gap(px(12.))
                 .child(
                     div()
-                        .text_size(px(9.5))
+                        .flex_none()
+                        // Room for the longest label.
+                        .w(px(62.))
+                        .font_family(FONT_CAPTION)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_size(px(10.))
                         .text_color(p.text_tertiary)
-                        .child(t(label)),
+                        .child(t(label).to_uppercase()),
                 )
-                .child(div().text_size(px(12.)).child(text))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(relative(1.45))
+                        .child(text),
+                )
         };
         v_flex()
-            .max_w(px(320.))
-            .p(px(6.))
-            .gap(px(6.))
+            .w(px(314.))
+            .gap(px(4.))
+            .text_size(px(11.))
             .child(
                 h_flex()
-                    .gap(px(6.))
-                    .font_family(mono(cx))
-                    .text_size(px(11.))
-                    .child(icon("git-commit").size(px(13.)))
-                    .child(hash.clone()),
+                    .gap(px(8.))
+                    .pb(px(8.))
+                    .border_b_1()
+                    .border_color(p.border_subtle)
+                    .text_color(p.text_tertiary)
+                    .child(icon("git-commit").size(px(11.)))
+                    .child(div().font_family(mono(cx)).child(hash.clone())),
             )
             .child(part("details.graphBranch", branches.clone()))
             .child(part("details.graphMessage", subject.clone().into()))
     })
+    .p(px(12.))
+    .rounded(RADIUS)
+    .border_color(p.border_default)
+    .shadow(p.shadow(Height::Middle))
 }
 
 /// Lines and node of one commit.
@@ -1274,7 +1335,7 @@ fn paint_row(
     #[expect(clippy::cast_precision_loss, reason = "a few hundred lanes at most")]
     let x = |lane: usize| bounds.left() + px(12. + lane as f32 * LANE);
     let (top, middle, bottom) = (
-        bounds.top() - px(0.5),
+        bounds.top() - px(1.),
         bounds.center().y,
         bounds.bottom() + px(1.),
     );
@@ -1331,14 +1392,13 @@ fn paint_row(
             gpui::BorderStyle::Solid,
         ));
     };
+    // The edges of 1.x are half inside and half outside of its circles.
+    let (radius, edge) = match row.parents.len() > 1 {
+        true => (6.25, 2.5),
+        false => (4.75, 1.5),
+    };
+    dot(radius, p.lane(row.lane), edge, p.surface_primary);
     if is_head {
-        dot(9., p.surface_primary, 2., p.primary);
+        dot(9., gpui::transparent_black(), 2., p.graph_head);
     }
-    let merge = row.parents.len() > 1;
-    dot(
-        if merge { 5. } else { 4.5 },
-        p.lane(row.lane),
-        1.5,
-        p.surface_primary,
-    );
 }
