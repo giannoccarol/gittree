@@ -441,7 +441,10 @@ fn wide() {
     stage.preferences(|preferences| preferences.sidebar_open = false);
     stage.settle();
     stage.preferences(|preferences| preferences.sidebar_open = true);
-    assert!(stage.shot("wide-again") == still, "the sidebar did not settle");
+    assert!(
+        stage.shot("wide-again") == still,
+        "the sidebar did not settle"
+    );
     session(&mut stage, |session, _, _| {
         session.ended = Some((RemoteAction::Push, true));
         if let Some(status) = &mut session.status {

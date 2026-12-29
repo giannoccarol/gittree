@@ -159,7 +159,10 @@ impl Search {
         items.extend(files.map(|file| Item {
             group: Group::File,
             label: file.path.clone(),
-            note: String::new(),
+            note: match file.worktree {
+                ' ' => file.index.to_string(),
+                letter => letter.to_string(),
+            },
             detail: t("statusBar.modified").to_string(),
             action: Action::File(file.path.clone(), !file.unstaged()),
         }));

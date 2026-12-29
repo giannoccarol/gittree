@@ -15,8 +15,8 @@ pub use scroll::SmoothScroll;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    Hsla, Pixels, SharedString, Stateful, Window, div, px, relative,
+    Anchor, Animation, AnimationExt, AnyElement, App, Context, Div, ElementId, Entity, FocusHandle,
+    Focusable, FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -26,6 +26,8 @@ use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable, Size, WindowExt, h_flex, v_flex};
+
+use std::time::Duration;
 
 use attempt::waiting;
 
@@ -443,6 +445,18 @@ pub fn secondary_text(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(cx.palette().text_secondary)
         .line_height(relative(1.45))
         .child(text.into())
+}
+
+/// New content comes from a side while it appears; another name starts it again.
+pub fn enter(id: impl Into<ElementId>, from: Point<Pixels>, content: Div) -> impl IntoElement {
+    let motion = Animation::new(Duration::from_millis(280)).with_easing(gpui::ease_out_quint());
+    content
+        .relative()
+        .with_animation(id, motion, move |content, part| {
+            let left = from.x * (1. - part);
+            let top = from.y * (1. - part);
+            content.left(left).top(top).opacity(part)
+        })
 }
 
 /// Code, hashes, branches and paths.

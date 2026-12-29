@@ -566,6 +566,7 @@
     "modified": "Modificato"
   },
   "details": {
+    "diffTruncated": "Questo commit è troppo grande per mostrarlo tutto. Mostrate le prime {{shown}} righe.",
     "eyebrow": "Inspector",
     "title": "Dettagli commit",
     "changesIn": "Modifiche in {{hash}}",

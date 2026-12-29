@@ -4,7 +4,7 @@ use gittree_core::git::{CommitDetail, Side, WorkingFileDiff};
 use gpui::prelude::*;
 use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, SharedString,
-    UniformListScrollHandle, Window, div, px, relative, uniform_list,
+    UniformListScrollHandle, Window, div, point, px, relative, uniform_list,
 };
 use gpui_component::menu::DropdownMenu;
 use gpui_component::scroll::ScrollableElement;
@@ -25,7 +25,7 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Segment, Tone, badge, empty_state, eyebrow, hint, icon_button, list_row,
+    Disableable, Segment, Tone, badge, empty_state, enter, eyebrow, hint, icon_button, list_row,
     segmented, small_pill, spinner, toast,
 };
 use crate::work::Work;
@@ -871,7 +871,24 @@ impl Render for Inspector {
             .min_w_0()
             .min_h_0()
             .bg(p.surface_secondary)
-            .child(self.diff.clone());
+            .when(!wide, |this| this.rounded_b(RADIUS_PANEL))
+            .child(enter(
+                ("inspector", self.request),
+                point(px(0.), px(6.)),
+                div().size_full().child(self.diff.clone()),
+            ));
+        let cut = self.commit.as_ref().filter(|it| it.diff.truncated);
+        let cut = cut.map(|commit| {
+            let shown = commit.diff.text.lines().count();
+            div()
+                .flex_none()
+                .px(px(14.))
+                .py(px(8.))
+                .bg(p.warning_soft)
+                .text_size(px(12.))
+                .text_color(p.warning_text)
+                .child(tr!("details.diffTruncated", shown = shown))
+        });
         let commit = matches!(self.target, Target::Commit(_));
         let strip = wide && !self.detached;
         if let Some(view) = &self.pull_request {
@@ -893,6 +910,7 @@ impl Render for Inspector {
             .bg(p.surface_primary)
             .child(self.header(cx))
             .when(commit, |this| this.child(self.toolbar(cx)))
+            .children(cut)
             .map(|this| {
                 if !wide {
                     return this

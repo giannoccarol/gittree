@@ -1036,25 +1036,11 @@ impl Render for Explanation {
         let Some((text, blame)) = &self.answer else {
             return v_flex().h(px(160.)).child(loading(self.wait.clone(), cx));
         };
-        // One row for each run of lines of the same commit.
-        let mut authors: Vec<(&BlameRow, usize)> = Vec::new();
-        for row in blame {
-            match authors.last_mut() {
-                Some((last, count)) if last.hash == row.hash => *count += 1,
-                _ => authors.push((row, 1)),
-            }
-        }
-        let authors = authors.into_iter().take(30).map(|(row, count)| {
-            let last = row.final_line as usize + count - 1;
+        let authors = blame.iter().take(30).map(|row| {
             h_flex()
+                .flex_none()
                 .gap(px(10.))
                 .text_size(px(12.))
-                .child(
-                    code(format!("{}–{last}", row.final_line), cx)
-                        .flex_none()
-                        .w(px(76.))
-                        .text_color(p.text_tertiary),
-                )
                 .child(code(short_hash(&row.hash).to_owned(), cx).text_color(p.text_link))
                 .child(
                     div()

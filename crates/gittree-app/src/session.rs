@@ -1,10 +1,10 @@
 //! The open repository and what the views show of it.
 
+use gittree_core::Result;
 use gittree_core::git::{
     BranchKind, BranchList, OperationState, Repository, StashEntry, Tag, WorkingTree, Worktree,
     status::Status,
 };
-use gittree_core::Result;
 use gittree_services::hosting::PullRequest;
 use gittree_services::registry::RepositoryEntry;
 use gittree_services::updates::UpdateState;
@@ -635,6 +635,17 @@ impl Session {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.checkout_then(kind, name, window, cx, |_, _| {});
+    }
+
+    pub fn checkout_then(
+        &mut self,
+        kind: BranchKind,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
         let Some(repository) = self.repository.clone() else {
             return;
         };
@@ -658,6 +669,7 @@ impl Session {
             if result.is_ok() {
                 Preferences::update(cx, |preferences| preferences.onboarding.branch = true);
                 cx.emit(SessionEvent::Switched);
+                then(window, cx);
             }
             this.read(None, true, window, cx);
         });

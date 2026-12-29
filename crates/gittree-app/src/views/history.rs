@@ -28,7 +28,7 @@ use crate::i18n::t;
 use crate::preferences::{ColumnWidths, HistoryFilters, HistorySort, Preferences, RefFilter};
 use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, mono};
-use crate::ui::{dropdown, empty_state, hint, icon_button, loading, search_field};
+use crate::ui::{dropdown, empty_state, enter, hint, icon_button, loading, search_field};
 use crate::work::Work;
 
 const PAGE: usize = 500;
@@ -119,6 +119,8 @@ pub struct History {
     /// In the order in which they were chosen.
     selected: Vec<String>,
     current: Option<String>,
+    /// How often another branch was checked out, and from where it comes.
+    switched: (usize, f32),
     anchor: Option<String>,
     snapshot: Option<String>,
     next_offset: usize,
@@ -145,7 +147,10 @@ impl History {
             window,
             |this: &mut Self, _, event, window, cx| match event {
                 SessionEvent::Opened => this.reset(window, cx),
-                SessionEvent::Switched => this.start_over(),
+                SessionEvent::Switched => {
+                    this.switched = (this.switched.0 + 1, this.side_of_switch(cx));
+                    this.start_over();
+                }
                 SessionEvent::History { select } => this.reload(select.clone(), window, cx),
                 SessionEvent::ShowCommit(hash) => this.select(hash, window, cx),
                 _ => {}
@@ -186,6 +191,7 @@ impl History {
             query,
             selected: Vec::new(),
             current: None,
+            switched: (0, 6.),
             anchor: None,
             snapshot: None,
             next_offset: 0,
@@ -229,6 +235,22 @@ impl History {
     }
 
     /// The commits stay on screen until the new ones arrive.
+    /// The history comes from the side of the branch in the list.
+    fn side_of_switch(&self, cx: &App) -> f32 {
+        let session = self.session.read(cx);
+        let branches = &session.branches.branches;
+        let from = branches.iter().position(|branch| branch.current);
+        let to = session.switching.as_ref().and_then(|(kind, name)| {
+            let mut all = branches.iter();
+            all.position(|branch| branch.kind == *kind && branch.name == *name)
+        });
+        match (from, to) {
+            (Some(from), Some(to)) if to < from => 16.,
+            (Some(_), Some(_)) => -16.,
+            _ => 6.,
+        }
+    }
+
     fn start_over(&mut self) {
         self.selected.clear();
         self.current = None;
@@ -1143,7 +1165,11 @@ impl Render for History {
                     .on_key_down(cx.listener(Self::key))
                     .flex_1()
                     .min_h_0()
-                    .child(body)
+                    .child(enter(
+                        ("history", self.switched.0),
+                        point(px(0.), px(self.switched.1)),
+                        div().size_full().child(body),
+                    ))
                     .vertical_scrollbar(&self.scroll)
                     .horizontal_scrollbar(&self.horizontal),
             )

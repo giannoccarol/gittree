@@ -3,14 +3,12 @@
 use gittree_services::ai::Language;
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt, AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity,
-    FocusHandle, Focusable, FontWeight, KeyBinding, Menu, MenuItem, MouseButton, Pixels,
-    SharedString, Window, actions, div, px,
+    AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable,
+    FontWeight, KeyBinding, Menu, MenuItem, MouseButton, Pixels, SharedString, Window, actions,
+    div, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
-
-use std::time::Duration;
 
 use super::agents::{self, AgentDrawer};
 use super::changes::Changes;
@@ -31,8 +29,8 @@ use crate::session::{RemoteAction, Screen, Session, SessionEvent};
 use crate::theme::{self, ActivePalette, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, eyebrow, icon_button, panel,
-    segmented, small_icon_button, small_pill, title_block, toast, toast_error, turning,
+    Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, enter, eyebrow, icon_button,
+    panel, segmented, small_icon_button, small_pill, title_block, toast, toast_error, turning,
 };
 
 actions!(
@@ -781,7 +779,7 @@ impl Shell {
                     .flex_none()
                     .w(sidebar_width)
                     .child(self.sidebar.clone());
-                this.child(slide_in("sidebar-panel", px(-52.), panel))
+                this.child(enter("sidebar-panel", point(px(-52.), px(0.)), panel))
                     .child(self.handle(Edge::Sidebar, cx))
             })
             .when(!maximized, |this| this.child(self.center(window, cx)))
@@ -791,9 +789,9 @@ impl Shell {
                     this.child(panel.flex_1())
                 } else {
                     let panel = panel.flex_none().w(inspector_width);
-                    this.child(self.handle(Edge::Inspector, cx)).child(slide_in(
+                    this.child(self.handle(Edge::Inspector, cx)).child(enter(
                         "inspector-panel",
-                        px(52.),
+                        point(px(52.), px(0.)),
                         panel,
                     ))
                 }
@@ -1134,16 +1132,6 @@ fn sync_count(count: u32, cx: &App) -> impl IntoElement + use<> {
         .bg(p.surface_primary)
         .text_size(px(9.))
         .child(count.to_string())
-}
-
-/// A side panel comes from its side when it opens.
-fn slide_in(id: &'static str, from: Pixels, panel: gpui::Div) -> impl IntoElement {
-    let motion = Animation::new(Duration::from_millis(280)).with_easing(gpui::ease_out_quint());
-    panel
-        .relative()
-        .with_animation(id, motion, move |panel, part| {
-            panel.left(from * (1. - part)).opacity(part)
-        })
 }
 
 /// Pill that stays pressed while its panel is open.

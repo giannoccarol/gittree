@@ -25,6 +25,7 @@ use crate::format::{error_text, short_hash, split_remote};
 use crate::frame;
 use crate::i18n::{language, t};
 use crate::naming::next_tag;
+use crate::preferences::WorkspaceMode;
 use crate::services::Services;
 use crate::session::{Screen, Session, SessionEvent, Target};
 use crate::theme::ActivePalette;
@@ -120,7 +121,9 @@ pub fn branch_menu(
         let (kind, name) = (branch.kind, name.clone());
         move |window: &mut Window, cx: &mut App| {
             Session::global(cx).update(cx, |session, cx| {
-                session.checkout(kind, name.clone(), window, cx)
+                session.checkout_then(kind, name.clone(), window, cx, |window, cx| {
+                    toast(Tone::Success, t("branchMenu.operationComplete"), window, cx);
+                });
             });
         }
     };
@@ -565,6 +568,9 @@ fn create_pull_request(branch: Branch, window: &mut Window, cx: &mut App) {
         .find(|it| it.remote == remote.name)
         .filter(|it| pull_requests::signed_in(&Services::get(cx).hosting, it.repository.provider));
     if let Some(hosted) = supported {
+        session.update(cx, |session, cx| {
+            session.set_mode(WorkspaceMode::PullRequests, window, cx);
+        });
         let request = NewRequest {
             source: Some(source),
             ..NewRequest::new(hosted)
@@ -812,7 +818,7 @@ pub fn branch_at_commit(hash: String, window: &mut Window, cx: &mut App) {
 /// Shows a commit in the history and in the inspector.
 pub fn show_commit(hash: String, window: &mut Window, cx: &mut App) {
     Session::global(cx).update(cx, |session, cx| {
-        session.set_mode(crate::preferences::WorkspaceMode::History, window, cx);
+        session.set_mode(WorkspaceMode::History, window, cx);
         cx.emit(SessionEvent::ShowCommit(hash));
     });
 }
