@@ -47,7 +47,7 @@ pub const ALL: [(&str, fn()); 19] = [
     ("resolver", resolver),
 ];
 
-fn session(
+pub fn session(
     stage: &mut Stage,
     action: impl FnOnce(&mut Session, &mut gpui::Window, &mut gpui::Context<Session>),
 ) {

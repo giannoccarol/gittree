@@ -9,6 +9,8 @@ mod fixture;
 #[cfg(unix)]
 mod github;
 #[cfg(unix)]
+mod reference;
+#[cfg(unix)]
 mod screens;
 
 #[cfg(unix)]
@@ -20,7 +22,11 @@ fn main() {
     let chosen =
         |name: &str| wanted.is_empty() || wanted.iter().any(|part| name.contains(part.as_str()));
     let mut failed = Vec::new();
-    for (name, screen) in screens::ALL.into_iter().filter(|(name, _)| chosen(name)) {
+    for (name, screen) in screens::ALL
+        .into_iter()
+        .chain(reference::ALL)
+        .filter(|(name, _)| chosen(name))
+    {
         let passed = std::panic::catch_unwind(screen).is_ok();
         println!("screen {name} ... {}", if passed { "ok" } else { "FAILED" });
         if !passed {
