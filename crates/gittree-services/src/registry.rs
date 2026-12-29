@@ -110,15 +110,15 @@ impl Registry {
         self.save()
     }
 
-    /// Moves a tab. The active repository stays the same.
-    pub fn reorder(&mut self, from: usize, to: usize) -> Result<()> {
-        let count = self.contents.repos.len();
-        if from >= count || to >= count || from == to {
-            return Ok(());
-        }
+    /// Puts the repositories in this order; the active one stays the same.
+    pub fn arrange(&mut self, order: &[PathBuf]) -> Result<()> {
         let active = self.active().map(|entry| entry.path.clone());
-        let entry = self.contents.repos.remove(from);
-        self.contents.repos.insert(to, entry);
+        let order: Vec<_> = order.iter().map(|path| path_key(path)).collect();
+        self.contents.repos.sort_by_cached_key(|entry| {
+            let key = path_key(&entry.path);
+            let place = order.iter().position(|path| *path == key);
+            place.unwrap_or(order.len())
+        });
         if let Some(index) = active.and_then(|path| self.position(&path)) {
             self.contents.active_repo_index = index as i64;
         }
@@ -253,7 +253,7 @@ mod tests {
         registry.activate(&root("b")).unwrap();
         registry.remove(&root("a")).unwrap();
         assert_eq!(registry.active().unwrap().name, "b");
-        registry.reorder(1, 0).unwrap();
+        registry.arrange(&[root("c")]).unwrap();
         assert_eq!(
             (
                 registry.active().unwrap().name.as_str(),

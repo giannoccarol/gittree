@@ -4,8 +4,8 @@ use gittree_services::ai::Language;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable,
-    FontWeight, KeyBinding, Menu, MenuItem, MouseButton, Pixels, SharedString, Window, actions,
-    div, point, px,
+    FontWeight, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels, SharedString,
+    Window, actions, div, point, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
@@ -19,7 +19,7 @@ use super::inspector::Inspector;
 use super::merge::Merge;
 use super::pull_requests::PullRequests;
 use super::sidebar::Sidebar;
-use super::tabs;
+use super::tabs::Tabs;
 use crate::assets::icon;
 use crate::frame;
 use crate::i18n::{self, t};
@@ -168,6 +168,7 @@ impl Render for Resize {
 
 pub struct Shell {
     session: Entity<Session>,
+    tabs: Entity<Tabs>,
     sidebar: Entity<Sidebar>,
     history: Entity<History>,
     changes: Entity<Changes>,
@@ -237,6 +238,7 @@ impl Shell {
             let inspector = cx.new(|cx| Inspector::new(history.clone(), window, cx));
             Self {
                 drawer: cx.new(AgentDrawer::new),
+                tabs: cx.new(|cx| Tabs::new(window, cx)),
                 sidebar: cx.new(|cx| Sidebar::new(window, cx)),
                 changes: cx.new(|cx| Changes::new(window, cx)),
                 inspector,
@@ -361,8 +363,13 @@ impl Shell {
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dark = cx.palette().dark;
         let italian = i18n::language() == Language::Italian;
+        let open = self.session.read(cx).repository.is_some();
         TitleBar::new()
             .window_controls(false)
+            .when(!open, |this| {
+                let shell = cx.palette().surface_shell;
+                this.bg(shell).border_color(shell)
+            })
             .h(px(54.))
             .pr(px(16.))
             .child(
@@ -372,7 +379,7 @@ impl Shell {
                     .h_full()
                     .gap(px(8.))
                     .when(!cfg!(target_os = "macos"), |this| this.pl(px(4.)))
-                    .child(tabs::render(&self.session, cx)),
+                    .children(open.then(|| self.tabs.clone())),
             )
             .child(
                 h_flex()
@@ -380,11 +387,12 @@ impl Shell {
                     .occlude()
                     .gap(px(8.))
                     .pl(px(8.))
-                    .child(
-                        round("settings", "gear-six", t("settings.title")).on_click(
-                            |_, window, cx| super::menus::open_settings(None, window, cx),
-                        ),
-                    )
+                    .child(round("settings", "gear-six", t("settings.title")).on_click(
+                        move |_, window, cx| {
+                            let page = (!open).then_some("about");
+                            super::menus::open_settings(page, window, cx);
+                        },
+                    ))
                     .child({
                         let key = if dark {
                             "common.nextLightTheme"
@@ -592,7 +600,7 @@ impl Shell {
             WorkspaceMode::PullRequests => self.pull_requests.clone().into_any_element(),
         };
         let drawer = agents::enabled(cx) && session.drawer.is_some();
-        let height = agents::drawer_height(f32::from(window.viewport_size().height) - 250., cx);
+        let height = drawer_height(window, cx);
         let width = inner_width(window);
         let wide = width > px(1180.);
         // In between, the inspector takes the room of the title.
@@ -692,7 +700,19 @@ impl Shell {
                 .w_full()
                 .h(px(6.))
                 .cursor_row_resize()
+                .tab_index(0)
                 .hover(move |style| style.bg(p.surface_active))
+                .focus_visible(move |style| style.bg(p.border_focus))
+                .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+                    let step = match event.keystroke.key.as_str() {
+                        "up" => 16.,
+                        "down" => -16.,
+                        _ => return cx.propagate(),
+                    };
+                    let height = (drawer_height(window, cx) + step).max(180.);
+                    Preferences::update(cx, |it| it.drawer_height = height);
+                    cx.notify();
+                }))
                 .on_drag(Resize(edge), |drag, _, _, cx| cx.new(|_| Resize(drag.0)));
         }
         div()
@@ -973,6 +993,7 @@ impl Render for Shell {
         } else {
             self.workspace(window, cx)
         };
+        let open = self.session.read(cx).repository.is_some();
         v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -1001,23 +1022,28 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PreviousRepository, window, cx| {
                 this.step_repository(false, window, cx);
             }))
-            .on_action(cx.listener(|_, _: &RestoreInspector, window, cx| {
+            .on_action(cx.listener(|this, _: &RestoreInspector, window, cx| {
                 let maximized = Preferences::get(cx).inspector() == InspectorState::Maximized;
-                if maximized && !window.has_active_dialog(cx) {
+                let free = !window.has_active_dialog(cx);
+                if maximized && free {
                     Self::set_inspector(InspectorState::Open, cx);
-                } else {
+                } else if !free || !this.sidebar.update(cx, Sidebar::clear_selection) {
                     cx.propagate();
                 }
             }))
             .child(self.scroll.layer())
             .child(self.header(window, cx))
-            .child(self.toolbar(cx))
+            .when(open, |this| this.child(self.toolbar(cx)))
             .children(self.banner(cx))
             .child(screen)
-            .child(self.status_bar(window, cx))
+            .when(open, |this| this.child(self.status_bar(window, cx)))
             .children(window_over(self.page.as_ref(), cx))
             .children(frame::resize_edges(window))
     }
+}
+
+fn drawer_height(window: &Window, cx: &App) -> f32 {
+    agents::drawer_height(f32::from(window.viewport_size().height) - 250., cx)
 }
 
 /// The screens that open over the workspace.

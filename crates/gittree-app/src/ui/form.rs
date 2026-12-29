@@ -47,10 +47,12 @@ enum Kind {
         required: bool,
         code: bool,
         masked: bool,
+        limit: usize,
     },
     Area {
         value: String,
         placeholder: SharedString,
+        required: bool,
     },
     Choice {
         options: Vec<(&'static str, SharedString)>,
@@ -136,8 +138,17 @@ impl Form {
                 required: true,
                 code: false,
                 masked: false,
+                limit: usize::MAX,
             },
         )
+    }
+
+    /// The last text field takes no more characters than these.
+    pub fn limit(mut self, characters: usize) -> Self {
+        if let Some((_, _, Kind::Text { limit, .. })) = self.fields.last_mut() {
+            *limit = characters;
+        }
+        self
     }
 
     /// The last text field may stay empty.
@@ -182,8 +193,17 @@ impl Form {
         let kind = Kind::Area {
             value: value.into(),
             placeholder: SharedString::default(),
+            required: false,
         };
         self.field(name, label, kind)
+    }
+
+    /// The last area may not stay empty.
+    pub fn required(mut self) -> Self {
+        if let Some((_, _, Kind::Area { required, .. })) = self.fields.last_mut() {
+            *required = true;
+        }
+        self
     }
 
     pub fn choice(
@@ -305,7 +325,10 @@ enum Control {
         code: bool,
         masked: bool,
     },
-    Area(Entity<TextareaState>),
+    Area {
+        state: Entity<TextareaState>,
+        required: bool,
+    },
     Choice {
         options: Vec<(&'static str, SharedString)>,
         selected: &'static str,
@@ -359,9 +382,11 @@ impl FormView {
                     required,
                     code,
                     masked,
+                    limit,
                 } => {
                     let state = cx.new(|cx| {
                         InputState::new(window, cx)
+                            .validate(move |text, _| text.chars().count() <= limit)
                             .placeholder(placeholder)
                             .masked(masked)
                             .default_value(value)
@@ -381,11 +406,20 @@ impl FormView {
                         masked,
                     }
                 }
-                Kind::Area { value, placeholder } => {
+                Kind::Area {
+                    value,
+                    placeholder,
+                    required,
+                } => {
                     let state = cx.new(|cx| {
                         let state = TextareaState::new(window, cx).placeholder(placeholder);
                         state.default_value(value)
                     });
+                    subscriptions.push(cx.subscribe(&state, |form, _, event, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            form.changed(cx);
+                        }
+                    }));
                     if !focused {
                         focused = true;
                         let state = state.clone();
@@ -393,7 +427,7 @@ impl FormView {
                             state.update(cx, |state, cx| state.focus(window, cx));
                         });
                     }
-                    Control::Area(state)
+                    Control::Area { state, required }
                 }
                 Kind::Choice { options, selected } => Control::Choice { options, selected },
                 Kind::Search { options, selected } => {
@@ -421,13 +455,15 @@ impl FormView {
     ) {
         match event {
             InputEvent::PressEnter { .. } => self.submit(window, cx),
-            InputEvent::Change => {
-                self.missing = false;
-                self.attempt.error = None;
-                cx.notify();
-            }
+            InputEvent::Change => self.changed(cx),
             _ => {}
         }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.missing = false;
+        self.attempt.error = None;
+        cx.notify();
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -446,7 +482,16 @@ impl FormView {
                     }
                     value
                 }
-                Control::Area(state) => state.read(cx).value().to_string(),
+                Control::Area { state, required } => {
+                    let value = state.read(cx).value().to_string();
+                    if *required && value.trim().is_empty() {
+                        self.missing = true;
+                        let state = state.clone();
+                        state.update(cx, |state, cx| state.focus(window, cx));
+                        return cx.notify();
+                    }
+                    value
+                }
                 Control::Choice { selected, .. } => (*selected).to_owned(),
                 Control::Search(picker) => picker_value(picker, cx),
                 Control::Flag(checked) => checked.to_string(),
@@ -505,10 +550,15 @@ impl Render for FormView {
                             .when(missing, |this| this.border_color(error))
                             .into_any_element()
                     }
-                    Control::Area(state) => Textarea::new(state)
-                        .aria_label(label.clone())
-                        .h(px(110.))
-                        .into_any_element(),
+                    Control::Area { state, required } => {
+                        let missing =
+                            self.missing && *required && state.read(cx).value().trim().is_empty();
+                        Textarea::new(state)
+                            .aria_label(label.clone())
+                            .h(px(110.))
+                            .when(missing, |this| this.border_color(error))
+                            .into_any_element()
+                    }
                     Control::Choice { options, selected } => {
                         let all = options.clone();
                         let choose = move |selected, _: &mut Window, cx: &mut App| {

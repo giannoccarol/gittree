@@ -265,7 +265,7 @@ impl Search {
                     session.inspect(Target::WorkingFile { path, staged }, cx);
                 }),
                 Action::Repository(path) => {
-                    session.update(cx, |session, cx| session.open(&path, window, cx));
+                    session.update(cx, |session, cx| session.select_tab(&path, window, cx));
                 }
                 Action::Remote(action) => {
                     session.update(cx, |session, cx| session.remote(action, window, cx));

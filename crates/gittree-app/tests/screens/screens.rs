@@ -18,7 +18,7 @@ use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
 use gittree_services::updates::UpdateStatus;
 use gpui_component::WindowExt;
 
-pub const ALL: [(&str, fn()); 9] = [
+pub const ALL: [(&str, fn()); 12] = [
     ("history", history),
     ("changes", changes),
     ("dialogs", dialogs),
@@ -28,6 +28,9 @@ pub const ALL: [(&str, fn()); 9] = [
     ("comparisons", comparisons),
     ("wide", wide),
     ("agents", agents),
+    ("welcome", welcome),
+    ("sidebar", sidebar),
+    ("tabs", tabs),
 ];
 
 fn session(
@@ -548,6 +551,21 @@ fn agents() {
         session.refresh(None, window, cx);
     });
     stage.shot("agents");
+    // The arrows move the edge of the drawer.
+    let height = |stage: &mut Stage| stage.window(|_, cx| Preferences::get(cx).drawer_height);
+    let before = height(&mut stage);
+    stage.click(675., 576.);
+    stage.key("up");
+    assert_eq!(height(&mut stage), before + 16.);
+    // Without a task to do nothing starts.
+    stage.click(137., 799.);
+    stage.write("Empty");
+    stage.shot("agents-form");
+    stage.key("enter");
+    stage.shot("agents-form-refused");
+    let open = stage.window(|window, cx| window.has_active_dialog(cx));
+    assert!(open, "a session without a task was accepted");
+    stage.close_dialogs();
     let text = stage.window(|_, cx| Services::get(cx).agents.terminal(&id).unwrap().text());
     assert!(text.contains("Reading src/theme.js"), "{text}");
     let closed = stage.window(|window, cx| can_leave(window, cx, |_, _| ()));
@@ -559,4 +577,178 @@ fn agents() {
             .agents
             .shutdown(std::time::Duration::from_millis(200))
     });
+}
+
+/// Without a repository there is only the welcome, and the keyboard is enough
+/// to choose how to add one.
+fn welcome() {
+    let mut stage = Stage::new();
+    let path = stage.path();
+    session(&mut stage, |session, window, cx| {
+        session.close_repository(&path, window, cx);
+    });
+    let empty = stage.shot("welcome");
+    let open = |stage: &mut Stage| stage.window(|window, cx| window.has_active_dialog(cx));
+    stage.window(menus::add_repository);
+    let first = stage.shot("welcome-add");
+    assert!(first != empty, "no way to add a repository");
+    stage.key("tab");
+    assert!(stage.shot("welcome-add-second") != first, "no focus to see");
+    // The second way asks for the address.
+    stage.key("enter");
+    assert!(open(&mut stage), "Enter chose nothing");
+    assert!(stage.shot("welcome-clone") != first);
+}
+
+/// Several branches at once, and what the keys do with them.
+fn sidebar() {
+    let mut stage = Stage::new();
+    let path = stage.path();
+    // The remote is behind one branch and ahead of another.
+    git(&path, &["init", "-q", "--bare", "../origin.git"]);
+    git(&path, &["remote", "add", "origin", "../origin.git"]);
+    let (main, known) = ("main~1:refs/heads/main", "main:refs/heads/known");
+    git(&path, &["push", "-q", "origin", main, known]);
+    git(&path, &["branch", "-q", "-u", "origin/main", "main"]);
+    let known = ["branch", "-q", "-u", "origin/known", "feature/known-branch"];
+    git(&path, &known);
+    session(&mut stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    let plain = stage.shot("sidebar");
+    let screen =
+        |stage: &mut Stage| stage.window(|_, cx| Session::global(cx).read(cx).screen.clone());
+    // The first one chosen is the source.
+    stage.click(150., 449.);
+    stage.also_click(150., 345.);
+    let two = stage.shot("sidebar-two");
+    assert!(two != plain, "no bar for the chosen branches");
+    stage.click(150., 595.);
+    let (source, target) = ("feature/known-branch".to_owned(), "main".to_owned());
+    let compared = Screen::CompareBranches { source, target };
+    assert_eq!(screen(&mut stage), compared);
+    session(&mut stage, |session, _, cx| {
+        session.show_screen(Screen::Workspace, cx);
+    });
+    stage.click(150., 561.);
+    stage.shot("sidebar-pulled");
+    let pulled = [
+        "merge-base",
+        "--is-ancestor",
+        "main",
+        "feature/known-branch",
+    ];
+    git(&path, &pulled);
+    stage.click(150., 449.);
+    stage.also_click(150., 413.);
+    let chosen = stage.shot("sidebar-chosen");
+    stage.key("escape");
+    let escaped = stage.shot("sidebar-escape");
+    assert!(escaped != chosen, "Escape keeps the selection");
+    // What is not merged asks once more.
+    stage.click(150., 449.);
+    stage.also_click(150., 485.);
+    stage.click(150., 629.);
+    stage.shot("sidebar-delete");
+    stage.key("enter");
+    stage.shot("sidebar-force");
+    let names = |stage: &mut Stage| {
+        let mut names = Vec::new();
+        session(stage, |session, _, _| {
+            let branches = session.branches.branches.iter();
+            names = branches.map(|branch| branch.name.clone()).collect();
+        });
+        names.join(" ")
+    };
+    let left = "feature/fluid-workspace feature/palette main origin/known origin/main";
+    assert_eq!(names(&mut stage), left);
+    // The answer that changes nothing comes first.
+    stage.key("tab");
+    stage.key("enter");
+    let left = "feature/fluid-workspace main origin/known origin/main";
+    assert_eq!(names(&mut stage), left);
+    stage.shot("sidebar-deleted");
+}
+
+/// Six repositories: four tabs and a menu for the others.
+fn tabs() {
+    let mut stage = Stage::new();
+    let parent = stage.path().parent().unwrap().to_path_buf();
+    let names = ["alpha", "beta", "gamma", "delta", "epsilon"];
+    let paths = names.map(|name| {
+        let path = parent.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        git(&path, &["init", "-q", "-b", "main"]);
+        path
+    });
+    let order = |stage: &mut Stage| {
+        let mut names = Vec::new();
+        session(stage, |session, _, _| {
+            let entries = session.entries.iter();
+            names = entries.map(|entry| entry.name.clone()).collect();
+        });
+        names.join(" ")
+    };
+    let open = |stage: &mut Stage| {
+        let mut name = String::new();
+        session(stage, |session, _, _| {
+            name = session
+                .path()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+        });
+        name
+    };
+    session(&mut stage, |session, window, cx| {
+        session.import(paths.to_vec(), window, cx);
+    });
+    assert_eq!(order(&mut stage), "repo alpha beta gamma delta epsilon");
+    assert_eq!(open(&mut stage), "alpha", "the first new one opens");
+    // The last one is found in the menu and takes the fourth place.
+    let bar = stage.shot("tabs");
+    stage.click(565., 27.);
+    let menu = stage.shot("tabs-menu");
+    assert!(menu != bar, "no menu for the other tabs");
+    stage.write("psi");
+    assert!(
+        stage.shot("tabs-search") != menu,
+        "the menu does not search"
+    );
+    stage.click(450., 113.);
+    assert_eq!(open(&mut stage), "epsilon");
+    assert_eq!(order(&mut stage), "repo alpha beta epsilon gamma delta");
+    let chosen = stage.shot("tabs-chosen");
+    // The second tab goes after the third one.
+    stage.carry((190., 27.), (375., 27.));
+    assert!(
+        stage.shot("tabs-drag") != chosen,
+        "no sign of where it goes"
+    );
+    stage.release();
+    assert_eq!(order(&mut stage), "repo beta alpha epsilon gamma delta");
+    assert_eq!(open(&mut stage), "epsilon", "moving is not choosing");
+    // It is the third one now, and the keyboard brings it back.
+    stage.click(310., 27.);
+    assert_eq!(open(&mut stage), "alpha");
+    stage.key("alt-left");
+    stage.key("alt-left");
+    assert_eq!(order(&mut stage), "alpha repo beta epsilon gamma delta");
+    // A pinned tab comes first and stays apart from the others.
+    let beta = paths[1].canonicalize().unwrap();
+    session(&mut stage, |session, _, cx| session.pin_tab(&beta, cx));
+    assert_eq!(order(&mut stage), "beta alpha repo epsilon gamma delta");
+    stage.shot("tabs-pinned");
+    stage.carry((190., 27.), (40., 27.));
+    stage.release();
+    assert_eq!(order(&mut stage), "beta alpha repo epsilon gamma delta");
+    let pinned = |stage: &mut Stage| stage.window(|_, cx| Preferences::get(cx).is_pinned(&beta));
+    assert!(pinned(&mut stage));
+    session(&mut stage, |session, window, cx| {
+        session.close_repository(&beta, window, cx);
+    });
+    assert_eq!(order(&mut stage), "alpha repo epsilon gamma delta");
+    assert!(!pinned(&mut stage), "a closed tab is still pinned");
 }

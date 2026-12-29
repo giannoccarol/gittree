@@ -1,37 +1,48 @@
 //! Branches, stashes and tags of the repository.
 
-use gittree_core::Result;
-use gittree_core::git::{Branch, BranchDeletion, BranchKind, RefKind};
+use gittree_core::git::{Branch, BranchDeletion, BranchKind, RefKind, Repository};
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, SharedString,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    KeyDownEvent, Pixels, ScrollStrategy, SharedString, Size, Stateful, Window, div, px, size,
 };
+use gpui_component::animation::cubic_bezier;
 use gpui_component::button::ButtonVariants;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::menu::{ContextMenuExt, DropdownMenu};
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{h_flex, v_flex};
-use std::collections::{BTreeMap, HashSet};
+use gpui_component::{Sizable, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use super::agents::{self, AgentPanel, mode_switch, worktree_rows};
 use super::menus;
+use super::shell::shortcut;
 use crate::assets::icon;
-use crate::format::{date_time, split_remote};
+use crate::format::{date_time, error_text, file_name};
 use crate::i18n::t;
 use crate::preferences::Preferences;
-use crate::session::{Session, SessionEvent};
-use crate::theme::{ActivePalette, mono};
+use crate::session::{RemoteAction, Screen, Session, SessionEvent};
+use crate::theme::{ActivePalette, RADIUS_PANEL, RADIUS_SMALL, mono};
 use crate::tr;
 use crate::ui::{
-    MENU_REM, Question, Tone, WithRem, badge, caret, counter, danger_item, empty_state, eyebrow,
-    icon_button, list_row, menu_item, menu_open, note_menu, search_field, small_icon_button,
-    small_pill, title_block, toast, turning,
+    Disableable, MENU_REM, Question, Tone, WithRem, badge, caret, counter, danger_item, hint,
+    icon_button, menu_item, menu_open, note_menu, search_field, small_icon_button, small_pill,
+    title_block, toast, turning,
 };
+use crate::work::Work;
 
-/// With the gap under it.
-const ROW: f32 = 36.;
+/// The space under each row.
+const GAP: f32 = 2.;
+/// The row of a branch, without that space.
+const ROW: f32 = 34.;
+/// The space around the list.
+const INSET: f32 = 8.;
+/// The most branches the matrix has room for.
+const COMPARED: usize = 8;
 
 enum Item {
     Group {
@@ -51,14 +62,57 @@ enum Item {
     },
 }
 
+impl Item {
+    fn height(&self, first: bool) -> f32 {
+        let row = match self {
+            Self::Group { .. } if first => 28.,
+            Self::Group { .. } => 36.,
+            Self::Folder { .. } => 30.,
+            Self::Branch { .. } => ROW,
+        };
+        row + GAP
+    }
+}
+
+/// The highlight on its way from a branch to the one just checked out.
+struct Slide {
+    from: f32,
+    to: f32,
+    time: Duration,
+    round: usize,
+}
+
+/// A pull of the chosen branches, one after the other.
+struct Pull {
+    repository: Arc<Repository>,
+    left: VecDeque<Step>,
+    succeeded: usize,
+    failed: usize,
+}
+
+struct Step {
+    branch: Branch,
+    /// Remote and branch to pull from.
+    source: Option<(String, String)>,
+}
+
 pub struct Sidebar {
     session: Entity<Session>,
     filter: Entity<InputState>,
+    stash_filter: Entity<InputState>,
     items: Vec<Item>,
-    /// Full reference names.
-    selected: HashSet<String>,
+    sizes: Rc<Vec<Size<Pixels>>>,
+    /// Full reference names, in the order in which they were chosen.
+    selected: Vec<String>,
     anchor: Option<String>,
-    scroll: UniformListScrollHandle,
+    pulling: bool,
+    /// How the pull of each chosen branch ended.
+    pulled: HashMap<String, bool>,
+    /// The branch in use and its distance from the top of the list.
+    current: Option<(String, f32)>,
+    slide: Option<Slide>,
+    slides: usize,
+    scroll: VirtualListScrollHandle,
     focus: FocusHandle,
     agents: Entity<AgentPanel>,
 }
@@ -68,28 +122,44 @@ impl Sidebar {
         let session = Session::global(cx);
         cx.observe(&session, |this, _, cx| this.rebuild(cx))
             .detach();
-        cx.subscribe(&session, |this, _, event, cx| {
+        cx.subscribe_in(&session, window, |this, _, event, window, cx| {
             if matches!(event, SessionEvent::Opened) {
                 this.selected.clear();
-                this.anchor = None;
+                this.pulled.clear();
+                (this.anchor, this.current, this.slide) = (None, None, None);
+                for filter in [&this.filter, &this.stash_filter] {
+                    filter.update(cx, |filter, cx| filter.set_value("", window, cx));
+                }
                 this.rebuild(cx);
             }
         })
         .detach();
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("sidebar.filter")));
-        cx.subscribe(&filter, |this, _, event, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.rebuild(cx);
-            }
-        })
-        .detach();
+        let mut field = |hint: &str| {
+            let hint = t(hint);
+            let filter = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
+            cx.subscribe(&filter, |this: &mut Self, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.rebuild(cx);
+                }
+            })
+            .detach();
+            filter
+        };
+        let (filter, stash_filter) = (field("sidebar.filter"), field("sidebar.filterStashes"));
         Self {
             session,
             filter,
+            stash_filter,
             items: Vec::new(),
-            selected: HashSet::new(),
+            sizes: Rc::default(),
+            selected: Vec::new(),
             anchor: None,
-            scroll: UniformListScrollHandle::new(),
+            pulling: false,
+            pulled: HashMap::new(),
+            current: None,
+            slide: None,
+            slides: 0,
+            scroll: VirtualListScrollHandle::new(),
             focus: cx.focus_handle(),
             agents: cx.new(AgentPanel::new),
         }
@@ -107,7 +177,52 @@ impl Sidebar {
         self.selected
             .retain(|name| existing.contains(name.as_str()));
         self.items = tree(branches, &query, |key| collapsed.contains(key));
+        let heights = self.items.iter().enumerate();
+        let heights = heights.map(|(place, item)| item.height(place == 0));
+        let sizes: Vec<_> = heights.map(|height| size(px(0.), px(height))).collect();
+        let current = self.items.iter().position(
+            |item| matches!(item, Item::Branch { index, .. } if branches[*index].current),
+        );
+        let current = current.and_then(|place| {
+            let Item::Branch { index, .. } = &self.items[place] else {
+                return None;
+            };
+            let top: Pixels = sizes[..place].iter().map(|size| size.height).sum();
+            Some((branches[*index].full_name.clone(), f32::from(top)))
+        });
+        self.sizes = Rc::new(sizes);
+        let was = std::mem::replace(&mut self.current, current);
+        if let (Some((old, from)), Some((new, to))) = (was, &self.current)
+            && old != *new
+            && !cx.reduce_motion()
+        {
+            let to = *to;
+            self.slide(from, to, cx);
+        }
         cx.notify();
+    }
+
+    fn slide(&mut self, from: f32, to: f32, cx: &mut Context<Self>) {
+        self.slides += 1;
+        let round = self.slides;
+        let time = (0.34 + (to - from).abs() * 0.000_45).clamp(0.4, 0.56);
+        let time = Duration::from_secs_f32(time);
+        self.slide = Some(Slide {
+            from,
+            to,
+            time,
+            round,
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(time).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.slides == round {
+                    this.slide = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn toggle(&mut self, key: String, cx: &mut Context<Self>) {
@@ -145,21 +260,39 @@ impl Sidebar {
                 if !modifiers.secondary(cx) {
                     self.selected.clear();
                 }
-                self.selected
-                    .extend(visible[a.min(b)..=a.max(b)].iter().cloned());
+                for name in &visible[a.min(b)..=a.max(b)] {
+                    if !self.selected.contains(name) {
+                        self.selected.push(name.clone());
+                    }
+                }
             }
         } else if modifiers.secondary(cx) {
-            if !self.selected.remove(&name) {
-                self.selected.insert(name.clone());
+            if self.selected.contains(&name) {
+                self.selected.retain(|other| *other != name);
+            } else {
+                self.selected.push(name.clone());
             }
             self.anchor = Some(name);
         } else if event.click_count() == 2 {
             self.checkout(&name, window, cx);
         } else {
-            self.selected = HashSet::from([name.clone()]);
-            self.anchor = Some(name);
+            self.select(name);
         }
         cx.notify();
+    }
+
+    fn select(&mut self, name: String) {
+        self.selected = vec![name.clone()];
+        self.anchor = Some(name);
+    }
+
+    /// False when nothing was selected.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let any = !self.selected.is_empty();
+        self.selected.clear();
+        self.anchor = None;
+        cx.notify();
+        any
     }
 
     fn checkout(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -177,10 +310,6 @@ impl Sidebar {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let step = match event.keystroke.key.as_str() {
-            "escape" if self.selected.len() > 1 => {
-                self.selected.clear();
-                return cx.notify();
-            }
             "enter" => {
                 if let (1, Some(name)) = (self.selected.len(), self.anchor.clone()) {
                     self.checkout(&name, window, cx);
@@ -198,27 +327,23 @@ impl Sidebar {
             .and_then(|name| visible.iter().position(|it| it == name));
         let next = place.map_or(0, |place| place.saturating_add_signed(step));
         if let Some(name) = visible.get(next) {
-            self.selected = HashSet::from([name.clone()]);
-            self.anchor = Some(name.clone());
+            self.select(name.clone());
             let row = self.items.iter().position(|item| {
                 matches!(item, Item::Branch { index, .. }
                     if self.session.read(cx).branches.branches[*index].full_name == *name)
             });
             if let Some(row) = row {
-                self.scroll
-                    .scroll_to_item(row, gpui::ScrollStrategy::Nearest);
+                self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
             }
             cx.notify();
         }
     }
 
+    /// The chosen branches, the first one first.
     fn selection(&self, cx: &App) -> Vec<Branch> {
         let branches = &self.session.read(cx).branches.branches;
-        branches
-            .iter()
-            .filter(|branch| self.selected.contains(&branch.full_name))
-            .cloned()
-            .collect()
+        let find = |name: &String| branches.iter().find(|branch| branch.full_name == *name);
+        self.selected.iter().filter_map(find).cloned().collect()
     }
 
     fn rows(
@@ -226,27 +351,46 @@ impl Sidebar {
         range: Range<usize>,
         _: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
+    ) -> Vec<AnyElement> {
         range
             .filter_map(|index| self.items.get(index).map(|item| self.row(index, item, cx)))
             .collect()
     }
 
-    fn row(&self, place: usize, item: &Item, cx: &Context<Self>) -> gpui::AnyElement {
+    fn row(&self, place: usize, item: &Item, cx: &Context<Self>) -> AnyElement {
         let p = *cx.palette();
+        let arrow = |open: bool| {
+            h_flex()
+                .flex_none()
+                .w(px(14.))
+                .child(caret(open).text_color(p.text_tertiary))
+        };
         match item {
             Item::Group { kind, open } => {
                 let (key, text) = match kind {
                     BranchKind::Local => ("branches:local", t("sidebar.local")),
                     BranchKind::Remote => ("branches:remote", t("sidebar.remote")),
                 };
-                list_row(place, false, cx)
-                    .h(px(ROW))
+                let header = h_flex()
+                    .id(place)
+                    .h(px(28.))
                     .px(px(8.))
                     .gap(px(8.))
-                    .child(caret(*open).text_color(p.text_tertiary))
-                    .child(eyebrow(text.to_uppercase(), cx).flex_1())
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle(key.to_owned(), cx)))
+                    .rounded(RADIUS_SMALL)
+                    .text_size(px(10.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.text_tertiary)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(p.surface_secondary).text_color(p.text_secondary))
+                    .child(arrow(*open))
+                    .child(text.to_uppercase())
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle(key.to_owned(), cx)));
+                v_flex()
+                    .w_full()
+                    .h(px(item.height(place == 0)))
+                    .pb(px(GAP))
+                    .justify_end()
+                    .child(header)
                     .into_any_element()
             }
             Item::Folder {
@@ -256,31 +400,30 @@ impl Sidebar {
                 open,
             } => {
                 let key = folder_key(*kind, path);
-                let name = match kind {
-                    BranchKind::Remote => path.clone(),
-                    BranchKind::Local => format!("{path}/"),
-                };
-                list_row(place, false, cx)
-                    .h(px(ROW))
+                row(place)
+                    .h(px(30.))
                     .px(px(8.))
                     .gap(px(8.))
+                    .text_size(px(11.))
                     .text_color(p.text_secondary)
-                    .child(caret(*open).text_color(p.text_tertiary))
-                    .child(
-                        icon("folder-simple")
-                            .size(px(14.))
-                            .text_color(p.text_tertiary),
-                    )
+                    .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
+                    .child(arrow(*open))
+                    .child(icon("folder-simple").flex_none().size(px(11.)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
                             .font_family(mono(cx))
-                            .text_size(px(11.5))
-                            .child(name),
+                            .child(format!("{path}/")),
                     )
-                    .child(eyebrow(count.to_string(), cx).text_size(px(9.)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(9.))
+                            .text_color(p.text_tertiary)
+                            .child(count.to_string()),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
                     .into_any_element()
             }
@@ -302,203 +445,354 @@ impl Sidebar {
         label: SharedString,
         nested: bool,
         cx: &Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> AnyElement {
         let p = *cx.palette();
         let name = branch.full_name.clone();
         let selected = self.selected.contains(&name);
         let current = branch.current;
+        // The highlight itself is still on its way.
+        let marked = current && self.slide.is_none();
+        let several = marked && selected && self.selected.len() > 1;
         let switching = self.session.read(cx).switching.as_ref();
         let switching =
             switching.is_some_and(|(kind, name)| *kind == branch.kind && *name == branch.name);
-        let upstream = branch.upstream.clone().unwrap_or_default();
-        let tooltip = branch.name.clone();
+        let remote = branch.kind == BranchKind::Remote;
         let this = cx.weak_entity();
         let menu_branch = branch.clone();
-        let remote = branch.kind == BranchKind::Remote;
-        let counts = |count: u32, arrow: &str, key: &str| {
-            (count > 0).then(|| {
-                let text = tr!(key, count = count, upstream = upstream);
-                div()
-                    .id(SharedString::from(format!("{arrow}{place}")))
-                    .flex_none()
-                    .text_size(px(10.))
-                    .text_color(p.text_secondary)
-                    .child(format!("{arrow}{count}"))
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
-                    })
-            })
-        };
-        let row = div()
-            .id(("branch", place))
-            .w_full()
-            .h(px(ROW))
-            .child(
-                list_row(("branch-row", place), selected || current, cx)
-                    .h(px(ROW - 2.))
-                    .px(px(12.))
-                    .when(nested, |this| this.pl(px(32.)))
-                    .gap(px(8.))
-                    .text_color(if current {
-                        p.text_primary
-                    } else {
-                        p.text_secondary
-                    })
-                    .when(selected && !current, |this| this.bg(p.surface_hover))
-                    .when(switching, |this| this.opacity(0.7))
-                    .child(if switching {
-                        turning(p.primary).into_any_element()
-                    } else {
-                        icon(if remote { "cloud" } else { "git-branch" })
-                            .size(px(14.))
-                            .text_color(p.text_tertiary)
-                            .into_any_element()
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono(cx))
-                            .text_size(px(11.5))
-                            .when(current, |this| this.font_weight(gpui::FontWeight::SEMIBOLD))
-                            .child(label),
-                    )
-                    .children(counts(branch.ahead, "↑", "sidebar.aheadOfUpstream"))
-                    .children(counts(branch.behind, "↓", "sidebar.behindUpstream"))
-                    .when(current, |this| {
-                        this.child(div().flex_none().size(px(7.)).rounded_full().bg(p.primary))
-                    })
-                    .when(!menu_open(cx), |this| {
-                        this.tooltip(move |window, cx| {
-                            gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        let row =
+            div()
+                .id(("branch", place))
+                .w_full()
+                .h(px(ROW + GAP))
+                .child(
+                    row(("branch-row", place))
+                        .relative()
+                        .h(px(ROW))
+                        .px(px(8.))
+                        .when(nested, |this| this.pl(px(32.)))
+                        .gap(px(8.))
+                        .text_color(if current || selected {
+                            p.text_primary
+                        } else {
+                            p.text_secondary
                         })
-                    })
-                    .on_click(cx.listener({
-                        let name = name.clone();
-                        move |this, event, window, cx| this.click(name.clone(), event, window, cx)
-                    }))
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| {
-                            if !this.selected.contains(&name) {
-                                this.selected = HashSet::from([name.clone()]);
-                                this.anchor = Some(name.clone());
-                                cx.notify();
-                            }
-                        }),
-                    ),
-            )
-            .context_menu(move |menu, window, cx| {
-                note_menu(window, cx);
-                let selection = this
-                    .read_with(cx, |this, cx| this.selection(cx))
-                    .unwrap_or_default();
-                if selection.len() > 1 {
-                    let (delete, compare) = (this.clone(), selection.clone());
-                    let locals = selection
-                        .iter()
-                        .filter(|it| it.kind == BranchKind::Local)
-                        .count();
-                    let reason = (locals == 0).then(|| t("branchMenu.localOnly"));
-                    return menu
-                        .item(danger_item(
-                            "trash",
-                            tr!("branchMenu.deleteMultiple", count = locals),
-                            reason,
-                            cx,
-                            move |window, cx| {
-                                let _ =
-                                    delete.update(cx, |this, cx| this.delete_selected(window, cx));
+                        // Always there: without it the row would not see the
+                        // pointer leave while it is selected.
+                        .hover(move |style| match selected || marked {
+                            true => style,
+                            false => style.bg(p.surface_hover).text_color(p.text_primary),
+                        })
+                        .when(marked, |this| this.bg(p.primary_soft))
+                        .when(selected && !current, |this| this.bg(p.surface_active))
+                        .when(several, |this| {
+                            this.bg(p.surface_active.blend(p.primary.opacity(0.08)))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top_0()
+                                        .bottom_0()
+                                        .w(px(2.))
+                                        .rounded_l(RADIUS_SMALL)
+                                        .bg(p.primary),
+                                )
+                        })
+                        .when(switching, |this| this.opacity(0.7))
+                        .child(h_flex().flex_none().w(px(20.)).justify_center().child(
+                            if switching {
+                                turning(p.primary).into_any_element()
+                            } else {
+                                icon(if remote { "cloud" } else { "git-branch" })
+                                    .size(px(14.))
+                                    .text_color(if current || selected {
+                                        p.text_link
+                                    } else {
+                                        p.text_tertiary
+                                    })
+                                    .into_any_element()
                             },
                         ))
-                        .item(crate::ui::menu_item(
-                            "arrows-left-right",
-                            tr!("branchMenu.compareMultiple", count = compare.len()),
-                            None,
-                            move |window, cx| menus::compare_branches(&compare, window, cx),
-                        ));
-                }
-                menus::branch_menu(menu, &menu_branch, window, cx)
-            });
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono(cx))
+                                .text_size(px(11.5))
+                                .when(current, |this| this.font_weight(gpui::FontWeight::SEMIBOLD))
+                                .child(label),
+                        )
+                        .children(sync_summary(place, branch, cx))
+                        .when(remote, |this| {
+                            this.child(badge(t("sidebar.remote"), Tone::Info, cx))
+                        })
+                        .when(marked, |this| {
+                            this.child(div().flex_none().size(px(7.)).rounded_full().bg(p.primary))
+                        })
+                        .when(!menu_open(cx), |this| {
+                            this.tooltip(hint(shown_name(branch)))
+                        })
+                        .on_click(cx.listener({
+                            let name = name.clone();
+                            move |this, event, window, cx| {
+                                this.click(name.clone(), event, window, cx)
+                            }
+                        }))
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |this, _, _, cx| {
+                                if !this.selected.contains(&name) {
+                                    this.select(name.clone());
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                )
+                .context_menu(move |menu, window, cx| {
+                    note_menu(window, cx);
+                    let selection = this
+                        .read_with(cx, |this, cx| this.selection(cx))
+                        .unwrap_or_default();
+                    if selection.len() > 1 {
+                        let (delete, compare) = (this.clone(), selection.clone());
+                        let pending = Session::global(cx).read(cx).pending_operation();
+                        return menu
+                            .item(danger_item(
+                                "trash",
+                                tr!(
+                                    "branchMenu.deleteMultiple",
+                                    count = deletable(&selection).count()
+                                ),
+                                undeletable(&selection).or(pending),
+                                cx,
+                                move |window, cx| {
+                                    let _ = delete
+                                        .update(cx, |this, cx| this.delete_selected(window, cx));
+                                },
+                            ))
+                            .item(menu_item(
+                                "arrows-left-right",
+                                tr!("branchMenu.compareMultiple", count = compare.len()),
+                                None,
+                                move |_, cx| compare_branches(&compare, cx),
+                            ));
+                    }
+                    menus::branch_menu(menu, &menu_branch, window, cx)
+                });
         // Its submenus are drawn by the library alone.
         WithRem::new(MENU_REM, row).into_any_element()
     }
 
+    /// The highlight between two branches, under the names.
+    fn ghost(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let slide = self.slide.as_ref()?;
+        let (from, to) = (slide.from, slide.to);
+        let above = INSET + f32::from(self.scroll.offset().y);
+        let ghost = div()
+            .absolute()
+            .left(px(INSET))
+            .right(px(INSET))
+            .rounded(RADIUS_SMALL)
+            .bg(cx.palette().primary_soft);
+        Some(ghost.with_animation(
+            ("slide", slide.round),
+            Animation::new(slide.time),
+            move |ghost, passed| {
+                let (top, height) = stretch(from, to, passed);
+                ghost.top(px(above + top)).h(px(height))
+            },
+        ))
+    }
+
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let names: Vec<String> = self
-            .selection(cx)
-            .into_iter()
-            .filter(|branch| branch.kind == BranchKind::Local && !branch.current)
-            .map(|branch| branch.name)
-            .collect();
+        let selection = self.selection(cx);
+        let names: Vec<String> = deletable(&selection).map(|it| it.name.clone()).collect();
         if names.is_empty() {
             return;
         }
+        let this = cx.weak_entity();
         Question {
-            title: t("branchMenu.deleteTitle"),
+            title: t("sidebar.batchDelete"),
             message: tr!("sidebar.batchDeleteConfirm", count = names.len()),
             action: t("branchMenu.deleteAction"),
-            danger: true,
+            danger: false,
         }
         .ask(window, cx, move |window, cx| {
-            delete_branches(names, false, window, cx)
+            let _ = this.update(cx, |this, cx| this.delete(names, None, window, cx));
+        });
+    }
+
+    /// Deletes the merged branches, then asks about the others. The second
+    /// time it is told how many are already gone.
+    fn delete(
+        &mut self,
+        names: Vec<String>,
+        gone: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.weak_entity();
+        self.session.update(cx, |session, cx| {
+            let job =
+                move |repository: &Repository| repository.delete_branches(&names, gone.is_some());
+            session.git(
+                window,
+                cx,
+                job,
+                move |session, results: Vec<BranchDeletion>, window, cx| {
+                    let refused: Vec<_> = results.iter().filter(|it| it.result.is_err()).collect();
+                    let deleted = gone.unwrap_or(0) + results.len() - refused.len();
+                    let _ = this.update(cx, |this, cx| this.clear_selection(cx));
+                    session.refresh(None, window, cx);
+                    let reason = refused.first().and_then(|it| it.result.as_ref().err());
+                    if let (Some(_), Some(error)) = (gone, reason) {
+                        let text = tr!(
+                            "sidebar.batchDeleteResult",
+                            success = deleted,
+                            failed = refused.len()
+                        );
+                        let text = format!("{text}: {}", error_text(error));
+                        return toast(Tone::Error, text, window, cx);
+                    }
+                    if deleted > 0 {
+                        let text = tr!("sidebar.batchDeleteAllSuccess", count = deleted);
+                        toast(Tone::Success, text, window, cx);
+                    }
+                    if refused.is_empty() {
+                        return;
+                    }
+                    let names: Vec<_> = refused.iter().map(|it| it.branch.clone()).collect();
+                    Question {
+                        title: t("branchMenu.forceDeleteTitle"),
+                        message: tr!("sidebar.batchForceDeleteConfirm", count = names.len()),
+                        action: t("branchMenu.forceDeleteAction"),
+                        danger: true,
+                    }
+                    .ask(window, cx, move |window, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.delete(names, Some(deleted), window, cx);
+                        });
+                    });
+                },
+            );
         });
     }
 
     fn pull_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tracked: Vec<(String, String, bool)> = self
-            .selection(cx)
-            .into_iter()
-            .filter(|branch| branch.kind == BranchKind::Local)
-            .filter_map(|branch| Some((branch.name, branch.upstream?, branch.current)))
-            .collect();
-        if tracked.is_empty() {
-            return toast(Tone::Warning, t("branchMenu.noUpstream"), window, cx);
+        let session = self.session.read(cx);
+        let free = session.running.is_none();
+        let Some(repository) = session.repository.clone().filter(|_| free) else {
+            return;
+        };
+        let remotes: Vec<_> = session.branches.remotes.iter().map(|it| &it.name).collect();
+        let chosen = self.selection(cx).into_iter();
+        let chosen = chosen.filter(|branch| branch.kind == BranchKind::Local);
+        let step = |branch: Branch| Step {
+            source: upstream(branch.upstream.as_deref().unwrap_or_default(), &remotes),
+            branch,
+        };
+        let mut left: Vec<Step> = chosen.map(step).collect();
+        if left.is_empty() {
+            return toast(Tone::Warning, t("branchMenu.localOnly"), window, cx);
         }
-        toast(
-            Tone::Info,
-            tr!("feedback.pullingMultiple", count = tracked.len()),
-            window,
-            cx,
-        );
+        left.sort_by_key(|step| step.source.is_none());
+        let text = tr!("feedback.pullingMultiple", count = left.len());
+        toast(Tone::Info, text, window, cx);
+        self.pulling = true;
+        self.pulled.clear();
         self.session.update(cx, |session, cx| {
-            let job = move |repository: &gittree_core::git::Repository| {
-                let pulled = tracked.iter().map(|(branch, upstream, current)| {
-                    let (remote, name) = split_remote(upstream);
-                    if *current {
-                        repository.pull(remote, Some(name))
-                    } else {
-                        repository
-                            .fast_forward_branch(remote, name, branch)
-                            .map(drop)
-                    }
-                });
-                Ok(pulled.collect::<Vec<Result<()>>>())
-            };
-            session.git(window, cx, job, |session, results, window, cx| {
-                let failed: Vec<_> = results.iter().filter_map(|it| it.as_ref().err()).collect();
-                let (failure, success) = (failed.len(), results.len() - failed.len());
-                match failed.first() {
-                    None => {
-                        let text = tr!("feedback.pullAllComplete", count = success);
-                        toast(Tone::Success, text, window, cx);
-                    }
-                    Some(error) => {
-                        let text = tr!(
-                            "feedback.pullPartialComplete",
-                            success = success,
-                            failure = failure
-                        );
-                        let text = format!("{text}: {}", crate::format::error_text(error));
-                        toast(Tone::Error, text, window, cx);
-                    }
+            session.running = Some((repository.path().to_path_buf(), RemoteAction::Pull));
+            cx.notify();
+        });
+        let pull = Pull {
+            repository,
+            left: left.into(),
+            succeeded: 0,
+            failed: 0,
+        };
+        self.pull_next(pull, window, cx);
+    }
+
+    fn pull_next(&mut self, mut pull: Pull, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let Some(Step { branch, source }) = pull.left.pop_front() else {
+            return self.pull_ended(&pull, window, cx);
+        };
+        let Some((remote, name)) = source else {
+            let text = format!("{}: {}", branch.name, t("branchMenu.noUpstream"));
+            toast(Tone::Error, text, window, cx);
+            self.pulled.insert(branch.full_name, false);
+            pull.failed += 1;
+            return self.pull_next(pull, window, cx);
+        };
+        let (repository, local) = (pull.repository.clone(), branch.name.clone());
+        let job = move || {
+            if branch.current {
+                repository.pull(&remote, Some(&name))
+            } else {
+                repository
+                    .fast_forward_branch(&remote, &name, &branch.name)
+                    .map(drop)
+            }
+        };
+        cx.work(window, job, move |this, pulled, window, cx| {
+            this.pulled.insert(branch.full_name, pulled.is_ok());
+            match pulled {
+                Ok(()) => pull.succeeded += 1,
+                Err(error) => {
+                    pull.failed += 1;
+                    log::warn!("{error}");
+                    let text = tr!(
+                        "feedback.pullFailed",
+                        branch = local,
+                        error = error_text(&error)
+                    );
+                    toast(Tone::Error, text, window, cx);
                 }
-                session.refresh(None, window, cx);
-            });
+            }
+            this.pull_next(pull, window, cx);
         });
     }
 
+    fn pull_ended(&mut self, pull: &Pull, window: &mut Window, cx: &mut Context<Self>) {
+        let (success, failure) = (pull.succeeded, pull.failed);
+        if failure == 0 {
+            let text = tr!("feedback.pullAllComplete", count = success);
+            toast(Tone::Success, text, window, cx);
+        } else if success > 0 {
+            let text = tr!(
+                "feedback.pullPartialComplete",
+                success = success,
+                failure = failure
+            );
+            toast(Tone::Warning, text, window, cx);
+        }
+        self.pulling = false;
+        let path = pull.repository.path().to_path_buf();
+        self.session.update(cx, |session, cx| {
+            session.running = None;
+            cx.notify();
+            if session.path() == Some(path.as_path()) {
+                session.refresh(None, window, cx);
+            } else {
+                session.refresh_sync(window, cx);
+            }
+        });
+        // Long enough to see how it went.
+        cx.spawn(async move |this, cx| {
+            let wait = Duration::from_millis(500);
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.session.read(cx).path() == Some(path.as_path()) && !this.pulling {
+                    this.clear_selection(cx);
+                }
+                this.pulled.clear();
+            });
+        })
+        .detach();
+    }
+
+    /// What can be done with several branches, over the end of the list.
     fn batch_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let selection = self.selection(cx);
         if selection.len() < 2 {
@@ -506,100 +800,177 @@ impl Sidebar {
         }
         let p = *cx.palette();
         let more = selection.len().saturating_sub(5);
-        let chips = selection.iter().take(5).enumerate().map(|(index, branch)| {
-            let name = branch.full_name.clone();
-            h_flex()
-                .gap(px(2.))
-                .rounded_full()
-                .pl(px(8.))
-                .pr(px(2.))
-                .bg(p.surface_primary)
-                .font_family(mono(cx))
-                .text_size(px(11.))
-                .max_w_full()
-                .child(div().min_w_0().truncate().child(branch.name.clone()))
-                .child(
-                    small_icon_button(
-                        ("chip", index),
-                        "x",
-                        tr!("sidebar.batchRemove", branch = branch.name),
+        let chips = selection.iter().take(5).enumerate();
+        let chips: Vec<_> = chips
+            .map(|(place, branch)| self.chip(place, branch, cx))
+            .collect();
+        let session = self.session.read(cx);
+        let (pulling, running) = (self.pulling, session.running.is_some());
+        let kept = undeletable(&selection).is_some() || session.pending_operation().is_some();
+        let button = |id: &'static str, name: &'static str, label: &str| {
+            small_pill(id, t(label))
+                .icon(icon(name))
+                .w_full()
+                .h(px(30.))
+                .border_1()
+        };
+        let sign = if pulling {
+            turning(p.primary).into_any_element()
+        } else {
+            let sign = icon("git-branch").size(px(14.)).text_color(p.primary);
+            sign.into_any_element()
+        };
+        let bar = v_flex()
+            .id("batch")
+            .occlude()
+            .absolute()
+            .left(px(12.))
+            .right(px(12.))
+            .bottom(px(8.))
+            .gap(px(4.))
+            .p(px(8.))
+            .rounded(RADIUS_PANEL)
+            .border_1()
+            .border_color(p.border_default)
+            .bg(p.surface_primary)
+            .shadow_md()
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(sign)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(tr!("sidebar.batchSelected", count = selection.len())),
                     )
-                    .size(px(20.))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected.remove(&name);
-                        cx.notify();
-                    })),
-                )
-        });
-        let chips = chips.collect::<Vec<_>>();
-        Some(
-            v_flex()
-                .flex_none()
-                .gap(px(8.))
-                .p(px(10.))
-                .border_t_1()
-                .border_color(p.border_subtle)
-                .bg(p.surface_secondary)
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .child(tr!("sidebar.batchSelected", count = selection.len()))
-                        .child(
-                            small_icon_button("batch-close", "x", t("common.close")).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.selected.clear();
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(px(5.))
-                        .children(chips)
-                        .when(more > 0, |this| {
-                            this.child(badge(format!("+{more}"), Tone::Neutral, cx))
+                    .child(icon_button("batch-close", "x", t("common.close")).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.clear_selection(cx);
                         }),
-                )
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .child(
-                            small_pill("batch-pull", t("sidebar.pullAll"))
-                                .icon(icon("download-simple"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.pull_selected(window, cx);
-                                })),
+                    )),
+            )
+            .child(
+                h_flex()
+                    .id("batch-names")
+                    .max_h(px(78.))
+                    .overflow_y_scroll()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .py(px(4.))
+                    .children(chips)
+                    .when(more > 0, |this| {
+                        this.child(
+                            div()
+                                .id("batch-more")
+                                .px(px(8.))
+                                .rounded_full()
+                                .border_1()
+                                .border_dashed()
+                                .border_color(p.border_subtle)
+                                .bg(p.surface_secondary)
+                                .font_family(mono(cx))
+                                .text_size(px(11.))
+                                .line_height(px(22.))
+                                .text_color(p.text_tertiary)
+                                .tooltip(hint(tr!("sidebar.batchMore", count = more)))
+                                .child(format!("+{more}")),
                         )
-                        .child(
-                            small_pill("batch-compare", t("sidebar.batchCompare"))
-                                .icon(icon("arrows-left-right"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    menus::compare_branches(&this.selection(cx), window, cx);
-                                })),
-                        )
-                        .child(
-                            small_pill("batch-delete", t("sidebar.batchDelete"))
-                                .danger()
-                                .icon(icon("trash"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.delete_selected(window, cx);
-                                })),
-                        ),
-                ),
-        )
+                    }),
+            )
+            .child(
+                button("batch-pull", "download-simple", "sidebar.pullAll")
+                    .primary()
+                    .disabled(running)
+                    .on_click(cx.listener(|this, _, window, cx| this.pull_selected(window, cx))),
+            )
+            .child(
+                button("batch-compare", "arrows-left-right", "sidebar.batchCompare")
+                    .secondary()
+                    .disabled(pulling)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let selection = this.selection(cx);
+                        compare_branches(&selection, cx);
+                    })),
+            )
+            .child(
+                button("batch-delete", "trash", "sidebar.batchDelete")
+                    .secondary()
+                    .disabled(pulling || kept)
+                    .when(!pulling && !kept, |this| this.text_color(p.error_text))
+                    .on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx))),
+            );
+        Some(bar)
     }
 
+    fn chip(&self, place: usize, branch: &Branch, cx: &Context<Self>) -> Stateful<gpui::Div> {
+        let p = *cx.palette();
+        let name = branch.full_name.clone();
+        let (border, color, sign) = match self.pulled.get(&name) {
+            None => (p.border_subtle, p.text_secondary, None),
+            Some(true) => (
+                p.success_soft,
+                p.success_text,
+                Some(icon("check").text_color(p.success)),
+            ),
+            Some(false) => (
+                p.error_soft,
+                p.error_text,
+                Some(icon("x-circle").text_color(p.error)),
+            ),
+        };
+        h_flex()
+            .id(("chip", place))
+            .max_w_full()
+            .gap(px(4.))
+            .py(px(2.))
+            .pl(px(8.))
+            .pr(px(6.))
+            .rounded_full()
+            .border_1()
+            .border_color(border)
+            .bg(p.surface_secondary)
+            .font_family(mono(cx))
+            .text_size(px(11.))
+            .text_color(color)
+            .tooltip(hint(shown_name(branch)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(file_name(&branch.name).to_owned()),
+            )
+            .child(
+                small_icon_button(
+                    ("chip-remove", place),
+                    "x",
+                    tr!("sidebar.batchRemove", branch = branch.name),
+                )
+                .with_size(px(11.4))
+                .size(px(18.))
+                .border_0()
+                .bg(p.surface_primary)
+                .text_color(p.text_tertiary)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected.retain(|other| *other != name);
+                    cx.notify();
+                })),
+            )
+            .children(sign.map(|sign| sign.size(px(11.))))
+    }
+
+    /// One of the parts under the branches.
     fn section(
         &self,
         key: &'static str,
         title: SharedString,
-        count: usize,
-        rows: Vec<gpui::AnyElement>,
+        count: Option<usize>,
+        body: Option<AnyElement>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> gpui::Div {
         let p = *cx.palette();
         let open = !Preferences::get(cx).collapsed.contains(key);
         v_flex()
@@ -612,99 +983,118 @@ impl Sidebar {
                     .h(px(34.))
                     .px(px(12.))
                     .gap(px(8.))
-                    .bg(p.surface_secondary)
                     .text_size(px(11.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(p.text_secondary)
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface_hover))
-                    .child(caret(open).text_color(p.text_tertiary))
+                    .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
+                    .child(h_flex().flex_none().w(px(14.)).child(caret(open)))
                     .child(title)
-                    .when(count > 0, |this| this.child(counter(count, cx)))
+                    .children(count.map(|count| counter(count, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.to_owned(), cx))),
             )
-            .when(open && !rows.is_empty(), |this| {
-                this.child(
-                    div().max_h(px(170.)).child(
-                        v_flex()
-                            .id((key, 1_usize))
-                            .p(px(4.))
-                            .max_h(px(170.))
-                            .children(rows)
-                            .overflow_y_scrollbar(),
-                    ),
-                )
-            })
+            .when(open, |this| this.children(body))
     }
 
-    fn stash_rows(&self, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
+    fn stash_rows(&self, cx: &App) -> Vec<AnyElement> {
         let p = *cx.palette();
+        let query = self.stash_filter.read(cx).value().trim().to_lowercase();
         let row = |(place, stash): (usize, &gittree_core::git::StashEntry)| {
             let index = stash.index;
-            let tooltip = format!("{} · {}", stash.message, date_time(stash.date));
-            list_row(("stash", place), false, cx)
+            let action = |name: &'static str, label: &str, action: StashAction| {
+                let danger = action == StashAction::Drop;
+                h_flex()
+                    .id((name, place))
+                    .role(gpui::Role::Button)
+                    .aria_label(t(label))
+                    .size(px(24.))
+                    .justify_center()
+                    .rounded(RADIUS_SMALL)
+                    .bg(p.surface_primary)
+                    .text_color(p.text_secondary)
+                    .cursor_pointer()
+                    .hover(move |style| match danger {
+                        true => style.bg(p.error_soft).text_color(p.error_text),
+                        false => style.bg(p.surface_active).text_color(p.text_primary),
+                    })
+                    .tooltip(hint(t(label)))
+                    .child(icon(name).size(px(14.)))
+                    .on_click(move |_, window, cx| stash_action(action, index, window, cx))
+            };
+            row(("stash", place))
+                .group("stash")
+                .relative()
                 .flex_none()
+                .cursor_default()
+                .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
                 .h(px(34.))
-                .pl(px(10.))
-                .pr(px(4.))
+                .px(px(8.))
                 .gap(px(8.))
-                .child(icon("archive").size(px(13.)).text_color(p.text_tertiary))
+                .text_color(p.text_secondary)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .w(px(20.))
+                        .justify_center()
+                        .child(icon("archive").size(px(14.)).text_color(p.text_tertiary)),
+                )
                 .child(
                     div()
+                        .id(("stash-name", place))
                         .flex_1()
                         .min_w_0()
                         .truncate()
+                        .font_family(mono(cx))
+                        .text_size(px(11.5))
+                        .tooltip(hint(format!(
+                            "{} · {}",
+                            stash.message,
+                            date_time(stash.date)
+                        )))
                         .child(stash.message.clone()),
                 )
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-                })
                 .child(
-                    small_icon_button(
-                        ("stash-menu", place),
-                        "dots-three",
-                        t("sidebar.stashActions"),
-                    )
-                    .dropdown_menu(move |menu, _, cx| {
-                        let act = |action: StashAction| {
-                            move |window: &mut Window, cx: &mut App| {
-                                stash_action(action, index, window, cx);
-                            }
-                        };
-                        let (pop, apply) = (act(StashAction::Pop), act(StashAction::Apply));
-                        let drop = act(StashAction::Drop);
-                        menu.item(menu_item("archive", t("sidebar.stashPop"), None, pop))
-                            .item(menu_item("tray", t("sidebar.stashApply"), None, apply))
-                            .separator()
-                            .item(danger_item("trash", t("sidebar.stashDrop"), None, cx, drop))
-                    }),
+                    h_flex()
+                        .absolute()
+                        .right(px(4.))
+                        .gap(px(2.))
+                        .bg(p.surface_hover)
+                        .invisible()
+                        .group_hover("stash", |style| style.visible())
+                        .child(action("play", "sidebar.stashPop", StashAction::Pop))
+                        .child(action("copy", "sidebar.stashApply", StashAction::Apply))
+                        .child(action("trash", "sidebar.stashDrop", StashAction::Drop)),
                 )
                 .into_any_element()
         };
-        self.session
-            .read(cx)
-            .stashes
-            .iter()
+        let stashes = self.session.read(cx).stashes.iter();
+        stashes
+            .filter(|stash| stash.message.to_lowercase().contains(&query))
             .enumerate()
             .map(row)
             .collect()
     }
 
-    fn tag_rows(&self, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
+    fn tag_rows(&self, cx: &App) -> Vec<AnyElement> {
         let p = *cx.palette();
         let row = |(place, tag): (usize, &gittree_core::git::Tag)| {
             let commit = tag.commit.clone();
-            let tooltip = format!("{} · {}", tag.name, date_time(tag.date));
-            list_row(("tag", place), false, cx)
+            row(("tag", place))
                 .flex_none()
                 .h(px(34.))
-                .px(px(10.))
+                .px(px(8.))
                 .gap(px(8.))
-                .child(icon("tag").size(px(13.)).text_color(p.text_tertiary))
+                .text_color(p.text_secondary)
+                .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .w(px(20.))
+                        .justify_center()
+                        .child(icon("tag").size(px(14.)).text_color(p.text_tertiary)),
+                )
                 .child(div().flex_1().min_w_0().truncate().child(tag.name.clone()))
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-                })
+                .tooltip(hint(format!("{} · {}", tag.name, date_time(tag.date))))
                 .on_click(move |_, window, cx| menus::show_commit(commit.clone(), window, cx))
                 .into_any_element()
         };
@@ -719,6 +1109,169 @@ impl Sidebar {
     }
 }
 
+/// The colors under the pointer are up to each kind of row.
+fn row(id: impl Into<ElementId>) -> Stateful<gpui::Div> {
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .rounded(RADIUS_SMALL)
+        .cursor_pointer()
+}
+
+/// The rows of a section, which scroll when there are many.
+fn section_rows(key: &'static str, rows: Vec<AnyElement>) -> Option<AnyElement> {
+    if rows.is_empty() {
+        return None;
+    }
+    let rows = v_flex()
+        .id((key, 1_usize))
+        .p(px(4.))
+        .gap(px(GAP))
+        .max_h(px(170.))
+        .children(rows)
+        .overflow_y_scrollbar();
+    Some(div().max_h(px(170.)).child(rows).into_any_element())
+}
+
+fn small_loading(cx: &App) -> gpui::Div {
+    let p = cx.palette();
+    h_flex()
+        .flex_none()
+        .gap(px(8.))
+        .text_size(px(11.))
+        .text_color(p.text_tertiary)
+        .child(turning(p.primary))
+        .child(t("common.loading"))
+}
+
+fn section_loading(cx: &App) -> AnyElement {
+    let loading = small_loading(cx).justify_center();
+    loading.min_h(px(56.)).p(px(12.)).into_any_element()
+}
+
+/// A text in the place of what is missing.
+fn nothing(text: SharedString, cx: &App) -> gpui::Div {
+    div()
+        .w_full()
+        .px(px(12.))
+        .py(px(20.))
+        .text_center()
+        .text_size(px(11.))
+        .text_color(cx.palette().text_tertiary)
+        .child(text)
+}
+
+/// As Git writes it: a branch of a remote is not one to work on.
+fn shown_name(branch: &Branch) -> String {
+    match branch.kind {
+        BranchKind::Local => branch.name.clone(),
+        BranchKind::Remote => format!("remotes/{}", branch.name),
+    }
+}
+
+/// Commits to push and to pull, each with its own description.
+fn sync_summary(place: usize, branch: &Branch, cx: &App) -> Option<impl IntoElement + use<>> {
+    let (ahead, behind) = (branch.ahead, branch.behind);
+    if branch.kind == BranchKind::Remote || ahead + behind == 0 {
+        return None;
+    }
+    let p = *cx.palette();
+    let upstream = branch.upstream.clone().unwrap_or_default();
+    let part = |name: &'static str, count: u32, key: &str| {
+        h_flex()
+            .id((name, place))
+            .h_full()
+            .min_w(px(23.))
+            .justify_center()
+            .gap(px(2.))
+            .px(px(4.))
+            .tooltip(hint(tr!(key, count = count, upstream = upstream)))
+            .child(icon(name).size(px(10.)))
+            .child(count.to_string())
+    };
+    let line = div().w(px(1.)).h_full().bg(p.border_subtle);
+    let summary = h_flex()
+        .flex_none()
+        .h(px(20.))
+        .rounded_full()
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_secondary)
+        .text_color(p.signal)
+        .font_family(mono(cx))
+        .text_size(px(9.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .when(ahead > 0, |this| {
+            this.child(part("arrow-up", ahead, "sidebar.aheadOfUpstream"))
+        })
+        .when(ahead > 0 && behind > 0, |this| this.child(line))
+        .when(behind > 0, |this| {
+            this.child(part("arrow-down", behind, "sidebar.behindUpstream"))
+        });
+    Some(summary)
+}
+
+/// Top and height of the highlight after a part of its time: first it reaches
+/// the new branch, then it leaves the old one.
+fn stretch(from: f32, to: f32, passed: f32) -> (f32, f32) {
+    const REACHED: f32 = 0.4;
+    let mix = |a: f32, b: f32, part: f32| a + (b - a) * part;
+    let (top, height) = (from.min(to), (to - from).abs() + ROW);
+    if passed < REACHED {
+        let part = cubic_bezier(0.2, 0., 0., 1.)(passed / REACHED);
+        (mix(from, top, part), mix(ROW, height, part))
+    } else {
+        let part = cubic_bezier(0.16, 1., 0.3, 1.)((passed - REACHED) / (1. - REACHED));
+        (mix(top, to, part), mix(height, ROW, part))
+    }
+}
+
+/// Remote and branch of an upstream. A remote can have a slash in its name.
+fn upstream(upstream: &str, remotes: &[&String]) -> Option<(String, String)> {
+    let parts = |remote: &str| {
+        let branch = upstream.strip_prefix(remote)?.strip_prefix('/')?;
+        Some((remote.to_owned(), branch.to_owned()))
+    };
+    let known = remotes.iter().filter_map(|remote| parts(remote));
+    let known = known.max_by_key(|(remote, _)| remote.len());
+    let (remote, branch) = known.or_else(|| parts(upstream.split_once('/')?.0))?;
+    (!remote.is_empty() && !branch.is_empty()).then_some((remote, branch))
+}
+
+/// The chosen branches that can go: the local ones that are not in use.
+fn deletable(selection: &[Branch]) -> impl Iterator<Item = &Branch> {
+    let local = selection.iter().filter(|it| it.kind == BranchKind::Local);
+    local.filter(|branch| !branch.current)
+}
+
+/// Why none of the chosen branches can be deleted.
+fn undeletable(selection: &[Branch]) -> Option<SharedString> {
+    if deletable(selection).next().is_some() {
+        return None;
+    }
+    let current = selection.iter().any(|branch| branch.current);
+    Some(t(if current {
+        "branchMenu.alreadyCurrent"
+    } else {
+        "branchMenu.localOnly"
+    }))
+}
+
+/// Two branches next to each other, or more in a table.
+fn compare_branches(selection: &[Branch], cx: &mut App) {
+    let mut names = selection.iter().map(|branch| branch.name.clone());
+    let screen = match selection.len() {
+        0 | 1 => return,
+        2 => Screen::CompareBranches {
+            source: names.next().unwrap_or_default(),
+            target: names.next().unwrap_or_default(),
+        },
+        _ => Screen::CompareMatrix(names.take(COMPARED).collect()),
+    };
+    menus::show_screen(screen, cx);
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum StashAction {
     Pop,
@@ -729,9 +1282,10 @@ enum StashAction {
 fn stash_action(action: StashAction, index: usize, window: &mut Window, cx: &mut App) {
     let run = move |window: &mut Window, cx: &mut App| {
         Session::global(cx).update(cx, |session, cx| {
+            // After the others the stash is gone from the list.
             let done = match action {
-                StashAction::Drop => t("branchMenu.operationComplete"),
-                _ => t("feedback.stashApplied"),
+                StashAction::Apply => t("feedback.stashApplied"),
+                StashAction::Pop | StashAction::Drop => SharedString::default(),
             };
             session.git_done(done, window, cx, move |repository| match action {
                 StashAction::Pop => repository.stash_pop(index),
@@ -747,60 +1301,9 @@ fn stash_action(action: StashAction, index: usize, window: &mut Window, cx: &mut
         title: t("sidebar.stashDropTitle"),
         message: t("sidebar.stashDropConfirm"),
         action: t("sidebar.stashDrop"),
-        danger: true,
+        danger: false,
     }
     .ask(window, cx, run);
-}
-
-/// Deletes the merged branches, then asks about the others.
-fn delete_branches(names: Vec<String>, force: bool, window: &mut Window, cx: &mut App) {
-    Session::global(cx).update(cx, |session, cx| {
-        let job = move |repository: &gittree_core::git::Repository| {
-            repository.delete_branches(&names, force)
-        };
-        session.git(
-            window,
-            cx,
-            job,
-            move |session, results: Vec<BranchDeletion>, window, cx| {
-                let failed: Vec<&BranchDeletion> =
-                    results.iter().filter(|it| it.result.is_err()).collect();
-                let (failure, success) = (failed.len(), results.len() - failed.len());
-                session.refresh(None, window, cx);
-                if failed.is_empty() {
-                    let text = tr!("sidebar.batchDeleteAllSuccess", count = success);
-                    return toast(Tone::Success, text, window, cx);
-                }
-                if force {
-                    let text = tr!(
-                        "sidebar.batchDeleteResult",
-                        success = success,
-                        failed = failure
-                    );
-                    let reason = failed[0]
-                        .result
-                        .as_ref()
-                        .err()
-                        .map(crate::format::error_text);
-                    let text = format!("{text}: {}", reason.unwrap_or_default());
-                    return toast(Tone::Error, text, window, cx);
-                }
-                let names = failed
-                    .iter()
-                    .map(|it| it.branch.clone())
-                    .collect::<Vec<_>>();
-                Question {
-                    title: t("branchMenu.forceDeleteTitle"),
-                    message: tr!("sidebar.batchForceDeleteConfirm", count = failure),
-                    action: t("branchMenu.forceDeleteAction"),
-                    danger: true,
-                }
-                .ask(window, cx, move |window, cx| {
-                    delete_branches(names, true, window, cx)
-                });
-            },
-        );
-    });
 }
 
 fn folder_key(kind: BranchKind, path: &str) -> String {
@@ -815,7 +1318,6 @@ fn folder_key(kind: BranchKind, path: &str) -> String {
 /// Groups branches by the part of their name before the last slash.
 fn tree(branches: &[Branch], query: &str, collapsed: impl Fn(&str) -> bool) -> Vec<Item> {
     let mut items = Vec::new();
-    let searching = !query.is_empty();
     for kind in [BranchKind::Local, BranchKind::Remote] {
         let matching: Vec<usize> = (0..branches.len())
             .filter(|&index| branches[index].kind == kind)
@@ -829,7 +1331,7 @@ fn tree(branches: &[Branch], query: &str, collapsed: impl Fn(&str) -> bool) -> V
         } else {
             "branches:remote"
         };
-        let open = searching || !collapsed(key);
+        let open = !collapsed(key);
         items.push(Item::Group { kind, open });
         if !open {
             continue;
@@ -846,7 +1348,7 @@ fn tree(branches: &[Branch], query: &str, collapsed: impl Fn(&str) -> bool) -> V
             }
         }
         for (path, children) in folders {
-            let open = searching || !collapsed(&folder_key(kind, path));
+            let open = !collapsed(&folder_key(kind, path));
             items.push(Item::Folder {
                 kind,
                 path: path.to_owned(),
@@ -869,29 +1371,61 @@ impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let session = self.session.read(cx);
-        let (loaded, worktree_count) = (session.loaded, session.worktrees.len());
+        let open = session.repository.is_some();
+        let (loading, worktree_count) = (open && !session.loaded, session.worktrees.len());
+        let no_worktrees = session.worktrees_read && worktree_count == 0;
         let agents = agents::enabled(cx);
         let showing_agents = agents && session.show_agents;
         let filtering = !self.filter.read(cx).value().is_empty();
-        let list = if self.items.is_empty() {
-            match (loaded, filtering) {
-                (false, _) => crate::ui::loading(t("common.loading"), cx).into_any_element(),
-                (true, true) => {
-                    empty_state("magnifying-glass", t("sidebar.noMatch"), cx).into_any_element()
-                }
-                (true, false) => {
-                    empty_state("git-branch", t("sidebar.noBranches"), cx).into_any_element()
-                }
-            }
-        } else {
-            uniform_list("branches", self.items.len(), cx.processor(Self::rows))
-                .track_scroll(&self.scroll)
+        let list = if !self.items.is_empty() {
+            let list = v_virtual_list(cx.entity(), "branches", self.sizes.clone(), Self::rows);
+            list.track_scroll(&self.scroll)
+                .p(px(INSET))
                 .size_full()
                 .into_any_element()
+        } else if loading {
+            div()
+                .p(px(INSET))
+                .child(section_loading(cx))
+                .into_any_element()
+        } else {
+            let text = if filtering {
+                "sidebar.noMatch"
+            } else {
+                "sidebar.noBranches"
+            };
+            div()
+                .p(px(INSET))
+                .child(nothing(t(text), cx))
+                .into_any_element()
         };
-        let stashes = self.stash_rows(cx);
-        let tags = self.tag_rows(cx);
-        let worktrees = worktree_rows(&self.session, cx);
+        let rows = |key, rows| match loading {
+            true => Some(section_loading(cx)),
+            false => section_rows(key, rows),
+        };
+        let stashes = v_flex()
+            .child(
+                div()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(p.border_subtle)
+                    .child(search_field(
+                        &self.stash_filter,
+                        "magnifying-glass",
+                        window,
+                        cx,
+                    )),
+            )
+            .children(rows("stashes", self.stash_rows(cx)))
+            .into_any_element();
+        let tags = rows("tags", self.tag_rows(cx));
+        let worktrees = if no_worktrees {
+            let text = nothing(t("agents.noWorktrees"), cx).text_size(px(12.));
+            Some(text.into_any_element())
+        } else {
+            section_rows("worktrees", worktree_rows(&self.session, cx))
+        };
         let title = if showing_agents {
             "agents.agents"
         } else {
@@ -910,9 +1444,13 @@ impl Render for Sidebar {
                     .child(
                         title_block(t("sidebar.workspace").to_uppercase(), t(title), cx).flex_1(),
                     )
+                    .when(loading, |this| this.child(small_loading(cx)))
                     .when(!showing_agents, |this| {
+                        let label = t("sidebar.newBranch");
+                        let keys = format!("{label} ({})", shortcut("shift-b"));
                         this.child(
-                            icon_button("new-branch", "plus", t("sidebar.newBranch"))
+                            icon_button("new-branch", "plus", label)
+                                .tooltip(keys)
                                 .on_click(|_, window, cx| menus::new_branch(window, cx)),
                         )
                     })
@@ -934,34 +1472,49 @@ impl Render for Sidebar {
                     div()
                         .flex_none()
                         .px(px(12.))
-                        .pt(px(if agents { 8. } else { 12. }))
-                        .pb(px(8.))
+                        .py(px(8.))
                         .border_b_1()
                         .border_color(p.border_subtle)
                         .child(search_field(&self.filter, "magnifying-glass", window, cx)),
                 )
                 .child(
                     div()
-                        .id("branch-area")
-                        .track_focus(&self.focus)
-                        .on_key_down(cx.listener(Self::key))
+                        .relative()
                         .flex_1()
                         .min_h_0()
-                        .px(px(8.))
-                        .py(px(4.))
-                        .child(list)
-                        .vertical_scrollbar(&self.scroll),
+                        .overflow_hidden()
+                        .children(self.ghost(cx))
+                        .child(
+                            div()
+                                .id("branch-area")
+                                .track_focus(&self.focus)
+                                .on_key_down(cx.listener(Self::key))
+                                .size_full()
+                                .child(list)
+                                .vertical_scrollbar(&self.scroll),
+                        )
+                        .children(self.batch_bar(cx)),
                 )
-                .children(self.batch_bar(cx))
-                .child(self.section(
-                    "worktrees",
-                    t("agents.worktrees"),
-                    worktree_count,
-                    worktrees,
-                    cx,
-                ))
-                .child(self.section("stashes", t("sidebar.stashes"), 0, stashes, cx))
-                .child(self.section("tags", t("sidebar.tags"), 0, tags, cx))
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .bg(p.surface_secondary)
+                        .child(self.section(
+                            "worktrees",
+                            t("agents.worktrees"),
+                            Some(worktree_count),
+                            worktrees,
+                            cx,
+                        ))
+                        .child(self.section(
+                            "stashes",
+                            t("sidebar.stashes"),
+                            None,
+                            Some(stashes),
+                            cx,
+                        ))
+                        .child(self.section("tags", t("sidebar.tags"), None, tags, cx)),
+                )
             })
     }
 }
@@ -1023,10 +1576,49 @@ mod tests {
         );
         let closed = tree(&branches, "", |key| key != "branches:remote");
         assert_eq!(show(&closed), "# # origin(1)");
-        // A search shows its results even in closed groups.
+        // What the user closed stays closed during a search too.
+        assert_eq!(show(&tree(&branches, "deep", |_| true)), "#");
         assert_eq!(
-            show(&tree(&branches, "deep", |_| true)),
+            show(&tree(&branches, "deep", |_| false)),
             "# feature/deep(1) b"
         );
+    }
+
+    #[test]
+    fn upstreams_of_remotes_with_a_slash() {
+        let remotes = ["origin", "team", "team/fork"].map(str::to_owned);
+        let remotes: Vec<_> = remotes.iter().collect();
+        let parts = |name| {
+            let parts = upstream(name, &remotes);
+            parts.map(|(remote, branch)| format!("{remote} {branch}"))
+        };
+        assert_eq!(parts("origin/feature/a").unwrap(), "origin feature/a");
+        assert_eq!(parts("team/fork/main").unwrap(), "team/fork main");
+        assert_eq!(parts("team/main").unwrap(), "team main");
+        assert_eq!(parts("gone/main").unwrap(), "gone main");
+        assert_eq!(parts("main"), None);
+        assert_eq!(parts(""), None);
+    }
+
+    #[test]
+    fn only_other_local_branches_can_go() {
+        let current = Branch {
+            current: true,
+            ..branch("main", BranchKind::Local)
+        };
+        let remote = branch("origin/main", BranchKind::Remote);
+        let other = branch("old", BranchKind::Local);
+        assert!(undeletable(&[current.clone(), remote.clone()]).is_some());
+        let chosen = [current, remote, other];
+        assert_eq!(undeletable(&chosen), None);
+        assert_eq!(deletable(&chosen).count(), 1);
+    }
+
+    #[test]
+    fn the_highlight_covers_both_branches_on_its_way() {
+        assert_eq!(stretch(72., 180., 0.), (72., ROW));
+        assert_eq!(stretch(72., 180., 0.4), (72., 108. + ROW));
+        assert_eq!(stretch(72., 180., 1.), (180., ROW));
+        assert_eq!(stretch(180., 72., 0.4), (72., 108. + ROW));
     }
 }

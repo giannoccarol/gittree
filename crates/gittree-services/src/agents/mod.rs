@@ -300,8 +300,9 @@ impl AgentSessions {
                 dunce::canonicalize(&known.path).is_ok_and(|path| path_key(&path) == key)
             })
             .ok_or_else(|| Error::rejected("The worktree does not belong to the repository"))?;
-        // Git lists the main worktree first.
-        if position == 0 && !main_confirmed {
+        // Git lists the main worktree first; the user works in the open one.
+        let shared = position == 0 || key == path_key(&dunce::canonicalize(repository)?);
+        if shared && !main_confirmed {
             return Err(Error::rejected(
                 "Confirm that the agent may work in the main worktree",
             ));

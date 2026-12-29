@@ -6,6 +6,7 @@ use gittree_services::agents::{
 };
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, px};
+use gpui_component::button::ButtonVariants;
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
@@ -22,12 +23,13 @@ use crate::session::{Session, SessionEvent};
 use crate::theme::{ActivePalette, RADIUS};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Question, Segment, Tone, badge, danger_item, dropdown, empty_state,
-    icon_button, list_row, menu_item, primary, segmented, small_pill, toast_error,
+    Disableable, Form, Question, Segment, Tone, badge, danger_item, dropdown, empty_state, hint,
+    icon_button, list_row, menu_item, primary, ring, segmented, small_pill, toast_error,
 };
 use crate::work::Work;
 
 const TITLE_LIMIT: usize = 120;
+const PROMPT_LIMIT: usize = 32_768;
 
 pub fn enabled(cx: &App) -> bool {
     Services::get(cx).agents.settings().agents_enabled
@@ -69,11 +71,25 @@ fn event_of(kind: TaskEventKind) -> (&'static str, SharedString) {
     (name, t(key))
 }
 
-/// A worktree of the open repository with the last session in it.
+/// A worktree of the open repository with the session that works in it, or
+/// the last one that did.
 struct Place {
     worktree: Worktree,
+    /// It is the open repository.
     main: bool,
+    /// Git lists the main worktree first, and never removes it.
+    first: bool,
     task: Option<AgentTask>,
+}
+
+impl Place {
+    fn folder(&self) -> SharedString {
+        if self.main {
+            t("agents.main")
+        } else {
+            folder_name(&self.worktree.path).into()
+        }
+    }
 }
 
 fn places(session: &Session, cx: &App) -> Vec<Place> {
@@ -82,20 +98,21 @@ fn places(session: &Session, cx: &App) -> Vec<Place> {
         None => Vec::new(),
     };
     let place = |(index, worktree): (usize, &Worktree)| {
-        let task = tasks.iter().find(|task| {
+        let here = |task: &&AgentTask| {
             task.status != TaskStatus::Archived && task.worktree_path == worktree.path
-        });
-        // Git lists the main worktree first.
+        };
+        let active = tasks.iter().filter(here).find(|it| it.status.is_active());
         Place {
             worktree: worktree.clone(),
-            main: index == 0,
-            task: task.cloned(),
+            main: session.path() == Some(worktree.path.as_path()),
+            first: index == 0,
+            task: active.or_else(|| tasks.iter().find(here)).cloned(),
         }
     };
     session.worktrees.iter().enumerate().map(place).collect()
 }
 
-fn place_name(worktree: &Worktree) -> SharedString {
+fn branch_name(worktree: &Worktree) -> SharedString {
     worktree
         .branch
         .clone()
@@ -107,20 +124,19 @@ pub fn worktree_rows(session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
     let p = *cx.palette();
     let enabled = enabled(cx);
     let row = |(index, place): (usize, Place)| {
-        let Place {
-            worktree,
-            main,
-            task,
-        } = place;
-        let dirty = worktree.status.is_some_and(|status| status.changes > 0);
-        let folder = if main {
-            t("agents.main")
-        } else {
-            folder_name(&worktree.path).into()
+        let folder = place.folder();
+        let Place { worktree, task, .. } = &place;
+        let dirty = worktree.status.is_some_and(|status| status.changes > 0)
+            || task.as_ref().is_some_and(|task| task.changes > 0);
+        // Without a branch, the commit says where it is.
+        let name: SharedString = match &worktree.branch {
+            Some(branch) => branch.clone().into(),
+            None if worktree.head.is_empty() => t("agents.detached"),
+            None => worktree.head.clone().into(),
         };
-        let path = worktree.path.clone();
-        let tooltip = SharedString::from(path.display().to_string());
+        let agent = task.as_ref().map(|task| task.agent.id());
         list_row(("worktree", index), false, cx)
+            .cursor_default()
             .h(px(43.))
             .flex_none()
             .pl(px(8.))
@@ -137,10 +153,12 @@ pub fn worktree_rows(session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
                     .min_w_0()
                     .child(
                         div()
+                            .id(("worktree-name", index))
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .line_height(px(18.))
-                            .child(place_name(&worktree)),
+                            .tooltip(hint(name.clone()))
+                            .child(name),
                     )
                     .child(
                         div()
@@ -154,19 +172,19 @@ pub fn worktree_rows(session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
             .when(worktree.locked.is_some(), |this| {
                 this.child(icon("lock-key").size(px(14.)).text_color(p.text_tertiary))
             })
-            .when(task.is_some(), |this| {
-                this.child(icon("robot").size(px(14.)).text_color(p.signal_text))
+            .when_some(agent, |this, agent| {
+                this.child(
+                    div()
+                        .id(("worktree-agent", index))
+                        .flex_none()
+                        .tooltip(hint(agent))
+                        .child(icon("robot").size(px(14.)).text_color(p.signal_text)),
+                )
             })
             .child(
                 icon_button(("worktree-menu", index), "dots-three", t("agents.actions"))
-                    .dropdown_menu(move |menu, _, cx| {
-                        worktree_menu(menu, &worktree, main, enabled, cx)
-                    }),
+                    .dropdown_menu(move |menu, _, cx| worktree_menu(menu, &place, enabled, cx)),
             )
-            .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-            })
-            .on_click(move |_, window, cx| open_worktree(path.clone(), window, cx))
             .into_any_element()
     };
     places(session.read(cx), cx)
@@ -180,16 +198,11 @@ fn open_worktree(path: PathBuf, window: &mut Window, cx: &mut App) {
     Session::global(cx).update(cx, |session, cx| session.add(vec![path], window, cx));
 }
 
-fn worktree_menu(
-    menu: PopupMenu,
-    worktree: &Worktree,
-    main: bool,
-    enabled: bool,
-    cx: &App,
-) -> PopupMenu {
+fn worktree_menu(menu: PopupMenu, place: &Place, enabled: bool, cx: &App) -> PopupMenu {
+    let worktree = &place.worktree;
     let path = || worktree.path.clone();
     let (opened, terminal, locked, removed) = (path(), path(), path(), path());
-    let started = worktree.clone();
+    let (started, shared) = (worktree.clone(), place.main || place.first);
     let lock = worktree.locked.is_none();
     let (lock_icon, lock_text) = if lock {
         ("lock-key", "agents.lock")
@@ -210,7 +223,7 @@ fn worktree_menu(
             t("agents.startAgent"),
             None,
             move |window, cx| {
-                new_session(Some((started.clone(), main)), String::new(), window, cx);
+                new_session(Some((started.clone(), shared)), String::new(), window, cx);
             },
         ))
     })
@@ -224,21 +237,20 @@ fn worktree_menu(
             }
         },
     ))
-    .when(!main, |menu| {
-        menu.item(menu_item(
-            lock_icon,
-            t(lock_text),
-            None,
-            move |window, cx| {
-                let directory = locked.clone();
-                change_worktrees(window, cx, move |repository| match lock {
-                    true => repository.lock_worktree(&directory, "Locked in GitTree"),
-                    false => repository.unlock_worktree(&directory),
-                });
-            },
-        ))
-        .separator()
-        .item(danger_item(
+    .item(menu_item(
+        lock_icon,
+        t(lock_text),
+        None,
+        move |window, cx| {
+            let directory = locked.clone();
+            change_worktrees(window, cx, move |repository| match lock {
+                true => repository.lock_worktree(&directory, "Locked in GitTree"),
+                false => repository.unlock_worktree(&directory),
+            });
+        },
+    ))
+    .when(!shared, |menu| {
+        menu.item(danger_item(
             "trash",
             t("agents.remove"),
             None,
@@ -256,7 +268,9 @@ fn change_worktrees(
     job: impl FnOnce(&Repository) -> gittree_core::Result<()> + Send + 'static,
 ) {
     Session::global(cx).update(cx, |session, cx| {
-        session.git_done(t("branchMenu.operationComplete"), window, cx, job);
+        session.git(window, cx, job, |session, (), window, cx| {
+            session.refresh_worktrees(window, cx);
+        });
     });
 }
 
@@ -279,7 +293,6 @@ fn remove_worktree(directory: PathBuf, window: &mut Window, cx: &mut App) {
         };
         Session::global(cx).update(cx, |session, cx| {
             session.git(window, cx, job, move |session, (), window, cx| {
-                crate::ui::toast(Tone::Success, t("branchMenu.operationComplete"), window, cx);
                 if session.entries.iter().any(|entry| entry.path == removed) {
                     session.close_repository(&removed, window, cx);
                 }
@@ -290,7 +303,7 @@ fn remove_worktree(directory: PathBuf, window: &mut Window, cx: &mut App) {
 }
 
 /// Asks what an agent has to do, in a new worktree or in the given one.
-/// The flag tells the main worktree.
+/// The flag tells one where the user works too.
 pub fn new_session(
     worktree: Option<(Worktree, bool)>,
     prompt: String,
@@ -299,7 +312,7 @@ pub fn new_session(
 ) {
     let agents = Services::get(cx).agents.clone();
     if !agents.settings().agents_enabled {
-        return crate::ui::toast(Tone::Warning, t("agents.featureDisabled"), window, cx);
+        return crate::ui::toast(Tone::Error, t("agents.featureDisabled"), window, cx);
     }
     match worktree {
         None if agents.settings().worktree_root.as_os_str().is_empty() => {
@@ -340,20 +353,7 @@ fn session_form(
     let Some(repository) = session.read(cx).path().map(Path::to_path_buf) else {
         return;
     };
-    let agents = Services::get(cx).agents.clone();
-    let choices = AgentKind::ALL
-        .into_iter()
-        .filter(|kind| agents.settings().enabled_adapters.contains(kind));
-    let choices: Vec<_> = choices
-        .map(|kind| (kind.label(), agent_label(kind)))
-        .collect();
-    let Some(first) = choices.first().map(|choice| choice.0) else {
-        return super::menus::open_settings(Some("agents"), window, cx);
-    };
-    let folder = worktree
-        .as_ref()
-        .map_or(&repository, |worktree| &worktree.path);
-    let recipe = SetupRecipe::detect(folder).filter(|_| worktree.is_none());
+    let choices = AgentKind::ALL.map(|kind| (kind.id(), agent_label(kind)));
     let recipes = [
         SetupRecipe::Npm,
         SetupRecipe::Pnpm,
@@ -369,13 +369,16 @@ fn session_form(
         .eyebrow(t("agents.agents").to_uppercase())
         .action(t("agents.start"))
         .text("title", t("agents.title"), "")
-        .area("prompt", t("agents.prompt"), prompt);
+        .limit(TITLE_LIMIT)
+        .area("prompt", t("agents.prompt"), prompt)
+        .required();
     if worktree.is_none() {
+        let base = session.read(cx).branches.current.clone();
         form = form
             .text(
                 "base",
                 t("agents.baseRef"),
-                session.read(cx).current_branch(),
+                base.unwrap_or_else(|| "HEAD".to_owned()),
             )
             .code()
             .text("branch", t("agents.branch"), "")
@@ -384,7 +387,12 @@ fn session_form(
             .placeholder("agent/task-shortId");
     }
     form = form
-        .choice("agent", t("agents.adapter"), choices, first)
+        .choice(
+            "agent",
+            t("agents.adapter"),
+            choices.to_vec(),
+            AgentKind::Codex.id(),
+        )
         .choice(
             "setup",
             t("agents.setup"),
@@ -395,23 +403,15 @@ fn session_form(
     if worktree.is_none() {
         form = form.flag("custom", t("agents.customPath"), false);
     }
-    if let Some(recipe) = recipe {
-        let (program, arguments) = recipe.command();
-        form = form.note(format!(
-            "{}: {program} {}",
-            t("agents.detected"),
-            arguments.join(" ")
-        ));
-    }
     form.open(window, cx, move |values, window, cx| {
         let agent = values.text("agent");
         let setup = values.text("setup");
         let task = NewTask {
-            title: values.text("title").chars().take(TITLE_LIMIT).collect(),
-            prompt: values.text("prompt"),
+            title: values.text("title"),
+            prompt: values.text("prompt").chars().take(PROMPT_LIMIT).collect(),
             agent: AgentKind::ALL
                 .into_iter()
-                .find(|it| it.label() == agent)
+                .find(|it| it.id() == agent)
                 .unwrap_or(AgentKind::Codex),
             setup: recipes
                 .into_iter()
@@ -453,7 +453,7 @@ fn agent_label(kind: AgentKind) -> SharedString {
     }
 }
 
-/// Runs a request to the agents. The session it returns is shown.
+/// Runs a request to the agents and goes where the new session works.
 fn start(
     window: &mut Window,
     cx: &mut App,
@@ -468,13 +468,42 @@ fn start(
             move || job(&agents),
             |session, started, window, cx| match started {
                 Ok(id) => {
-                    session.show_agent(Some(id), cx);
-                    session.show_agents = true;
-                    session.refresh(None, window, cx);
+                    let task = Services::get(cx).agents.task(&id);
+                    if let Some(task) = task {
+                        activate(session, id, task.worktree_path, window, cx);
+                    }
                 }
                 Err(error) => toast_error(&error, window, cx),
             },
         );
+    });
+}
+
+/// Opens the worktree of a session, with the drawer under it.
+fn activate(
+    session: &mut Session,
+    id: String,
+    worktree: PathBuf,
+    window: &mut Window,
+    cx: &mut Context<Session>,
+) {
+    session.show_agent(Some(id), cx);
+    if session.path() == Some(worktree.as_path()) {
+        session.refresh(None, window, cx);
+    } else {
+        session.add(vec![worktree], window, cx);
+    }
+}
+
+fn resume(id: String, window: &mut Window, cx: &mut App) {
+    let agents = Services::get(cx).agents.clone();
+    Session::global(cx).update(cx, |_, cx| {
+        let job = move || agents.resume(&id);
+        cx.work(window, job, |_, resumed, window, cx| {
+            if let Err(error) = resumed {
+                toast_error(&error, window, cx);
+            }
+        });
     });
 }
 
@@ -517,44 +546,34 @@ impl AgentPanel {
 
     fn card(&self, index: usize, place: Place, cx: &mut Context<Self>) -> AnyElement {
         let p = *cx.palette();
-        let Place {
-            worktree,
-            main,
-            task,
-        } = place;
+        let (folder, shared) = (place.folder(), place.main || place.first);
+        let Place { worktree, task, .. } = place;
         let attention = task.as_ref().is_some_and(|task| task.needs_attention);
         let (state, tone) = match &task {
             Some(task) => state_of(task),
             None => (t("agents.status.available"), Tone::Neutral),
         };
-        let folder = if main {
-            t("agents.main")
-        } else {
-            folder_name(&worktree.path).into()
+        let (title, subtitle) = match (&task, &worktree.branch) {
+            (Some(task), _) => (task.title.clone().into(), task.agent.id().into()),
+            (None, Some(branch)) => (branch.clone().into(), folder),
+            (None, None) => (t("agents.availableWorktree"), folder),
         };
-        let (title, subtitle) = match &task {
-            Some(task) => (task.title.clone().into(), agent_label(task.agent)),
-            None => (place_name(&worktree), folder),
-        };
-        let status = worktree.status.unwrap_or_default();
-        let metrics = format!(
-            "WIP {}  ↑{} ↓{}",
-            status.changes, status.ahead, status.behind
-        );
+        let (changes, ahead, behind) = task
+            .as_ref()
+            .map_or((0, 0, 0), |task| (task.changes, task.ahead, task.behind));
         let button = match &task {
             None => {
                 let worktree = worktree.clone();
                 small_pill(("agent-start", index), t("agents.startAgent"))
-                    .icon(icon("play"))
+                    .w_full()
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        new_session(Some((worktree.clone(), main)), String::new(), window, cx);
+                        new_session(Some((worktree.clone(), shared)), String::new(), window, cx);
                     })
             }
             Some(task) if task.status.is_active() => {
                 let id = task.id.clone();
                 small_pill(("agent-stop", index), t("agents.stop"))
-                    .icon(icon("stop"))
                     .disabled(task.status == TaskStatus::Stopping)
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
@@ -563,15 +582,15 @@ impl AgentPanel {
             }
             Some(task) => {
                 let id = task.id.clone();
-                small_pill(("agent-resume", index), t("agents.resume"))
-                    .icon(icon("play"))
-                    .on_click(move |_, window, cx| {
+                small_pill(("agent-resume", index), t("agents.resume")).on_click(
+                    move |_, window, cx| {
                         cx.stop_propagation();
-                        let id = id.clone();
-                        start(window, cx, move |agents| agents.resume(&id).map(|()| id));
-                    })
+                        resume(id.clone(), window, cx);
+                    },
+                )
             }
         };
+        let button = button.secondary().border_1();
         let (path, id) = (worktree.path.clone(), task.map(|task| task.id));
         let mark = if id.is_some() { "robot" } else { "git-branch" };
         let shown = worktree.clone();
@@ -594,6 +613,8 @@ impl AgentPanel {
             })
             .cursor_pointer()
             .hover(move |style| style.border_color(p.border_strong).bg(p.surface_hover))
+            .tab_index(0)
+            .focus_visible(move |style| style.border_color(p.focus_ring).shadow(ring(p.focus_ring)))
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -616,7 +637,14 @@ impl AgentPanel {
                                     .child(subtitle),
                             ),
                     )
-                    .child(badge(state, tone, cx)),
+                    .child(
+                        badge(state, tone, cx)
+                            .px(px(7.))
+                            .py(px(3.))
+                            .text_size(px(11.))
+                            .line_height(px(14.))
+                            .font_weight(FontWeight::NORMAL),
+                    ),
             )
             .child(
                 h_flex()
@@ -624,18 +652,20 @@ impl AgentPanel {
                     .text_size(px(11.))
                     .text_color(p.text_secondary)
                     .child(icon("git-branch").size(px(13.)))
-                    .child(div().min_w_0().truncate().child(place_name(&worktree))),
+                    .child(div().min_w_0().truncate().child(branch_name(&worktree))),
             )
             .child(
                 h_flex()
-                    .justify_between()
+                    .gap(px(8.))
                     .text_size(px(11.))
                     .text_color(p.text_secondary)
-                    .child(metrics)
-                    .child(button),
+                    .child(format!("WIP {changes}"))
+                    .child(format!("↑{ahead}"))
+                    .child(format!("↓{behind}")),
             )
+            .child(h_flex().justify_end().child(button))
             .on_click(move |_, window, cx| match &id {
-                None => new_session(Some((shown.clone(), main)), String::new(), window, cx),
+                None => new_session(Some((shown.clone(), shared)), String::new(), window, cx),
                 Some(id) => {
                     let agents = &Services::get(cx).agents;
                     if let Err(error) = agents.acknowledge(id) {
@@ -643,10 +673,7 @@ impl AgentPanel {
                     }
                     let (id, path) = (id.clone(), path.clone());
                     Session::global(cx).update(cx, |session, cx| {
-                        session.show_agent(Some(id), cx);
-                        if session.path() != Some(path.as_path()) {
-                            session.add(vec![path], window, cx);
-                        }
+                        activate(session, id, path, window, cx);
                     });
                 }
             })
@@ -773,7 +800,7 @@ impl AgentDrawer {
         Self {
             session,
             screen: cx.new(TerminalView::new),
-            terminal: true,
+            terminal: false,
             shown: None,
         }
     }
@@ -895,7 +922,6 @@ impl Render for AgentDrawer {
         };
         v_flex()
             .size_full()
-            .bg(p.surface_primary)
             .child(
                 h_flex()
                     .flex_none()
@@ -925,7 +951,7 @@ impl Render for AgentDrawer {
                                             .truncate()
                                             .text_size(px(11.))
                                             .text_color(p.text_tertiary)
-                                            .child(format!("{} · {place}", task.agent.label())),
+                                            .child(format!("{} · {place}", task.agent.id())),
                                     ),
                             ),
                     )
@@ -1006,8 +1032,6 @@ pub fn mode_switch(session: &Entity<Session>, cx: &App) -> impl IntoElement + us
 
 /// Height of the drawer that leaves room for the main view.
 pub fn drawer_height(space: f32, cx: &App) -> f32 {
-    Preferences::get(cx)
-        .drawer_height
-        .min(space - 220.)
-        .max(180.)
+    let height = Preferences::get(cx).drawer_height;
+    height.min(space - 220.).max(180.)
 }

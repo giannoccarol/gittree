@@ -282,21 +282,76 @@ impl Stage {
 
     /// Clicks where a picture 1440 points wide shows something.
     pub fn click(&mut self, x: f32, y: f32) {
-        self.press(MouseButton::Left, 1, x, y);
+        self.press(MouseButton::Left, Modifiers::default(), 1, x, y);
     }
 
     pub fn right_click(&mut self, x: f32, y: f32) {
-        self.press(MouseButton::Right, 1, x, y);
+        self.press(MouseButton::Right, Modifiers::default(), 1, x, y);
     }
 
     pub fn double_click(&mut self, x: f32, y: f32) {
-        self.press(MouseButton::Left, 1, x, y);
-        self.press(MouseButton::Left, 2, x, y);
+        self.press(MouseButton::Left, Modifiers::default(), 1, x, y);
+        self.press(MouseButton::Left, Modifiers::default(), 2, x, y);
     }
 
-    fn press(&mut self, button: MouseButton, click_count: usize, x: f32, y: f32) {
+    /// Adds something to what is selected.
+    pub fn also_click(&mut self, x: f32, y: f32) {
+        let modifiers = self.window(|_, cx| Modifiers::secondary_key(cx));
+        self.press(MouseButton::Left, modifiers, 1, x, y);
+    }
+
+    /// Carries what is at a point to another one, without letting it go.
+    pub fn carry(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let at = |(x, y): (f32, f32)| point(px(x), px(y));
+        let button = MouseButton::Left;
+        let moved = |position, pressed_button| {
+            MouseMoveEvent {
+                position,
+                pressed_button,
+                ..MouseMoveEvent::default()
+            }
+            .to_platform_input()
+        };
+        let down = MouseDownEvent {
+            button,
+            position: at(from),
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        let events = [
+            moved(at(from), None),
+            down.to_platform_input(),
+            moved(at((from.0 + 8., from.1)), Some(button)),
+            moved(at(to), Some(button)),
+        ];
+        // Each of them sees what the one before has changed on the screen.
+        for event in events {
+            self.window(|window, cx| window.dispatch_event(event, cx));
+        }
+    }
+
+    /// Lets it go where it is.
+    pub fn release(&mut self) {
+        self.window(|window, cx| {
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position: window.mouse_position(),
+                click_count: 1,
+                ..MouseUpEvent::default()
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+    }
+
+    fn press(
+        &mut self,
+        button: MouseButton,
+        modifiers: Modifiers,
+        click_count: usize,
+        x: f32,
+        y: f32,
+    ) {
         let position = point(px(x), px(y));
-        let modifiers = Modifiers::default();
         self.window(|window, cx| {
             let moved = MouseMoveEvent {
                 position,

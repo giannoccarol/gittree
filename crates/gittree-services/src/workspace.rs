@@ -49,8 +49,8 @@ impl Workspace {
         self.registry().activate(path)
     }
 
-    pub fn reorder(&self, from: usize, to: usize) -> Result<()> {
-        self.registry().reorder(from, to)
+    pub fn arrange(&self, order: &[PathBuf]) -> Result<()> {
+        self.registry().arrange(order)
     }
 
     /// Adds the folders that are repositories and reports the others.

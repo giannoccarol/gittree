@@ -33,12 +33,17 @@ impl AgentKind {
         }
     }
 
-    pub fn program(self) -> Option<PathBuf> {
-        find_program(match self {
+    /// As GitTree 1.x writes it, and the name of the program.
+    pub fn id(self) -> &'static str {
+        match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
             Self::OpenCode => "opencode",
-        })
+        }
+    }
+
+    pub fn program(self) -> Option<PathBuf> {
+        find_program(self.id())
     }
 
     pub(super) fn start_arguments(self, prompt: &str) -> Vec<String> {
