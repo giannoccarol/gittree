@@ -939,13 +939,14 @@ impl Shell {
             files = format!("{files} {more}");
         }
         let title = h_flex()
-            .items_baseline()
             .gap(px(8.))
+            .line_height(px(16.))
             .child(
                 eyebrow(
                     tr!("conflicts.operation", operation = name).to_uppercase(),
                     cx,
                 )
+                .line_height(px(16.))
                 .text_color(p.warning_text)
                 .font_weight(FontWeight::SEMIBOLD),
             )

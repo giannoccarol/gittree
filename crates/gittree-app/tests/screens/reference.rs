@@ -306,21 +306,22 @@ fn dark() {
 /// How long the program takes to prepare a frame. Only an optimized build says
 /// something: a movement needs one every 16 milliseconds, or every 7.
 fn frames() {
-    const FRAMES: u32 = 120;
+    const FRAMES: usize = 240;
     let mut stage = stage();
     let measure = |stage: &mut Stage, name: &str| {
-        let mut slowest = Duration::ZERO;
-        let start = Instant::now();
-        for _ in 0..FRAMES {
+        let frame = |_| {
             let start = Instant::now();
             stage.window_now(|window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
             });
-            slowest = slowest.max(start.elapsed());
-        }
-        let mean = start.elapsed() / FRAMES;
-        println!("frame of {name}: {mean:.2?}, at most {slowest:.2?}");
+            start.elapsed()
+        };
+        let mut times: Vec<Duration> = (0..FRAMES).map(frame).collect();
+        times.sort_unstable();
+        // What else the computer does shows only in the slowest ones.
+        let [half, most] = [FRAMES / 2, FRAMES * 9 / 10].map(|it| times[it]);
+        println!("frame of {name}: {half:.2?}, nine of ten within {most:.2?}");
     };
     measure(&mut stage, "the history");
     stage.right_click(PALETTE.0, PALETTE.1);
