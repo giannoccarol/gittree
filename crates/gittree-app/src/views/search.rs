@@ -4,7 +4,7 @@ use gittree_core::git::BranchKind;
 use gpui::prelude::*;
 use gpui::{
     App, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle, SharedString,
-    StyledText, WeakEntity, Window, div, px,
+    StyledText, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::dialog::DialogEntrance;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -18,9 +18,10 @@ use crate::i18n::{language, t};
 use crate::preferences::WorkspaceMode;
 use crate::services::Services;
 use crate::session::{RemoteAction, Session, Target};
-use crate::theme::ActivePalette;
+use crate::theme::{ActivePalette, Height, RADIUS, RADIUS_COVER};
+use crate::ui::motion::mix;
 use crate::ui::{
-    Disableable, Tone, empty_state, eyebrow, list_row, small_pill, toast, toast_error,
+    Disableable, Tone, empty_state, eyebrow, ground, reacting, small_pill, toast, toast_error,
 };
 use crate::work::Work;
 
@@ -106,10 +107,16 @@ pub fn open(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| Search::new(window, cx));
     cx.set_global(Opened(view.downgrade()));
     let input = view.read(cx).input.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let p = cx.palette();
+        let mut shadow = p.shadow(Height::High);
+        shadow.insert(0, ground(cx));
         dialog
             .w(px(640.))
-            .margin_top(px(125.))
+            .margin_top(window.viewport_size().height * 0.14)
+            .rounded(RADIUS_COVER)
+            .border_color(p.border_default)
+            .shadow(shadow)
             .close_button(false)
             .entrance(DialogEntrance::FadeSlide)
             .on_ok(|_, _, _| false)
@@ -322,7 +329,6 @@ impl Search {
         let p = *cx.palette();
         let marks = HighlightStyle {
             color: Some(p.text_link),
-            font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         };
         // Positions in the lower case text are only valid for ASCII.
@@ -335,26 +341,43 @@ impl Search {
             .map(|(start, found)| (start..start + found.len(), marks))
             .collect();
         let label = StyledText::new(item.label.clone()).with_highlights(found);
-        list_row(("result", index), Some(index) == self.selected, cx)
+        let selected = Some(index) == self.selected;
+        let row = h_flex()
+            .id(("result", index))
+            .w_full()
             .flex_none()
-            .h(px(44.))
-            .px(px(10.))
+            .min_h(px(48.))
+            .p(px(8.))
             .gap(px(12.))
+            .rounded(RADIUS)
+            .cursor_pointer()
             .child(
-                icon(item.group.look().0)
-                    .size(px(16.))
-                    .text_color(p.text_tertiary),
+                h_flex()
+                    .flex_none()
+                    .size(px(32.))
+                    .justify_center()
+                    .rounded(px(10.))
+                    .bg(p.surface_secondary)
+                    .text_color(p.text_secondary)
+                    .child(icon(item.group.look().0).size(px(17.))),
             )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().child(label))
+                    .line_height(relative(1.45))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label),
+                    )
                     .when(!item.note.is_empty(), |this| {
                         this.child(
                             div()
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(px(10.5))
                                 .text_color(p.text_tertiary)
                                 .child(item.note.clone()),
                         )
@@ -365,11 +388,18 @@ impl Search {
                     .flex_none()
                     .max_w(px(260.))
                     .truncate()
-                    .text_size(px(11.))
-                    .text_color(p.text_secondary)
+                    .text_size(px(10.5))
+                    .text_color(p.text_tertiary)
                     .child(item.detail.clone()),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)));
+        reacting(("result-touch", index), row, move |row, touched| {
+            row.bg(match selected {
+                true => p.surface_hover,
+                false => mix(p.surface_primary, p.surface_hover, touched.color),
+            })
+        })
+        .shift(3.)
     }
 }
 
@@ -417,11 +447,11 @@ impl Render for Search {
             if group != Some(item.group) {
                 group = Some(item.group);
                 let title = t(item.group.look().1).to_uppercase();
-                let title = eyebrow(title, cx)
+                let title = h_flex()
                     .flex_none()
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .pb(px(4.));
+                    .h(px(28.))
+                    .px(px(8.))
+                    .child(eyebrow(title, cx).text_size(px(9.5)));
                 rows.push(title.into_any_element());
             }
             rows.push(self.row(index, item, &query, cx).into_any_element());
@@ -437,12 +467,12 @@ impl Render for Search {
                 h_flex()
                     .h(px(58.))
                     .px(px(16.))
-                    .gap(px(10.))
+                    .gap(px(12.))
                     .border_b_1()
                     .border_color(p.border_subtle)
                     .child(
                         icon("magnifying-glass")
-                            .size(px(17.))
+                            .size(px(20.))
                             .text_color(p.text_tertiary),
                     )
                     .child(
@@ -450,6 +480,7 @@ impl Render for Search {
                             Input::new(&self.input)
                                 .text_size(px(14.))
                                 .appearance(false)
+                                .px_0()
                                 .cleanable(true),
                         ),
                     )

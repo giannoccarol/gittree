@@ -85,13 +85,17 @@ pub fn show_view<V: Render>(width: f32, view: Entity<V>, window: &mut Window, cx
     });
 }
 
+/// Hides the window behind a dialog. The library has one color for what is
+/// behind all of them.
+pub fn ground(cx: &App) -> BoxShadow {
+    BoxShadow::new(px(0.), px(0.), cx.palette().surface_overlay).spread_radius(px(9999.))
+}
+
 /// The wide dialogs about repositories, on a ground that hides the window.
 pub fn wide_frame(dialog: Dialog, cx: &App) -> Dialog {
     let p = cx.palette();
     let mut shadow = p.shadow(Height::High);
-    // The library has one color for what is behind all dialogs.
-    let ground = BoxShadow::new(px(0.), px(0.), p.surface_overlay).spread_radius(px(9999.));
-    shadow.insert(0, ground);
+    shadow.insert(0, ground(cx));
     frame(dialog, 760., cx).shadow(shadow)
 }
 

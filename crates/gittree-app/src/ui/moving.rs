@@ -146,18 +146,23 @@ impl RenderOnce for Knob {
 #[derive(IntoElement)]
 pub(super) struct Choices {
     pub chosen: Option<usize>,
+    /// Equal parts, unless a name needs more.
+    pub even: bool,
     pub buttons: Vec<Button>,
 }
 
 impl RenderOnce for Choices {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let chosen = self.chosen;
+        let (chosen, even) = (self.chosen, self.even);
         let thumb = Thumb::new(chosen, window, cx);
         let buttons = self.buttons.into_iter().enumerate().map(|(index, button)| {
             let place = thumb.chosen.clone();
             // Shares the room when the control is as wide as its parent.
             div()
-                .flex_grow(1.)
+                .map(|this| match even {
+                    true => this.flex_1(),
+                    false => this.flex_grow(1.),
+                })
                 .child(button)
                 .when(chosen == Some(index), |this| {
                     this.on_prepaint(move |bounds, _, _| place.set(Some(bounds)))

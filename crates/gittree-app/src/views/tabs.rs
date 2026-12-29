@@ -3,7 +3,7 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, MouseButton, SharedString, Stateful, Window, div, px, radians,
+    KeyDownEvent, MouseButton, SharedString, Stateful, Transformation, Window, div, px, radians,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::popover::Popover;
@@ -17,6 +17,7 @@ use crate::preferences::Preferences;
 use crate::session::{Session, VISIBLE_TABS};
 use crate::theme::{ActivePalette, Height, RADIUS, RADIUS_PANEL, mono};
 use crate::tr;
+use crate::ui::motion::{Curve, FAST, Touched, follow, mix};
 use crate::ui::{
     Button, hint, icon_button, outline_shadow, search_field, strong_bar_pill, sync_badge, turning,
 };
@@ -195,10 +196,11 @@ impl Tabs {
         &mut self,
         place: usize,
         tab: Tab,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = *cx.palette();
+        let touched = Touched::new(("tab-touch", place), true, window, cx);
         let Tab {
             path,
             name,
@@ -214,27 +216,31 @@ impl Tabs {
             .filter(|(target, _)| *target == path)
             .map(|(_, after)| *after);
         let controls = active || focus.contains_focused(window, cx);
-        let shown = |control: Stateful<Div>, always: bool| {
+        let pointed = touched.color;
+        let shown = |control: AnyElement, always: bool| {
             div()
                 .flex_none()
-                .when(!always, |this| {
-                    this.opacity(0.)
-                        .group_hover("tab", |style| style.opacity(1.))
-                })
+                .when(!always, |this| this.opacity(pointed))
                 .child(control)
         };
         let pin = {
             let path = path.clone();
-            let sign = icon("push-pin").size(px(12.));
             let label = t(if pinned { "tabs.unpin" } else { "tabs.pin" });
+            let touched = Touched::new(("pin-touch", place), true, window, cx);
+            let resting = if pinned { p.primary } else { p.text_tertiary };
+            let turned = if pinned { 1. } else { touched.place };
+            let size = 1. + 0.1 * touched.place;
+            let sign = icon("push-pin").size(px(12.));
             control(("pin", place), label, cx)
-                .hover(move |style| style.bg(p.primary_soft).text_color(p.primary))
-                .when(pinned, |this| this.text_color(p.primary))
-                .child(if pinned {
-                    sign.rotate(radians(-0.314))
-                } else {
-                    sign
-                })
+                .bg(mix(p.surface_primary, p.primary_soft, touched.color))
+                .text_color(mix(resting, p.primary, touched.color))
+                .child(
+                    sign.transform(
+                        Transformation::scale(gpui::size(size, size))
+                            .with_rotation(radians(-0.314 * turned)),
+                    ),
+                )
+                .child(touched.sense(px(0.)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.session
@@ -243,9 +249,17 @@ impl Tabs {
         };
         let close = {
             let path = path.clone();
+            let touched = Touched::new(("close-touch", place), true, window, cx);
+            let size = 1. + 0.15 * touched.place - 0.25 * touched.press;
             control(("close", place), t("common.close"), cx)
-                .hover(move |style| style.bg(p.error_soft).text_color(p.error_text))
-                .child(icon("x").size(px(12.)))
+                .bg(mix(p.surface_primary, p.error_soft, touched.color))
+                .text_color(mix(p.text_tertiary, p.error_text, touched.color))
+                .child(
+                    icon("x")
+                        .size(px(12.))
+                        .transform(Transformation::scale(gpui::size(size, size))),
+                )
+                .child(touched.sense(px(0.)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.close(&path, window, cx);
@@ -257,7 +271,9 @@ impl Tabs {
             pinned,
         };
         let this = cx.weak_entity();
-        let dot = if active { 8.75 } else { 7. };
+        let on = if active { 1. } else { 0. };
+        let dot = follow(("dot", place), on, FAST, Curve::Spring, window, cx);
+        let dot = 7. + 1.75 * dot;
         h_flex()
             .id(("tab", place))
             .group("tab")
@@ -284,21 +300,13 @@ impl Tabs {
                     .shadow(p.shadow(Height::Low))
             })
             .when(!active, |this| {
-                this.border_color(p.border_subtle)
-                    .bg(match pinned {
-                        true => p.surface_primary,
-                        false => p.surface_secondary,
-                    })
-                    .text_color(p.text_secondary)
-            })
-            // Always there: without it the tab would not see the pointer leave
-            // while it is active.
-            .hover(move |style| match active {
-                true => style,
-                false => style
-                    .border_color(p.border_default)
-                    .bg(p.surface_hover)
-                    .text_color(p.text_primary),
+                let back = match pinned {
+                    true => p.surface_primary,
+                    false => p.surface_secondary,
+                };
+                this.border_color(mix(p.border_subtle, p.border_default, pointed))
+                    .bg(mix(back, p.surface_hover, pointed))
+                    .text_color(mix(p.text_secondary, p.text_primary, pointed))
             })
             .focus_visible(move |style| {
                 style.shadow(outline_shadow(p.border_focus, p.surface_primary))
@@ -366,9 +374,10 @@ impl Tabs {
                     .tooltip(hint(path.display().to_string()))
                     .child(name),
             )
-            .child(shown(pin, controls || pinned))
+            .child(shown(pin.into_any_element(), controls || pinned))
             .children(self.sync("sync", place, &path, cx))
-            .child(shown(close, controls))
+            .child(shown(close.into_any_element(), controls))
+            .child(touched.sense(px(0.)))
     }
 
     /// The button with the tabs that have no room, and its menu.
@@ -407,6 +416,8 @@ impl Tabs {
                 view.update(cx, |this, cx| this.menu(window, cx).into_any_element())
             })
             .p(px(8.))
+            .border_color(p.border_default)
+            .shadow(p.shadow(Height::Middle))
             .rounded(RADIUS_PANEL);
         div().flex_none().occlude().child(menu)
     }
@@ -537,9 +548,8 @@ fn control(id: (&'static str, usize), label: SharedString, cx: &App) -> Stateful
         .aria_label(label.clone())
         .size(px(18.))
         .justify_center()
+        .relative()
         .rounded_full()
-        .bg(p.surface_primary)
-        .text_color(p.text_tertiary)
         .cursor_pointer()
         .tab_index(0)
         .focus_visible(move |style| style.shadow(outline_shadow(p.border_focus, p.surface_primary)))
