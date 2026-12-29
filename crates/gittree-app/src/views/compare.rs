@@ -3,11 +3,12 @@
 use gittree_core::git::{BranchComparison, CommitComparison, FileChange, GraphCommit, ReflogEntry};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, FontWeight, SharedString,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, ClipboardItem, Context, Div, ElementId, Entity, FontWeight, SharedString,
+    UniformListScrollHandle, Window, div, point, px, uniform_list,
 };
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
+use std::time::Duration;
 
 use super::diff_view::DiffView;
 use super::menus;
@@ -15,11 +16,12 @@ use crate::assets::icon;
 use crate::format::{day, error_text, exact_time, file_name, short_hash};
 use crate::i18n::t;
 use crate::session::{Screen, Session, SessionEvent};
-use crate::theme::{ActivePalette, Height, RADIUS, RADIUS_COVER, mono};
+use crate::theme::{ActivePalette, Height, RADIUS, RADIUS_COVER, RADIUS_SMALL, mono};
 use crate::tr;
+use crate::ui::motion::mix;
 use crate::ui::{
-    Form, Tone, badge, code, empty_state, hint, loading, pill, small_icon_button, small_pill,
-    title_block, toast, toast_error,
+    Form, Tone, badge, code, empty_state, enter_in, hint, icon_pill, loading, pill, reacting,
+    small_pill, title_block, toast, toast_error,
 };
 use crate::work::Work;
 
@@ -35,6 +37,16 @@ pub(super) fn cover(cx: &App) -> Div {
         .border_color(p.border_subtle)
         .bg(p.surface_shell)
         .shadow(p.shadow(Height::High))
+}
+
+/// What stands in the place of a content comes up while it appears.
+pub(super) fn appearing(id: &'static str, content: Div) -> impl IntoElement {
+    enter_in(
+        Duration::from_millis(420),
+        id,
+        point(px(0.), px(12.)),
+        content,
+    )
 }
 
 /// The bar of a comparison, with the button that closes it.
@@ -73,6 +85,7 @@ fn arrow(cx: &App) -> impl IntoElement + use<> {
 fn caption(text: SharedString, cx: &App) -> Div {
     div()
         .text_size(px(9.5))
+        .line_height(px(13.8))
         .text_color(cx.palette().text_tertiary)
         .child(text.to_uppercase())
 }
@@ -80,6 +93,7 @@ fn caption(text: SharedString, cx: &App) -> Div {
 fn number(value: usize) -> Div {
     div()
         .text_size(px(16.))
+        .line_height(px(23.2))
         .font_weight(FontWeight::SEMIBOLD)
         .child(value.to_string())
 }
@@ -126,16 +140,15 @@ impl CompareBranches {
 fn compared_commit(index: usize, commit: &GraphCommit, cx: &App) -> impl IntoElement + use<> {
     let p = *cx.palette();
     let hash = commit.hash.clone();
-    h_flex()
+    let row = h_flex()
         .id(("commit", index))
         .w_full()
-        .h(px(31.))
+        .h(px(30.))
         .px(px(16.))
         .gap(px(12.))
         .border_b_1()
         .border_color(p.border_subtle)
         .cursor_pointer()
-        .hover(move |style| style.bg(p.surface_hover))
         .child(
             code(short_hash(&hash).to_owned(), cx)
                 .flex_none()
@@ -174,14 +187,23 @@ fn compared_commit(index: usize, commit: &GraphCommit, cx: &App) -> impl IntoEle
             Session::global(cx).update(cx, |_, cx| {
                 cx.emit(SessionEvent::ShowCommit(hash.clone()));
             });
-        })
+        });
+    reacting(("commit-row", index), row, move |row, touched| {
+        row.bg(mix(
+            p.surface_hover.opacity(0.),
+            p.surface_hover,
+            touched.color,
+        ))
+    })
+    .shift(2.)
 }
 
 impl Render for CompareBranches {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let Some(result) = &self.result else {
-            return cover(cx).child(loading(t("common.loading"), cx));
+            let wait = loading(t("common.loading"), cx);
+            return cover(cx).child(appearing("loading", wait));
         };
         let title = h_flex()
             .gap(px(8.))
@@ -231,6 +253,24 @@ impl Render for CompareBranches {
 
 // --- Several branches -----------------------------------------------------
 
+/// Height of the rows of the table: the one of the names, then the others.
+const TITLES: f32 = 32.2;
+const COUNTS: f32 = 32.9;
+
+/// Room of a name in the table, with its margins and its line.
+fn name_width(name: &str, window: &Window) -> f32 {
+    let mut style = window.text_style();
+    style.font_weight = FontWeight::MEDIUM;
+    let (text, run) = (
+        SharedString::from(name.to_owned()),
+        style.to_run(name.len()),
+    );
+    let line = window
+        .text_system()
+        .shape_line(text, px(10.5), &[run], None);
+    line.width().as_f32() + 25.
+}
+
 /// Commits of each branch that another one does not have.
 pub struct CompareMatrix {
     names: Vec<String>,
@@ -263,16 +303,25 @@ impl CompareMatrix {
 }
 
 impl Render for CompareMatrix {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let Some(cells) = &self.cells else {
-            return cover(cx).child(loading(t("common.loading"), cx));
+            let wait = loading(t("common.loading"), cx);
+            return cover(cx).child(appearing("loading", wait));
         };
-        let cell = || {
+        // Like a table: each column takes room by the length of its name.
+        let widths: Vec<f32> = self
+            .names
+            .iter()
+            .map(|name| name_width(name, window))
+            .collect();
+        let first = widths.iter().copied().fold(0., f32::max);
+        let cell = |width: f32, height: f32| {
             h_flex()
-                .flex_1()
-                .min_w(px(120.))
-                .h(px(32.))
+                .flex_grow(width)
+                .flex_shrink_0()
+                .flex_basis(px(width))
+                .h(px(height))
                 .px(px(12.))
                 .justify_center()
                 .border_b_1()
@@ -280,8 +329,8 @@ impl Render for CompareMatrix {
                 .border_color(p.border_subtle)
                 .text_size(px(11.))
         };
-        let name = |id: SharedString, text: &str| {
-            cell()
+        let name = |id: SharedString, text: &str, width: f32, height: f32| {
+            cell(width, height)
                 .id(id)
                 .bg(p.surface_secondary)
                 .text_size(px(10.5))
@@ -292,32 +341,56 @@ impl Render for CompareMatrix {
         };
         let titles = self.names.iter().enumerate();
         let head = h_flex()
-            .child(cell().bg(p.surface_secondary))
-            .children(titles.map(|(index, text)| name(format!("column-{index}").into(), text)));
+            .child(cell(first, TITLES).bg(p.surface_secondary))
+            .children(titles.map(|(index, text)| {
+                name(
+                    format!("column-{index}").into(),
+                    text,
+                    widths[index],
+                    TITLES,
+                )
+            }));
         let rows = cells.iter().enumerate().map(|(row, counts)| {
             let counts = counts.iter().enumerate().map(|(column, count)| {
-                let place = cell().id((SharedString::from(format!("cell-{row}")), column));
+                let id = (SharedString::from(format!("cell-{row}")), column);
+                let place = cell(widths[column], COUNTS).id(id.clone());
                 match count {
                     _ if row == column => place
                         .bg(p.surface_secondary)
                         .text_color(p.text_tertiary)
-                        .child("—"),
-                    None => place.text_color(p.error_text).child("!"),
+                        .child("—")
+                        .into_any_element(),
+                    None => place.text_color(p.error_text).child("!").into_any_element(),
                     Some(count) => {
                         let screen = Screen::CompareBranches {
                             source: self.names[column].clone(),
                             target: self.names[row].clone(),
                         };
-                        place
+                        let place = place
                             .cursor_pointer()
-                            .hover(move |style| style.bg(p.surface_hover).text_color(p.text_link))
                             .on_click(move |_, _, cx| menus::show_screen(screen.clone(), cx))
-                            .child(count.to_string())
+                            .child(count.to_string());
+                        reacting(
+                            (ElementId::from(id), "count"),
+                            place,
+                            move |place, touched| {
+                                let none = p.surface_hover.opacity(0.);
+                                place
+                                    .bg(mix(none, p.surface_hover, touched.color))
+                                    .text_color(mix(p.text_primary, p.text_link, touched.color))
+                            },
+                        )
+                        .into_any_element()
                     }
                 }
             });
             h_flex()
-                .child(name(format!("row-{row}").into(), &self.names[row]))
+                .child(name(
+                    format!("row-{row}").into(),
+                    &self.names[row],
+                    first,
+                    COUNTS,
+                ))
                 .children(counts.collect::<Vec<_>>())
         });
         let title = h_flex()
@@ -436,26 +509,22 @@ impl CompareCommits {
             None => path.clone(),
         };
         let selected = self.selected.as_ref() == Some(&path);
-        h_flex()
+        let row = h_flex()
             .id(("file", index))
             .w_full()
-            .h(px(33.))
+            .h(px(32.))
             .px(px(12.))
             .gap(px(8.))
             .border_b_1()
             .border_color(p.border_subtle)
             .cursor_pointer()
-            .when(selected, |this| this.bg(p.surface_active))
-            .when(!selected, |this| {
-                this.hover(move |style| style.bg(p.surface_hover))
-            })
             .tooltip(hint(full))
             .child(
                 h_flex()
                     .flex_none()
                     .size(px(16.))
                     .justify_center()
-                    .rounded(px(5.))
+                    .rounded(RADIUS_SMALL)
                     .bg(soft)
                     .text_color(color)
                     .font_family(mono(cx))
@@ -482,8 +551,16 @@ impl CompareCommits {
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select(path.clone(), window, cx);
-            }))
-            .into_any_element()
+            }));
+        let (rest, over) = match selected {
+            true => (p.surface_active, p.surface_active),
+            false => (p.surface_hover.opacity(0.), p.surface_hover),
+        };
+        reacting(("file-row", index), row, move |row, touched| {
+            row.bg(mix(rest, over, touched.color))
+        })
+        .shift(2.)
+        .into_any_element()
     }
 }
 
@@ -491,7 +568,8 @@ impl Render for CompareCommits {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let Some(result) = &self.result else {
-            return cover(cx).child(loading(t("commitCompare.loading"), cx));
+            let wait = loading(t("commitCompare.loading"), cx);
+            return cover(cx).child(appearing("loading", wait));
         };
         let hash = |hash: &str| hash.get(..8).unwrap_or(hash).to_owned();
         let title = h_flex()
@@ -528,7 +606,8 @@ impl Render for CompareCommits {
         };
         let files = card().id("file-list").flex_none().w(px(280.));
         let files = if result.files.is_empty() {
-            files.child(empty_state("check-circle", t("commitCompare.noDiff"), cx))
+            let nothing = empty_state("check-circle", t("commitCompare.noDiff"), cx);
+            files.child(appearing("no-files", nothing))
         } else {
             files
                 .child(list.track_scroll(&self.scroll).size_full())
@@ -605,7 +684,7 @@ fn reflog_row(index: usize, entry: &ReflogEntry, wide: bool, cx: &App) -> AnyEle
         .id(row.clone())
         .group(row.clone())
         .w_full()
-        .h(px(37.))
+        .h(px(36.))
         .px(px(12.))
         .gap(px(12.))
         .border_b_1()
@@ -625,8 +704,7 @@ fn reflog_row(index: usize, entry: &ReflogEntry, wide: bool, cx: &App) -> AnyEle
                 code(entry.selector.clone(), cx)
                     .id(("reflog-ref", index))
                     .flex_none()
-                    .w(px(96.))
-                    .truncate()
+                    .min_w(px(90.))
                     .text_size(px(11.))
                     .text_color(p.text_primary)
                     .tooltip(hint(entry.selector.clone())),
@@ -656,15 +734,17 @@ fn reflog_row(index: usize, entry: &ReflogEntry, wide: bool, cx: &App) -> AnyEle
                 .opacity(0.)
                 .group_hover(row, |style| style.opacity(1.))
                 .child(
-                    small_icon_button(
+                    icon_pill(
                         ("reflog-branch", index),
                         "git-branch",
                         t("reflog.createBranch"),
                     )
+                    .w(px(28.))
                     .on_click(move |_, window, cx| branch_here(branch.clone(), window, cx)),
                 )
                 .child(
-                    small_icon_button(("reflog-copy", index), "copy", t("reflog.copyHash"))
+                    icon_pill(("reflog-copy", index), "copy", t("reflog.copyHash"))
+                        .w(px(28.))
                         .on_click(move |_, window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                             toast(Tone::Success, t("reflog.hashCopied"), window, cx);
@@ -678,13 +758,15 @@ impl Render for Reflog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let Some(entries) = &self.entries else {
-            return cover(cx).child(loading(t("common.loading"), cx));
+            let wait = loading(t("common.loading"), cx);
+            return cover(cx).child(appearing("loading", wait));
         };
         let wide = window.viewport_size().width > px(720.);
         let body = div().id("reflog-area").flex_1().min_h_0().p(px(12.));
         let body = if entries.is_empty() {
             let text = t("reflog.empty");
-            body.child(empty_state("clock-counter-clockwise", text, cx))
+            let nothing = empty_state("clock-counter-clockwise", text, cx);
+            body.child(appearing("no-entries", nothing))
         } else {
             let list = uniform_list(
                 "reflog",

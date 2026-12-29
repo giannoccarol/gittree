@@ -5,8 +5,8 @@ use gittree_core::git::{ConflictFile, OperationKind, OperationState, Resolution}
 use gittree_services::ai::AiText;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, ListHorizontalSizingBehavior, PathBuilder, Pixels, ScrollStrategy,
+    AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
+    FontWeight, HighlightStyle, ListHorizontalSizingBehavior, PathBuilder, Pixels, ScrollStrategy,
     SharedString, Subscription, TextAlign, TextRun, UniformListScrollHandle, Window, canvas, div,
     fill, point, px, size, uniform_list,
 };
@@ -22,7 +22,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::compare::cover;
+use super::compare::{appearing, cover};
 use super::merge::{Step, push_remote, stepper};
 use super::shell::RestoreInspector;
 use super::{agents, menus};
@@ -34,6 +34,7 @@ use crate::services::Services;
 use crate::session::{Screen, Session, operation_name};
 use crate::theme::{ActivePalette, FONT_CAPTION, Height, Palette, RADIUS_COVER, mono};
 use crate::tr;
+use crate::ui::motion::{self, Curve, mix};
 use crate::ui::{
     Align, Button, Disableable, Question, Tone, Translated, badge, code, eyebrow, hint,
     icon_button, list_row, loading, menu_words, pill, primary, search_field, secondary_text,
@@ -1483,7 +1484,7 @@ impl Conflicts {
         // buttons leave no room.
         let place = h_flex()
             .flex_1()
-            .min_w(px(208.))
+            .min_w(px(211.))
             .gap(px(8.))
             .child(step(
                 "conflict-up",
@@ -1513,7 +1514,8 @@ impl Conflicts {
                     .ml(px(8.))
                     .flex_shrink_1()
                     .min_w_0()
-                    .truncate(),
+                    // It may go a little into the space after it.
+                    .whitespace_nowrap(),
             );
         let actions = h_flex().flex_wrap().gap(px(8.)).map(|this| match block {
             _ if open.written.by_hand => this.child(note("conflicts.manualMode")),
@@ -1642,24 +1644,32 @@ impl Conflicts {
         places: Vec<Option<Range<usize>>>,
         active: Option<usize>,
         scroll: &UniformListScrollHandle,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *cx.palette();
+        let mut follow = |id: ElementId, on: bool| {
+            let to = if on { 1. } else { 0. };
+            motion::follow(id, to, motion::FAST, Curve::Smooth, window, cx)
+        };
+        // How much each conflict is the chosen one.
+        let chosen: Vec<f32> = (0..places.len())
+            .map(|block| follow((id, block).into(), Some(block) == active))
+            .collect();
+        // Less strong when it does not have the lines of the chosen conflict.
+        let missing = |block: usize| places.get(block).is_none_or(Option::is_none);
+        let faint = follow(id.into(), active.is_some_and(missing));
         let lines = version.lines.clone();
         let gutter = gutter_width(lines.len());
         let font = mono(cx);
         let this = cx.weak_entity();
         let list = uniform_list(id, lines.len(), move |range, _, _| {
             let row = |index: usize| {
-                let background = |chosen| match chosen {
-                    true => p.conflict_active_soft,
-                    false => p.conflict_active_dim,
-                };
                 let hit = |place: &Option<Range<usize>>| {
                     place.as_ref().is_some_and(|place| place.contains(&index))
                 };
                 let block = places.iter().position(hit);
-                let chosen = block.is_some() && block == active;
+                let part = block.map_or(0., |block| chosen[block]);
                 let this = this.clone();
                 h_flex()
                     .id(index)
@@ -1682,15 +1692,12 @@ impl Conflicts {
                             .pl(CODE_SPACE - px(2.))
                             .pr(CODE_SPACE)
                             .border_l_2()
-                            .border_color(if chosen {
-                                p.conflict_active_ring
-                            } else {
-                                gpui::transparent_black()
-                            })
+                            .border_color(p.conflict_active_ring.opacity(part))
+                            .opacity(1. - 0.45 * faint)
                             .whitespace_nowrap()
                             .when(block.is_some(), |this| {
-                                this.bg(background(chosen))
-                                    .hover(|style| style.bg(background(true)))
+                                this.bg(mix(p.conflict_active_dim, p.conflict_active_soft, part))
+                                    .hover(|style| style.bg(p.conflict_active_soft))
                             })
                             .child(lines[index].clone()),
                     )
@@ -1892,7 +1899,12 @@ impl Conflicts {
         .inset_0()
     }
 
-    fn versions(&mut self, typing: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn versions(
+        &mut self,
+        typing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.scroll_together();
         let p = *cx.palette();
         let vertical = Preferences::get(cx).vertical_merge;
@@ -1939,6 +1951,7 @@ impl Conflicts {
             left(&open.incoming_places),
             active,
             &self.incoming_scroll,
+            window,
             cx,
         );
         let current = self.pane(
@@ -1947,6 +1960,7 @@ impl Conflicts {
             left(&open.current_places),
             active,
             &self.current_scroll,
+            window,
             cx,
         );
         let incoming = part(title(t("conflicts.incoming"), p.success_text), incoming).border_r_1();
@@ -1977,14 +1991,21 @@ impl Conflicts {
             .into_any_element()
     }
 
-    fn body(&mut self, left: usize, typing: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn body(
+        &mut self,
+        left: usize,
+        typing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = *cx.palette();
         let push = self.session.read(cx).push_after_merge;
         let Some(open) = &self.open else {
             if left > 0 {
-                return loading(t("common.loading"), cx).flex_1().into_any_element();
+                let wait = loading(t("common.loading"), cx).flex_1();
+                return appearing("conflicts-loading", wait).into_any_element();
             }
-            return v_flex()
+            let ready = v_flex()
                 .flex_1()
                 .items_center()
                 .justify_center()
@@ -1995,8 +2016,8 @@ impl Conflicts {
                 .child(
                     self.continue_button("conflicts-ready", 0, push, cx)
                         .icon(icon("check")),
-                )
-                .into_any_element();
+                );
+            return appearing("ready", ready).into_any_element();
         };
         let main = v_flex()
             .flex_1()
@@ -2064,6 +2085,7 @@ impl Conflicts {
                         Vec::new(),
                         None,
                         &scroll,
+                        window,
                         cx,
                     )))
                 })
@@ -2075,7 +2097,7 @@ impl Conflicts {
         main.child(bar)
             .children(explanation)
             .child(base)
-            .child(self.versions(typing, cx))
+            .child(self.versions(typing, window, cx))
             .into_any_element()
     }
 
@@ -2237,7 +2259,7 @@ impl Render for Conflicts {
             total - left.min(total)
         );
         let typing = self.editor.focus_handle(cx).is_focused(window);
-        let body = self.body(left, typing, cx);
+        let body = self.body(left, typing, window, cx);
         cover(cx)
             .track_focus(&self.focus)
             .occlude()
