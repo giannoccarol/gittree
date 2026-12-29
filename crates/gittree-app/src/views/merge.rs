@@ -18,11 +18,11 @@ use crate::format::{day, short_hash};
 use crate::i18n::t;
 use crate::preferences::WorkspaceMode;
 use crate::session::{Screen, Session};
-use crate::theme::ActivePalette;
+use crate::theme::{ActivePalette, FONT_BUTTON, Height, RADIUS, RADIUS_COVER, RADIUS_PANEL};
 use crate::tr;
 use crate::ui::{
-    Disableable, GRIP_CENTER, Grip, Segment, Tone, badge, code, eyebrow, grip, loading, pill,
-    primary, secondary_text, segmented, small_pill, toast, toast_error,
+    Disableable, GRIP_CENTER, Grip, Tone, badge, code, eyebrow, grip, loading, pill, primary,
+    small_pill, toast, toast_error,
 };
 use crate::work::Work;
 
@@ -248,15 +248,16 @@ impl Merge {
         let p = *cx.palette();
         let chip = |name: &str, soft| {
             code(name.to_owned(), cx)
-                .px(px(9.))
-                .py(px(3.))
-                .rounded(px(12.))
-                .max_w(px(280.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded_full()
+                .max_w(px(220.))
                 .truncate()
-                .bg(if soft {
-                    p.primary_soft
-                } else {
-                    p.surface_tertiary
+                .line_height(px(17.4))
+                .font_weight(FontWeight::MEDIUM)
+                .map(|this| match soft {
+                    true => this.bg(p.primary_soft).text_color(p.primary),
+                    false => this.bg(p.surface_hover),
                 })
         };
         let conflicts = self
@@ -267,8 +268,10 @@ impl Merge {
             .flex_none()
             .h(px(60.))
             .px(px(16.))
-            .gap(px(12.))
-            .child(eyebrow(t("mergeWorkspace.mergeAction").to_uppercase(), cx))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(p.border_subtle)
+            .child(eyebrow(t("mergeWorkspace.mergeAction").to_uppercase(), cx).mr(px(4.)))
             .child(chip(&self.source, true))
             .child(
                 icon("arrow-right")
@@ -279,7 +282,6 @@ impl Merge {
             .child(div().flex_1())
             .child(
                 small_pill("merge-refresh", t("mergeWorkspace.refreshPreview"))
-                    .h(px(28.))
                     .icon(icon("arrows-clockwise"))
                     .loading(self.refreshing)
                     .disabled(self.refreshing || self.is_busy() || self.loaded.is_none())
@@ -312,14 +314,19 @@ impl Merge {
                 .gap(px(4.))
                 .child(
                     div()
+                        // The letters of 1.x were further apart: it is the
+                        // room they took, for the same words on each line.
+                        .max_w(gpui::relative(0.94))
+                        .font_family(FONT_BUTTON)
                         .text_size(px(10.))
+                        .line_height(px(14.5))
                         .text_color(p.text_tertiary)
-                        .truncate()
                         .child(t(label).to_uppercase()),
                 )
                 .child(
                     div()
                         .text_size(px(20.))
+                        .line_height(px(29.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .when(warn, |this| this.text_color(p.warning_text))
                         .child(value.to_string()),
@@ -335,13 +342,15 @@ impl Merge {
                     .h(px(30.))
                     .flex_none()
                     .px(px(16.))
-                    .gap(px(10.))
+                    .gap(px(12.))
                     .border_b_1()
                     .border_color(p.border_subtle)
                     .text_size(px(11.))
                     .child(
                         code(short_hash(&commit.hash).to_owned(), cx)
                             .flex_none()
+                            .w(px(60.))
+                            .text_size(px(11.))
                             .text_color(p.text_tertiary),
                     )
                     .child(
@@ -349,6 +358,7 @@ impl Merge {
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .text_size(px(12.))
                             .child(commit.subject.clone()),
                     )
                     .child(
@@ -362,6 +372,7 @@ impl Merge {
                     .child(
                         div()
                             .flex_none()
+                            .text_size(px(10.5))
                             .text_color(p.text_tertiary)
                             .child(day(commit.date)),
                     )
@@ -408,13 +419,8 @@ impl Merge {
                             .children(commits)
                             .when(total > SHOWN_COMMITS, |this| {
                                 let more = total - SHOWN_COMMITS;
-                                this.child(
-                                    secondary_text(
-                                        tr!("mergeWorkspace.conflictPredictionMore", count = more),
-                                        cx,
-                                    )
-                                    .p(px(10.)),
-                                )
+                                let key = "mergeWorkspace.conflictPredictionMore";
+                                this.child(overflow_note(tr!(key, count = more), cx))
                             })
                             .overflow_y_scrollbar(),
                     ),
@@ -422,12 +428,7 @@ impl Merge {
             .child(
                 section(t("mergeWorkspace.riskAssessment"), None, cx)
                     .flex_none()
-                    .child(
-                        v_flex()
-                            .px(px(16.))
-                            .py(px(4.))
-                            .children(self.risks(loaded, cx)),
-                    ),
+                    .child(v_flex().p(px(8.)).children(self.risks(loaded, cx))),
             )
     }
 
@@ -468,7 +469,7 @@ impl Merge {
             }
             let actions = h_flex()
                 .mt(px(6.))
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(
                     small_pill("merge-view", t("mergeWorkspace.viewChanges"))
                         .disabled(self.is_busy())
@@ -532,16 +533,17 @@ impl Merge {
                 let color = if name == "warning" {
                     p.warning
                 } else {
-                    p.text_link
+                    p.primary
                 };
                 h_flex()
                     .items_start()
-                    .py(px(10.))
+                    .p(px(8.))
                     .gap(px(8.))
+                    .rounded(px(8.))
                     .when(index > 0, |this| {
                         this.border_t_1().border_color(p.border_subtle)
                     })
-                    .child(icon(name).size(px(14.)).mt(px(3.)).text_color(color))
+                    .child(icon(name).size(px(14.)).mt(px(1.)).text_color(color))
                     .child(
                         v_flex()
                             .flex_1()
@@ -549,12 +551,15 @@ impl Merge {
                             .child(
                                 div()
                                     .text_size(px(12.))
+                                    .line_height(px(17.4))
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(title),
                             )
                             .child(
                                 div()
+                                    .mt(px(1.))
                                     .text_size(px(10.5))
+                                    .line_height(px(15.2))
                                     .text_color(p.text_tertiary)
                                     .child(detail),
                             )
@@ -585,6 +590,7 @@ impl Merge {
         let note = |key: &str| {
             div()
                 .text_size(px(11.))
+                .line_height(px(16.))
                 .text_color(p.text_secondary)
                 .child(t(key))
         };
@@ -597,45 +603,54 @@ impl Merge {
                 this.child(
                     v_flex()
                         .flex_none()
-                        .p(px(14.))
-                        .gap(px(8.))
-                        .rounded(px(16.))
+                        .relative()
+                        .p(px(12.))
+                        .pl(px(15.))
+                        .rounded(RADIUS_PANEL)
                         .border_1()
-                        .border_color(p.warning)
+                        .border_l_0()
+                        .border_color(p.border_subtle)
+                        .child(
+                            div()
+                                .absolute()
+                                .inset(px(-1.))
+                                .left_0()
+                                .rounded(RADIUS_PANEL)
+                                .border_l_3()
+                                .border_color(p.warning),
+                        )
                         .child(
                             h_flex()
                                 .gap(px(8.))
+                                .line_height(px(19.))
                                 .text_color(p.warning_text)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(icon("warning").size(px(15.)))
+                                .child(icon("warning").size(px(14.)).text_color(p.warning))
                                 .child(t("mergeWorkspace.conflictPredictionTitle")),
                         )
-                        .child(note("mergeWorkspace.conflictPredictionDetail"))
+                        .child(note("mergeWorkspace.conflictPredictionDetail").mt(px(4.)))
                         .child(
                             code(names, cx)
+                                .mt(px(8.))
                                 .px(px(12.))
                                 .py(px(8.))
-                                .rounded(px(10.))
+                                .rounded(RADIUS)
+                                .text_size(px(11.))
+                                .line_height(px(17.6))
                                 .bg(p.surface_secondary),
                         )
-                        .child(note("mergeWorkspace.conflictWillOpenResolver")),
+                        .child(note("mergeWorkspace.conflictWillOpenResolver").mt(px(8.))),
                 )
             })
             .child(
                 section(t("mergeWorkspace.incomingChanges"), Some(count), cx)
                     .flex_1()
                     .min_h_0()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .pt(px(10.))
-                            .child(self.diff.clone()),
-                    )
+                    .child(div().flex_1().min_h_0().child(self.diff.clone()))
                     .when(loaded.comparison.diff.truncated, |this| {
                         let shown = loaded.comparison.diff.text.lines().count();
                         let text = tr!("mergeWorkspace.diffPreviewTruncated", shown = shown);
-                        this.child(secondary_text(text, cx).p(px(10.)))
+                        this.child(overflow_note(text, cx))
                     }),
             )
     }
@@ -644,29 +659,34 @@ impl Merge {
         let p = *cx.palette();
         let busy = self.is_busy();
         let blocked = self.loaded.is_none() || !self.blocking_files().is_empty();
-        let this = cx.weak_entity();
-        let strategies = segmented(
-            "merge-strategy",
-            28.,
-            [
-                (MergeStrategy::FastForward, "ff", "ffDesc"),
-                (MergeStrategy::NoFastForward, "noff", "noffDesc"),
-                (MergeStrategy::Squash, "squash", "squashDesc"),
-            ]
-            .map(|(strategy, label, hint)| {
-                Segment::new(strategy, t(&format!("mergeWorkspace.{label}")))
-                    .hint(t(&format!("mergeWorkspace.{hint}")))
-                    .disabled(busy)
-            }),
-            self.strategy,
-            move |strategy, _, cx| {
-                let _ = this.update(cx, |this, cx| {
+        let strategies = [
+            (MergeStrategy::FastForward, "ff", "ffDesc"),
+            (MergeStrategy::NoFastForward, "noff", "noffDesc"),
+            (MergeStrategy::Squash, "squash", "squashDesc"),
+        ]
+        .map(|(strategy, label, hint)| {
+            let active = self.strategy == strategy;
+            small_pill(label, t(&format!("mergeWorkspace.{label}")))
+                .tooltip(t(&format!("mergeWorkspace.{hint}")))
+                .aria_selected(active)
+                .when(active, |this| {
+                    this.text_color(p.text_primary)
+                        .shadow(p.shadow(Height::Low))
+                })
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.strategy = strategy;
                     cx.notify();
-                });
-            },
-            cx,
-        );
+                }))
+        });
+        let strategies = h_flex()
+            .id("merge-strategy")
+            .flex_none()
+            .p(px(3.))
+            .gap(px(4.))
+            .rounded_full()
+            .bg(p.surface_secondary)
+            .children(strategies);
         let summary = tr!(
             "mergeWorkspace.mergeSummary",
             source = self.source,
@@ -689,7 +709,7 @@ impl Merge {
             .gap(px(12.))
             .border_t_1()
             .border_color(p.border_subtle)
-            .child(div().flex_none().child(strategies))
+            .child(strategies)
             .child(
                 div()
                     .flex_1()
@@ -767,7 +787,7 @@ pub fn push_remote(session: &Session, branch: &str) -> String {
 fn section(title: SharedString, count: Option<usize>, cx: &App) -> Div {
     let p = *cx.palette();
     v_flex()
-        .rounded(px(16.))
+        .rounded(RADIUS_PANEL)
         .border_1()
         .border_color(p.border_subtle)
         .overflow_hidden()
@@ -776,16 +796,33 @@ fn section(title: SharedString, count: Option<usize>, cx: &App) -> Div {
                 .flex_none()
                 .h(px(36.))
                 .px(px(12.))
-                .rounded_t(px(15.))
+                .gap(px(8.))
+                .rounded_t(RADIUS_PANEL - px(1.))
                 .border_b_1()
                 .border_color(p.border_subtle)
                 .bg(p.surface_secondary)
+                .font_family(FONT_BUTTON)
                 .text_size(px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_secondary)
                 .child(div().flex_1().child(title))
-                .children(count.map(|count| count.to_string())),
+                .children(count.map(|count| {
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text_tertiary)
+                        .child(count.to_string())
+                })),
         )
+}
+
+/// Says that a list goes on.
+fn overflow_note(text: SharedString, cx: &App) -> Div {
+    div()
+        .p(px(12.))
+        .text_center()
+        .text_size(px(11.))
+        .text_color(cx.palette().text_tertiary)
+        .child(text)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -804,28 +841,28 @@ pub fn stepper(steps: Vec<(SharedString, Step)>, cx: &App) -> Div {
         .h(px(37.))
         .px(px(16.))
         .gap(px(8.))
-        .border_t_1()
         .border_b_1()
         .border_color(p.border_subtle)
         .bg(p.surface_secondary)
         .text_size(px(11.));
+    let mut done = false;
     for (index, (label, step)) in steps.into_iter().enumerate() {
         if index > 0 {
-            let color = if step == Step::Next {
-                p.border_default
-            } else {
-                p.text_tertiary
+            let color = match done {
+                true => p.success,
+                false => p.border_default,
             };
             row = row.child(div().w(px(28.)).h(px(1.)).bg(color));
         }
+        done = step == Step::Done;
         let (background, color) = match step {
             Step::Done => (p.success_soft, p.success_text),
             Step::Active | Step::Warning => (p.primary, p.text_inverse),
             Step::Next => (p.surface_primary, p.text_tertiary),
         };
         let mark = match step {
-            Step::Done => icon("check").size(px(11.)).into_any_element(),
-            Step::Warning => icon("warning").size(px(11.)).into_any_element(),
+            Step::Done => icon("check").size(px(10.)).into_any_element(),
+            Step::Warning => icon("warning").size(px(10.)).into_any_element(),
             _ => (index + 1).to_string().into_any_element(),
         };
         row = row
@@ -897,9 +934,11 @@ impl Render for Merge {
             .on_action(cx.listener(|this, _: &RestoreInspector, _, cx| this.close(cx)))
             .w(px(width))
             .h(px(height))
-            .rounded(px(20.))
+            .rounded(RADIUS_COVER)
+            .border_1()
+            .border_color(p.border_default)
             .bg(p.surface_primary)
-            .shadow_xl()
+            .shadow(p.shadow(Height::High))
             .child(self.header(cx))
             .child(stepper(
                 vec![
@@ -914,7 +953,12 @@ impl Render for Merge {
             ))
             .child(body)
             .child(self.footer(window, cx))
-            .child(grip("stretch-merge", true, cx).right(px(5.)).bottom(px(5.)))
+            // On the border, like the corner of a field.
+            .child(
+                grip("stretch-merge", true, cx)
+                    .right(px(-1.))
+                    .bottom(px(-1.)),
+            )
     }
 }
 
