@@ -4,7 +4,7 @@ use gittree_services::ai::Language;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable,
-    KeyBinding, Menu, MenuItem, MouseButton, SharedString, Window, actions, div, px,
+    KeyBinding, Menu, MenuItem, MouseButton, Pixels, SharedString, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Disableable, Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
@@ -81,6 +81,11 @@ pub fn bind_keys(cx: &mut App) {
         let quit = MenuItem::action(t("common.quit"), Quit);
         cx.set_menus([Menu::new("GitTree").items([quit])]);
     }
+}
+
+/// Width of the window without the shadow that Linux windows draw themselves.
+fn inner_width(window: &Window) -> Pixels {
+    window.viewport_size().width - window.client_inset().unwrap_or_default() * 2.
 }
 
 /// Closes the program, after a question when something would be lost.
@@ -528,7 +533,7 @@ impl Shell {
         };
         let drawer = agents::enabled(cx) && session.drawer.is_some();
         let height = agents::drawer_height(f32::from(window.viewport_size().height) - 250., cx);
-        let wide = window.viewport_size().width > px(1180.);
+        let wide = inner_width(window) > px(1180.);
         panel(cx)
             .flex_1()
             .child(
@@ -643,7 +648,7 @@ impl Shell {
         let x: f32 = event.event.position.x.into();
         let left: f32 = event.bounds.left().into();
         let right: f32 = event.bounds.right().into();
-        let space = f32::from(window.viewport_size().width);
+        let space = f32::from(inner_width(window));
         // Written to disk with the next saved change; a file for every
         // movement would be too much.
         let preferences = cx.global_mut::<Preferences>();
@@ -668,6 +673,8 @@ impl Shell {
         let (inspector, inspector_width) =
             (preferences.inspector_open, px(preferences.inspector_width));
         let maximized = inspector && self.maximized;
+        // Next to it, the history would have no room in a narrow window.
+        let inspector = maximized || (inspector && inner_width(window) > px(1120.));
         h_flex()
             .id("panels")
             .flex_1()

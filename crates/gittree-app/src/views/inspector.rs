@@ -295,6 +295,7 @@ impl Inspector {
             .line_height(relative(1.45))
             .font_weight(FontWeight::SEMIBOLD)
             .line_clamp(2)
+            .text_ellipsis()
             .child(title);
         v_flex()
             .flex_none()
@@ -442,7 +443,7 @@ impl Inspector {
                         .text_color(p.text_secondary)
                         .child(body.clone());
                     this.child(match long && !self.expanded_body {
-                        true => text.line_clamp(2).into_any_element(),
+                        true => text.line_clamp(2).text_ellipsis().into_any_element(),
                         false => div()
                             .id("commit-body")
                             .max_h(px(220.))
