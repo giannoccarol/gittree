@@ -32,6 +32,9 @@ public static class Mouse {
     Point p; p.X = x < 0 ? r.Right + x : x; p.Y = y;
     ClientToScreen(window, ref p);
     SetCursorPos(p.X - 1, p.Y);
+    // Windows shows no pointer until a mouse has moved, and the line above
+    // is not a movement for it.
+    mouse_event(1, 1, 0, 0, UIntPtr.Zero);
     System.Threading.Thread.Sleep(100);
     SetCursorPos(p.X, p.Y);
     System.Threading.Thread.Sleep(300);
@@ -101,4 +104,4 @@ Start-Sleep 1
 [Mouse]::Click($window, -33, 27)
 Test-That 'the close button ends the program' ($process.WaitForExit(10000))
 if (-not $process.HasExited) { $process.Kill() }
-if ($failures) { throw "$($failures.Count) clicks did nothing" }
+if ($failures) { throw "$($failures.Count) checks failed" }
