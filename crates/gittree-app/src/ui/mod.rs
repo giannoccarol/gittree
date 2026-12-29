@@ -27,7 +27,7 @@ pub use menu::{
     menu_item, menu_open, menu_words, noted_item,
 };
 use menu::{choice, menu_layer};
-pub use moving::{Caret, caret};
+pub use moving::{Caret, Reacting, caret, reacting};
 use moving::{Choices, Knob};
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
@@ -663,7 +663,17 @@ pub fn secondary_text(text: impl Into<SharedString>, cx: &App) -> Div {
 
 /// New content comes from a side while it appears; another name starts it again.
 pub fn enter(id: impl Into<ElementId>, from: Point<Pixels>, content: Div) -> impl IntoElement {
-    let motion = Animation::new(Duration::from_millis(280)).with_easing(gpui::ease_out_quint());
+    enter_in(motion::NORMAL, id, from, content)
+}
+
+/// [`enter`], for what takes another time.
+pub fn enter_in(
+    time: Duration,
+    id: impl Into<ElementId>,
+    from: Point<Pixels>,
+    content: Div,
+) -> impl IntoElement {
+    let motion = Animation::new(time).with_easing(|passed| motion::Curve::Settle.at(passed));
     content
         .relative()
         .with_animation(id, motion, move |content, part| {

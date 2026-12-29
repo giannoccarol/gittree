@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Corners, Hsla, IntoElement, Pixels, Window, canvas, div, fill, point, px, radians,
-    size,
+    App, Bounds, Corners, Div, ElementId, Hsla, IntoElement, Pixels, Stateful, Window, canvas, div,
+    fill, point, px, radians, size,
 };
 use gpui_component::{ElementExt, h_flex};
 
 use super::Button;
-use super::motion::{self, Curve, Glide, follow, mix};
+use super::motion::{self, Curve, Glide, Touched, follow, mix};
 use crate::assets::icon;
 use crate::theme::{ActivePalette, Height};
 
@@ -49,6 +49,61 @@ impl RenderOnce for Caret {
             .when(open < 1., |this| {
                 this.rotate(radians((open - 1.) * std::f32::consts::FRAC_PI_2))
             })
+    }
+}
+
+type Change = Box<dyn FnOnce(Stateful<Div>, &Touched) -> Stateful<Div>>;
+
+/// An element that changes little by little under the pointer.
+#[derive(IntoElement)]
+pub struct Reacting {
+    id: ElementId,
+    element: Stateful<Div>,
+    shift: f32,
+    live: bool,
+    change: Change,
+}
+
+/// `change` gives the element its look: [`Touched::color`] is for its colors.
+/// It takes the place of `hover`, that changes them at once. What the element
+/// contains has to be in it already.
+pub fn reacting(
+    id: impl Into<ElementId>,
+    element: Stateful<Div>,
+    change: impl FnOnce(Stateful<Div>, &Touched) -> Stateful<Div> + 'static,
+) -> Reacting {
+    Reacting {
+        id: id.into(),
+        element,
+        shift: 0.,
+        live: true,
+        change: Box::new(change),
+    }
+}
+
+impl Reacting {
+    /// How far to the right the pointer moves it.
+    pub fn shift(mut self, points: f32) -> Self {
+        self.shift = points;
+        self
+    }
+
+    /// Whether it reacts.
+    pub fn live(mut self, live: bool) -> Self {
+        self.live = live;
+        self
+    }
+}
+
+impl RenderOnce for Reacting {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let touched = Touched::new((self.id, "touch"), self.live, window, cx);
+        let shift = px(self.shift * touched.place);
+        let element = (self.change)(self.element.relative(), &touched);
+        element
+            .when(shift != px(0.), |this| this.left(shift))
+            // It stays where it was, or its edge would come and go.
+            .child(touched.sense(shift))
     }
 }
 

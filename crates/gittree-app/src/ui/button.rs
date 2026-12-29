@@ -475,7 +475,7 @@ impl RenderOnce for Button {
             .child(skin)
             .children(ring)
             .child(content)
-            .child(touched.sense())
+            .child(touched.sense(px(0.)))
             .when(live, |this| {
                 this.on_any_mouse_down(|_, window, cx| {
                     // A press does not move the focus nor selects the text.
