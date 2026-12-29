@@ -11,6 +11,7 @@ use gittree_app::views::{agents, compare, dialogs, menus, open_repository};
 use gittree_core::git::{BlameRow, CommitAction};
 use gittree_services::ai::AiText;
 use gpui::SharedString;
+use image::RgbaImage;
 use std::time::{Duration, Instant};
 
 pub const ALL: [(&str, fn()); 11] = [
@@ -367,10 +368,15 @@ fn comparisons() {
 fn movements() {
     let mut stage = stage();
     let ends = |stage: &mut Stage, name: &str, times: &[u64], action: &dyn Fn(&mut Stage)| {
+        let before = stage.shot(&format!("film-{name}-before"));
         let end = stage.film(name, times, action);
         let still = stage.shot(&format!("film-{name}-still"));
-        let other = end.pixels().zip(still.pixels()).filter(|(a, b)| a != b);
-        assert_eq!(other.count(), 0, "{name} does not end in place");
+        let changed = |a: &RgbaImage, b: &RgbaImage| {
+            let pairs = a.pixels().zip(b.pixels());
+            pairs.filter(|(a, b)| a != b).count()
+        };
+        assert_eq!(changed(&end, &still), 0, "{name} does not end in place");
+        assert!(changed(&before, &still) > 1000, "{name} shows nothing");
     };
     let quick = [0, 40, 80, 120, 180];
     let slow = [0, 60, 120, 180, 280];

@@ -87,6 +87,8 @@ fn of_window<T: 'static>(
 /// What goes over everything else in a window: its menus and its messages.
 pub fn top_layers(window: &Window, cx: &mut App) -> impl IntoElement + use<> {
     div()
+        .absolute()
+        .inset_0()
         .child(menu_layer(window, cx))
         .child(toast_layer(window, cx))
 }
