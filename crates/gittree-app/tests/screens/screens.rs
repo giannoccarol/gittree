@@ -173,12 +173,7 @@ fn author() {
     stage.shot("author-changes");
     stage.click(1013., 657.);
     stage.shot("author-dialog");
-    let main = if cfg!(target_os = "macos") {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    };
-    stage.key(main);
+    stage.key(select_all());
     stage.write("Ada Lovelace");
     stage.key("enter");
     stage.shot("author-saved");
@@ -376,6 +371,14 @@ fn settings_window() {
     assert!(asked == about, "another page than About");
 }
 
+fn select_all() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    }
+}
+
 fn agent_limit(stage: &mut Stage) {
     let limit = |stage: &mut Stage| {
         stage.window(|_, cx| Services::get(cx).agents.settings().max_concurrent)
@@ -387,10 +390,10 @@ fn agent_limit(stage: &mut Stage) {
     stage.click(1131., 376.);
     assert_eq!(limit(stage), before + 1);
     stage.click(1092., 383.);
-    stage.key("ctrl-a");
+    stage.key(select_all());
     stage.write("12");
     assert_eq!(limit(stage), 12);
-    stage.key("ctrl-a");
+    stage.key(select_all());
     stage.write("99");
     assert_eq!(limit(stage), 12, "99 is out of range");
     // Only an active window says that a field was left.
@@ -986,6 +989,9 @@ fn sidebar() {
 
 /// Six repositories: four tabs and a menu for the others.
 fn tabs() {
+    // On macOS the buttons of the system come before the tabs.
+    let moved = if cfg!(target_os = "macos") { 64. } else { 0. };
+    let at = |x: f32| x + moved;
     let mut stage = Stage::new();
     let parent = stage.path().parent().unwrap().to_path_buf();
     let names = ["alpha", "beta", "gamma", "delta", "epsilon"];
@@ -1023,7 +1029,7 @@ fn tabs() {
     assert_eq!(open(&mut stage), "alpha", "the first new one opens");
     // The last one is found in the menu and takes the fourth place.
     let bar = stage.shot("tabs");
-    stage.click(565., 27.);
+    stage.click(at(565.), 27.);
     let menu = stage.shot("tabs-menu");
     assert!(menu != bar, "no menu for the other tabs");
     stage.write("psi");
@@ -1031,12 +1037,12 @@ fn tabs() {
         stage.shot("tabs-search") != menu,
         "the menu does not search"
     );
-    stage.click(450., 113.);
+    stage.click(at(450.), 113.);
     assert_eq!(open(&mut stage), "epsilon");
     assert_eq!(order(&mut stage), "repo alpha beta epsilon gamma delta");
     let chosen = stage.shot("tabs-chosen");
     // The second tab goes after the third one.
-    stage.carry((190., 27.), (375., 27.));
+    stage.carry((at(190.), 27.), (at(375.), 27.));
     assert!(
         stage.shot("tabs-drag") != chosen,
         "no sign of where it goes"
@@ -1045,7 +1051,7 @@ fn tabs() {
     assert_eq!(order(&mut stage), "repo beta alpha epsilon gamma delta");
     assert_eq!(open(&mut stage), "epsilon", "moving is not choosing");
     // It is the third one now, and the keyboard brings it back.
-    stage.click(310., 27.);
+    stage.click(at(310.), 27.);
     assert_eq!(open(&mut stage), "alpha");
     stage.key("alt-left");
     stage.key("alt-left");
@@ -1055,7 +1061,7 @@ fn tabs() {
     session(&mut stage, |session, _, cx| session.pin_tab(&beta, cx));
     assert_eq!(order(&mut stage), "beta alpha repo epsilon gamma delta");
     stage.shot("tabs-pinned");
-    stage.carry((190., 27.), (40., 27.));
+    stage.carry((at(190.), 27.), (at(40.), 27.));
     stage.release();
     assert_eq!(order(&mut stage), "beta alpha repo epsilon gamma delta");
     let pinned = |stage: &mut Stage| stage.window(|_, cx| Preferences::get(cx).is_pinned(&beta));
