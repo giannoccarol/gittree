@@ -44,7 +44,9 @@ CAPTURE[process.platform](picture);
 if (fs.statSync(picture).size < 10_000) failure ??= 'nothing is on the screen';
 const logs = path.join(data, 'logs');
 for (const name of fs.existsSync(logs) ? fs.readdirSync(logs) : []) {
-  process.stdout.write(`--- ${name}\n${fs.readFileSync(path.join(logs, name), 'utf8')}\n`);
+  const log = fs.readFileSync(path.join(logs, name), 'utf8');
+  process.stdout.write(`--- ${name}\n${log}\n`);
+  if (/failed to load font.*"DM Sans"/.test(log)) failure ??= 'its font is missing';
 }
 if (failure) throw new Error(`GitTree did not start: ${failure}`);
 child.removeAllListeners('exit');
