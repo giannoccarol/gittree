@@ -7,11 +7,9 @@ use gpui::{
     KeyDownEvent, Pixels, ScrollStrategy, SharedString, Size, Stateful, Window, div, px, size,
 };
 use gpui_component::animation::cubic_bezier;
-use gpui_component::button::ButtonVariants;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::menu::ContextMenuExt;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Sizable, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
+use gpui_component::{VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
@@ -29,9 +27,9 @@ use crate::session::{RemoteAction, Screen, Session, SessionEvent};
 use crate::theme::{ActivePalette, RADIUS_PANEL, RADIUS_SMALL, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, MENU_REM, Question, Tone, Translated, WithRem, badge, caret, counter, danger_item,
-    hint, icon_button, menu_item, menu_open, note_menu, search_field, small_icon_button,
-    small_pill, title_block, toast, turning,
+    ContextMenu, Disableable, Question, Tone, Translated, badge, caret, counter, danger_item, hint,
+    icon_button, menu_item, menu_open, search_field, small_icon_button, small_pill, title_block,
+    toast, turning,
 };
 use crate::work::Work;
 
@@ -547,8 +545,7 @@ impl Sidebar {
                             }),
                         ),
                 )
-                .context_menu(move |menu, window, cx| {
-                    note_menu(window, cx);
+                .context_menu(move |menu, _, cx| {
                     let selection = this
                         .read_with(cx, |this, cx| this.selection(cx))
                         .unwrap_or_default();
@@ -563,7 +560,6 @@ impl Sidebar {
                                     count = deletable(&selection).count()
                                 ),
                                 undeletable(&selection).or(pending),
-                                cx,
                                 move |window, cx| {
                                     let _ = delete
                                         .update(cx, |this, cx| this.delete_selected(window, cx));
@@ -576,10 +572,9 @@ impl Sidebar {
                                 move |_, cx| compare_branches(&compare, cx),
                             ));
                     }
-                    menus::branch_menu(menu, &menu_branch, window, cx)
+                    menus::branch_menu(menu, &menu_branch, cx)
                 });
-        // Its submenus are drawn by the library alone.
-        WithRem::new(MENU_REM, row).into_any_element()
+        row.into_any_element()
     }
 
     /// The highlight between two branches, under the names.
@@ -948,7 +943,7 @@ impl Sidebar {
                     "x",
                     tr!("sidebar.batchRemove", branch = branch.name),
                 )
-                .with_size(px(11.4))
+                .icon_size(px(8.5))
                 .size(px(18.))
                 .border_0()
                 .bg(p.surface_primary)

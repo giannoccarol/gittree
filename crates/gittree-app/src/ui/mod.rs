@@ -1,20 +1,24 @@
 //! Building blocks shared by the views.
 
 pub mod attempt;
+mod button;
 mod check;
 mod form;
 mod grip;
 mod menu;
+pub mod motion;
 mod picker;
 mod scroll;
 mod translated;
 
+pub use button::Button;
 pub use check::Check;
 pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip};
+use menu::choice;
 pub use menu::{
-    MENU_REM, WithRem, blocked_choice, danger_item, menu_choice, menu_icon, menu_item, menu_open,
-    menu_words, note_menu, noted_item,
+    Align, ContextMenu, Entry, Menu, Panel as MenuPanel, bind_keys, close_menu, danger_item,
+    menu_item, menu_layer, menu_open, menu_words, noted_item,
 };
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
@@ -26,27 +30,23 @@ use gpui::{
     FocusHandle, Focusable, FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, div,
     px, relative,
 };
-use gpui_component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::Dialog;
 use gpui_component::input::{Input, InputState};
 use gpui_component::label::Label;
-use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{Icon, Sizable, Size, WindowExt, h_flex, v_flex};
+use gpui_component::{ElementExt, Icon, Sizable, WindowExt, h_flex, v_flex};
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use attempt::waiting;
 
 use crate::assets::icon;
 use crate::i18n::t;
-use crate::theme::{
-    ActivePalette, FONT_BUTTON, FONT_CAPTION, FONT_TITLE, Height, RADIUS, RADIUS_PANEL, mono,
-};
-
-const PILL: ButtonRounded = ButtonRounded::Size(px(999.));
+use crate::theme::{ActivePalette, FONT_CAPTION, FONT_TITLE, Height, RADIUS, RADIUS_PANEL, mono};
 
 /// A row or a card that Tab reaches and that Enter and Space press, like a
 /// button. The mark is only there for who moves with the keyboard.
@@ -59,30 +59,9 @@ pub fn reachable(element: Stateful<Div>, cx: &App) -> Stateful<Div> {
         .focus_visible(move |style| style.shadow(vec![ring]))
 }
 
-/// Icons take three quarters of the size of their button.
-const fn icon_size(size: f32) -> Size {
-    Size::Size(px(size / 0.75))
-}
-
-/// Every button starts here. The library leaves the arrow of the system on it.
-fn button(id: impl Into<ElementId>) -> Button {
-    Button::new(id).cursor_pointer()
-}
-
 /// The one of the library, with a pointer that tells what cannot be pressed.
 pub trait Disableable: Sized {
     fn disabled(self, disabled: bool) -> Self;
-}
-
-impl Disableable for Button {
-    fn disabled(self, disabled: bool) -> Self {
-        let button = gpui_component::Disableable::disabled(self, disabled);
-        if disabled {
-            button.cursor_not_allowed()
-        } else {
-            button
-        }
-    }
 }
 
 impl Disableable for Checkbox {
@@ -107,9 +86,7 @@ fn labeled(
     weight: FontWeight,
 ) -> Button {
     let label = label.into();
-    button(id)
-        .rounded(PILL)
-        .font_family(FONT_BUTTON)
+    Button::new(id)
         .accessibility_label(label.clone())
         .child(div().text_size(px(text)).font_weight(weight).child(label))
 }
@@ -117,10 +94,8 @@ fn labeled(
 /// The usual button.
 pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     labeled(id, label, 12., FontWeight::MEDIUM)
-        .with_size(icon_size(16.))
         .h(px(34.))
         .px(px(16.))
-        .border_1()
 }
 
 /// The buttons of the bars at the top of the window.
@@ -140,20 +115,16 @@ fn bar_button(
 ) -> Button {
     labeled(id, label, 12., weight)
         .secondary()
-        .with_size(icon_size(16.))
         .h(px(32.))
         .px(px(12.))
-        .border_1()
 }
 
 /// The main action of a view.
 pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     labeled(id, label, 12., FontWeight::SEMIBOLD)
         .primary()
-        .with_size(icon_size(16.))
         .h(px(34.))
         .px(px(16.))
-        .border_1()
 }
 
 pub fn danger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
@@ -163,7 +134,6 @@ pub fn danger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butto
 /// Lower button for rows and panel headers.
 pub fn small_pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     labeled(id, label, 11., FontWeight::MEDIUM)
-        .with_size(icon_size(14.))
         .h(px(28.))
         .px(px(12.))
 }
@@ -175,12 +145,10 @@ pub fn icon_button(
     label: impl Into<SharedString>,
 ) -> Button {
     let label = label.into();
-    button(id)
+    Button::new(id)
         .icon(icon(name))
-        .secondary()
-        .border_1()
-        .rounded(PILL)
-        .with_size(icon_size(17.))
+        .round()
+        .icon_size(px(17.))
         .size(px(34.))
         .accessibility_label(label.clone())
         .tooltip(label)
@@ -192,8 +160,23 @@ pub fn small_icon_button(
     label: impl Into<SharedString>,
 ) -> Button {
     icon_button(id, name, label)
-        .with_size(icon_size(14.))
+        .icon_size(px(14.))
         .size(px(26.))
+}
+
+/// A low button with only an icon, next to the ones with words.
+pub fn icon_pill(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .icon(icon(name))
+        .h(px(28.))
+        .w(px(34.))
+        .accessibility_label(label.clone())
+        .tooltip(label)
 }
 
 /// Button that opens a menu with one choice for each option.
@@ -225,37 +208,30 @@ pub fn dropdown_with_reasons<T: Clone + PartialEq + 'static>(
     let selected = selected.clone();
     let label = options.iter().find(|(value, ..)| *value == selected);
     let label = label.map(|(_, label, _)| label.clone()).unwrap_or_default();
-    button(id)
+    let width = Rc::new(Cell::new(px(0.)));
+    let seen = width.clone();
+    Button::new(id)
         .secondary()
-        .rounded(PILL)
-        .font_family(FONT_BUTTON)
+        .flat()
         .h(px(34.))
         .w_full()
         .px(px(12.))
-        .border_1()
+        .text_size(px(11.))
         .accessibility_label(label.clone())
-        .child(
-            h_flex()
-                .w_full()
-                .justify_between()
-                .gap(px(6.))
-                .text_size(px(11.))
-                .child(div().min_w_0().truncate().child(label))
-                .child(icon("caret-down").size(px(12.)).flex_none()),
-        )
-        .dropdown_menu(move |menu, _, _| {
-            let menu = menu.scrollable(true).max_h(px(320.));
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .dropdown_caret(true)
+        .opens(Align::Left, move |menu, _, _| {
+            let menu = menu.words().min_width(width.get()).max_height(320.);
             options.iter().fold(menu, |menu, (value, label, blocked)| {
-                if let Some(reason) = blocked {
-                    return menu.item(blocked_choice(label.clone(), reason.clone()));
-                }
-                let (on_change, chosen) = (on_change.clone(), value.clone());
-                let entry = menu_choice(label.clone(), *value == selected);
-                menu.item(
-                    entry.on_click(move |_, window, cx| on_change(chosen.clone(), window, cx)),
-                )
+                let (on_change, wanted) = (on_change.clone(), value.clone());
+                let entry = choice(label.clone(), blocked.clone(), move |window, cx| {
+                    on_change(wanted.clone(), window, cx);
+                });
+                menu.item(entry.chosen(*value == selected))
             })
         })
+        .w_full()
+        .on_prepaint(move |bounds, _, _| seen.set(bounds.size.width))
 }
 
 /// One button of a [`segmented`] row.
@@ -317,37 +293,28 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         let on_change = on_change.clone();
         let value = option.value;
         let selected = value == active;
-        button((id, index))
+        Button::new((id, index))
             .ghost()
             // Shares the room when the control is as wide as its parent.
             .flex_grow(1.)
-            .rounded(PILL)
             .h(px(height))
             .px(px(if small { 12. } else { 16. }))
+            .gap(px(if height > 30. { 8. } else { 6. }))
+            .raised(selected)
             .when(selected, |this| {
-                this.bg(p.surface_primary).shadow(p.shadow(Height::Low))
+                this.bg(p.surface_primary).text_color(p.text_primary)
             })
             .disabled(option.disabled)
             .aria_selected(selected)
             .accessibility_label(option.label.clone())
-            .disabled(option.disabled)
             .when_some(option.hint, |this, hint| this.tooltip(hint))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .text_size(px(if small { 11. } else { 12. }))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(match (option.disabled, selected) {
-                        (true, _) => p.text_tertiary,
-                        (false, true) => p.text_primary,
-                        (false, false) => p.text_secondary,
-                    })
-                    .children(option.icon.map(|name| icon(name).size(px(16.))))
-                    .child(option.label)
-                    .when(option.count > 0, |this| {
-                        this.child(counter(option.count, cx))
-                    }),
-            )
+            .when_some(option.icon, |this, name| this.icon(icon(name)))
+            .text_size(px(if small { 11. } else { 12. }))
+            .font_weight(FontWeight::MEDIUM)
+            .child(option.label)
+            .when(option.count > 0, |this| {
+                this.child(counter(option.count, cx))
+            })
             .on_click(move |_, window, cx| on_change(value, window, cx))
     });
     h_flex()
@@ -598,10 +565,20 @@ pub fn spinner(cx: &App) -> impl IntoElement + use<> {
 
 /// A turning icon in the place of one of 14 points.
 pub fn turning(color: Hsla) -> impl IntoElement {
-    gpui_component::spinner::Spinner::new()
-        .icon(icon("circle-notch"))
-        .with_size(px(14.))
-        .color(color)
+    turning_of(px(14.), color)
+}
+
+/// A whole turn takes 0.8 seconds.
+pub fn turning_of(size: Pixels, color: Hsla) -> impl IntoElement {
+    icon("circle-notch")
+        .size(size)
+        .flex_none()
+        .text_color(color)
+        .with_animation(
+            "turning",
+            Animation::new(Duration::from_millis(800)).repeat(),
+            |icon, passed| icon.rotate(gpui::percentage(passed)),
+        )
 }
 
 /// Text next to a turning icon, for a running operation.
@@ -858,8 +835,7 @@ fn message(kind: Tone, text: SharedString, cx: &mut Context<Notification>) -> An
         .child(
             icon_button("dismiss", "x", t("common.close"))
                 .ghost()
-                .border_0()
-                .with_size(icon_size(13.))
+                .icon_size(px(13.))
                 .size(px(28.))
                 .on_click(cx.listener(|toast, _, window, cx| toast.dismiss(window, cx))),
         );
@@ -1025,5 +1001,3 @@ pub fn show_view<V: Render>(
 pub fn caret(open: bool) -> Icon {
     icon(if open { "caret-down" } else { "caret-right" }).size(px(12.))
 }
-
-pub type Menu = PopupMenu;

@@ -669,10 +669,8 @@ impl Merge {
             small_pill(label, t(&format!("mergeWorkspace.{label}")))
                 .tooltip(t(&format!("mergeWorkspace.{hint}")))
                 .aria_selected(active)
-                .when(active, |this| {
-                    this.text_color(p.text_primary)
-                        .shadow(p.shadow(Height::Low))
-                })
+                .raised(active)
+                .when(active, |this| this.text_color(p.text_primary))
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.strategy = strategy;

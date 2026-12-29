@@ -2219,6 +2219,7 @@ dependencies = [
  "gittree-core",
  "gittree-services",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui_platform",
  "image",

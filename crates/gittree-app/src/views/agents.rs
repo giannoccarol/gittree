@@ -6,8 +6,6 @@ use gittree_services::agents::{
 };
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, px};
-use gpui_component::button::ButtonVariants;
-use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 use std::path::{Path, PathBuf};
@@ -23,8 +21,9 @@ use crate::session::{Session, SessionEvent};
 use crate::theme::{ActivePalette, RADIUS};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Question, Segment, Tone, badge, danger_item, dropdown, empty_state, hint,
-    icon_button, list_row, menu_item, primary, ring, segmented, small_pill, toast_error,
+    Align, Disableable, Form, Menu, Question, Segment, Tone, badge, danger_item, dropdown,
+    empty_state, hint, icon_button, list_row, menu_item, primary, ring, segmented, small_pill,
+    toast_error,
 };
 use crate::work::Work;
 
@@ -183,7 +182,9 @@ pub fn worktree_rows(session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
             })
             .child(
                 icon_button(("worktree-menu", index), "dots-three", t("agents.actions"))
-                    .dropdown_menu(move |menu, _, cx| worktree_menu(menu, &place, enabled, cx)),
+                    .opens(Align::Right, move |menu, _, _| {
+                        worktree_menu(menu, &place, enabled)
+                    }),
             )
             .into_any_element()
     };
@@ -198,7 +199,7 @@ fn open_worktree(path: PathBuf, window: &mut Window, cx: &mut App) {
     Session::global(cx).update(cx, |session, cx| session.add(vec![path], window, cx));
 }
 
-fn worktree_menu(menu: PopupMenu, place: &Place, enabled: bool, cx: &App) -> PopupMenu {
+fn worktree_menu(menu: Menu, place: &Place, enabled: bool) -> Menu {
     let worktree = &place.worktree;
     let path = || worktree.path.clone();
     let (opened, terminal, locked, removed) = (path(), path(), path(), path());
@@ -209,57 +210,57 @@ fn worktree_menu(menu: PopupMenu, place: &Place, enabled: bool, cx: &App) -> Pop
     } else {
         ("lock-key-open", "agents.unlock")
     };
-    menu.item(menu_item(
-        "arrow-square-out",
-        t("agents.open"),
-        None,
-        move |window, cx| {
-            open_worktree(opened.clone(), window, cx);
-        },
-    ))
-    .when(enabled, |menu| {
-        menu.item(menu_item(
-            "robot",
-            t("agents.startAgent"),
+    menu.small()
+        .item(menu_item(
+            "arrow-square-out",
+            t("agents.open"),
             None,
             move |window, cx| {
-                new_session(Some((started.clone(), shared)), String::new(), window, cx);
+                open_worktree(opened.clone(), window, cx);
             },
         ))
-    })
-    .item(menu_item(
-        "terminal",
-        t("agents.externalTerminal"),
-        None,
-        move |window, cx| {
-            if let Err(error) = open_terminal(&terminal) {
-                toast_error(&error, window, cx);
-            }
-        },
-    ))
-    .item(menu_item(
-        lock_icon,
-        t(lock_text),
-        None,
-        move |window, cx| {
-            let directory = locked.clone();
-            change_worktrees(window, cx, move |repository| match lock {
-                true => repository.lock_worktree(&directory, "Locked in GitTree"),
-                false => repository.unlock_worktree(&directory),
-            });
-        },
-    ))
-    .when(!shared, |menu| {
-        menu.item(danger_item(
-            "trash",
-            t("agents.remove"),
+        .when(enabled, |menu| {
+            menu.item(menu_item(
+                "robot",
+                t("agents.startAgent"),
+                None,
+                move |window, cx| {
+                    new_session(Some((started.clone(), shared)), String::new(), window, cx);
+                },
+            ))
+        })
+        .item(menu_item(
+            "terminal",
+            t("agents.externalTerminal"),
             None,
-            cx,
             move |window, cx| {
-                remove_worktree(removed.clone(), window, cx);
+                if let Err(error) = open_terminal(&terminal) {
+                    toast_error(&error, window, cx);
+                }
             },
         ))
-    })
+        .item(menu_item(
+            lock_icon,
+            t(lock_text),
+            None,
+            move |window, cx| {
+                let directory = locked.clone();
+                change_worktrees(window, cx, move |repository| match lock {
+                    true => repository.lock_worktree(&directory, "Locked in GitTree"),
+                    false => repository.unlock_worktree(&directory),
+                });
+            },
+        ))
+        .when(!shared, |menu| {
+            menu.item(danger_item(
+                "trash",
+                t("agents.remove"),
+                None,
+                move |window, cx| {
+                    remove_worktree(removed.clone(), window, cx);
+                },
+            ))
+        })
 }
 
 fn change_worktrees(
