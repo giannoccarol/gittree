@@ -80,6 +80,7 @@ deb:
     - xdg-utils
   recommends:
     - git
+    - libegl1
     - libvulkan1
     - mesa-vulkan-drivers
   # On an older system the update stops before it touches 1.x.

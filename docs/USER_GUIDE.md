@@ -204,6 +204,6 @@ Selections only update the in-memory Result. GitTree writes and stages the file 
 ## Environment requirements
 
 - **Git** to use GitTree; the Rust toolchain as well to build it from source.
-- On Linux, glibc 2.35 or newer (Ubuntu 22.04, Debian 12) and a graphics driver with Vulkan or OpenGL.
+- On Linux, glibc 2.35 or newer (Ubuntu 22.04, Debian 12) and a graphics driver with Vulkan or OpenGL. On X11 without a graphics card (virtual machines, remote desktops) the software Vulkan driver of Mesa 23.2, the one of Ubuntu 22.04, leaves the window black: `VK_ICD_FILENAMES=/none gittree` draws with OpenGL instead.
 - GitTree recommends **Git 2.45.1 or newer**: older versions lack fixes for local-clone and submodule vulnerabilities. If your Git is older, a warning appears in Settings → About (operations still work, but are not recommended).
 - A `--log-level=debug|info|warn|error` command-line flag raises the verbosity of the structured log written to the user-data `logs` folder (tokens are redacted).
