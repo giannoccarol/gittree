@@ -525,7 +525,7 @@ impl Shell {
                 "circle-notch",
                 tr!("updates.downloading", progress = progress),
             ),
-            UpdateStatus::Downloaded => ("arrow-circle-right", t("updates.restart")),
+            UpdateStatus::Downloaded => super::menus::update_action(state.package),
             UpdateStatus::Installing => ("circle-notch", t("updates.installing")),
             _ => return None,
         };

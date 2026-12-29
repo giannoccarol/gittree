@@ -237,8 +237,12 @@ fn anthropic_and_errors() {
         false => answer(401, json!({ "error": { "message": "bad key" } })),
     });
     let service = &fixture.service;
+    let saved = service.settings();
     assert_eq!(
-        service.test_connection().unwrap_err().to_string(),
+        service
+            .test_connection(saved.clone())
+            .unwrap_err()
+            .to_string(),
         "bad key"
     );
     let anthropic = AiSettings {
@@ -246,8 +250,10 @@ fn anthropic_and_errors() {
         model: "claude".into(),
         ..service.settings()
     };
-    service.set_settings(anthropic).unwrap();
-    assert_eq!(service.test_connection().unwrap(), "OK");
+    // Tried before they are saved.
+    assert_eq!(service.test_connection(anthropic.clone()).unwrap(), "OK");
+    assert_eq!(service.settings(), saved);
+    service.set_settings(anthropic.clone()).unwrap();
     let request = fixture.http.request(1);
     assert!(
         request
@@ -262,7 +268,7 @@ fn anthropic_and_errors() {
     assert!(!service.has_key().unwrap() && service.agent_environment().is_empty());
     assert!(
         service
-            .test_connection()
+            .test_connection(anthropic)
             .unwrap_err()
             .to_string()
             .contains("Configure the AI API key")
