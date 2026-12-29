@@ -8,7 +8,7 @@ use gpui::{
     Window, div, px,
 };
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 use std::collections::BTreeSet;
 
 use super::diff_view::DiffView;
@@ -21,8 +21,8 @@ use crate::session::{Screen, Session};
 use crate::theme::ActivePalette;
 use crate::tr;
 use crate::ui::{
-    Segment, Tone, badge, code, empty_state, eyebrow, loading, pill, primary, secondary_text,
-    segmented, small_pill, toast, toast_error,
+    Disableable, Segment, Tone, badge, code, empty_state, eyebrow, loading, pill, primary,
+    secondary_text, segmented, small_pill, toast, toast_error,
 };
 use crate::work::Work;
 

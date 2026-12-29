@@ -9,10 +9,9 @@ use gpui::{
     App, Context, Entity, FontWeight, SharedString, UniformListScrollHandle, Window, div, px,
     relative, uniform_list,
 };
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, WindowExt, h_flex, v_flex};
+use gpui_component::{WindowExt, h_flex, v_flex};
 use std::collections::BTreeSet;
 
 use crate::assets::icon;
@@ -23,9 +22,9 @@ use crate::session::Session;
 use crate::theme::{ActivePalette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Segment, Tone, badge, card, code, danger, empty_state, eyebrow, field, list_row, loading,
-    notice, pill, primary, secondary_text, segmented, show_view, title_block, toast, toast_error,
-    with_height,
+    Disableable, Segment, Tone, badge, card, checkbox, code, danger, empty_state, eyebrow, field,
+    list_row, loading, notice, pill, primary, secondary_text, segmented, show_view, title_block,
+    toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -543,7 +542,7 @@ impl Render for DeleteTags {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.tags.iter().enumerate().map(|(index, tag)| {
             let name = tag.clone();
-            Checkbox::new(("tag", index))
+            checkbox(("tag", index))
                 .label(tag.clone())
                 .checked(self.selected.contains(tag))
                 .on_change(cx.listener(move |this, checked: &bool, _, cx| {

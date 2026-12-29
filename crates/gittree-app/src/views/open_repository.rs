@@ -7,10 +7,9 @@ use gpui::{
     AnyElement, App, Context, Entity, FontWeight, SharedString, UniformListScrollHandle, Window,
     div, px, uniform_list,
 };
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, WindowExt, h_flex, v_flex};
+use gpui_component::{WindowExt, h_flex, v_flex};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,8 +25,8 @@ use crate::session::Session;
 use crate::theme::{ActivePalette, RADIUS, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Form, Tone, badge, card, empty_state, eyebrow, list_row, pill, primary, secondary_text,
-    show_view, small_pill, spinner, toast, toast_error, with_height,
+    Disableable, Form, Tone, badge, card, checkbox, empty_state, eyebrow, list_row, pill, primary,
+    secondary_text, show_view, small_pill, spinner, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -438,7 +437,7 @@ impl Render for Scan {
                             .px(px(8.))
                             .gap(px(12.))
                             .child(
-                                Checkbox::new(("repository", row))
+                                checkbox(("repository", row))
                                     .checked(this.selected.contains(&found.path))
                                     .disabled(found.known)
                                     .accessibility_label(found.name.clone())

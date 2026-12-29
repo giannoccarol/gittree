@@ -8,10 +8,10 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, px};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 use std::path::{Path, PathBuf};
 
-use super::menus::{choose_folder, danger_item};
+use super::menus::choose_folder;
 use super::terminal::TerminalView;
 use crate::assets::icon;
 use crate::format::{folder_name, iso_date_time};
@@ -22,8 +22,8 @@ use crate::session::{Session, SessionEvent};
 use crate::theme::{ActivePalette, RADIUS};
 use crate::tr;
 use crate::ui::{
-    Form, Question, Segment, Tone, badge, dropdown, empty_state, icon_button, list_row, menu_item,
-    primary, segmented, small_pill, toast_error,
+    Disableable, Form, Question, Segment, Tone, badge, danger_item, dropdown, empty_state,
+    icon_button, list_row, menu_item, primary, segmented, small_pill, toast_error,
 };
 use crate::work::Work;
 
@@ -159,7 +159,9 @@ pub fn worktree_rows(session: &Entity<Session>, cx: &App) -> Vec<AnyElement> {
             })
             .child(
                 icon_button(("worktree-menu", index), "dots-three", t("agents.actions"))
-                    .dropdown_menu(move |menu, _, _| worktree_menu(menu, &worktree, main, enabled)),
+                    .dropdown_menu(move |menu, _, cx| {
+                        worktree_menu(menu, &worktree, main, enabled, cx)
+                    }),
             )
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
@@ -178,7 +180,13 @@ fn open_worktree(path: PathBuf, window: &mut Window, cx: &mut App) {
     Session::global(cx).update(cx, |session, cx| session.add(vec![path], window, cx));
 }
 
-fn worktree_menu(menu: PopupMenu, worktree: &Worktree, main: bool, enabled: bool) -> PopupMenu {
+fn worktree_menu(
+    menu: PopupMenu,
+    worktree: &Worktree,
+    main: bool,
+    enabled: bool,
+    cx: &App,
+) -> PopupMenu {
     let path = || worktree.path.clone();
     let (opened, terminal, locked, removed) = (path(), path(), path(), path());
     let started = worktree.clone();
@@ -234,6 +242,7 @@ fn worktree_menu(menu: PopupMenu, worktree: &Worktree, main: bool, enabled: bool
             "trash",
             t("agents.remove"),
             None,
+            cx,
             move |window, cx| {
                 remove_worktree(removed.clone(), window, cx);
             },

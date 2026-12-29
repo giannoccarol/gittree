@@ -8,11 +8,10 @@ use gittree_services::hosting::{
 };
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, SharedString, Window, div, px};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::select::Select;
-use gpui_component::{Disableable, WindowExt, h_flex, v_flex};
+use gpui_component::{WindowExt, h_flex, v_flex};
 use std::collections::BTreeSet;
 
 use super::agents;
@@ -26,8 +25,8 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::ActivePalette;
 use crate::tr;
 use crate::ui::{
-    Picker, Tone, branch_picker, field, picker_value, pill, primary, show_view, small_pill, toast,
-    toast_error, with_height,
+    Disableable, Picker, Tone, branch_picker, checkbox, field, picker_value, pill, primary,
+    show_view, small_pill, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -316,8 +315,7 @@ impl Render for NewPullRequestForm {
                 cx,
             )
         };
-        let check =
-            |id: &'static str, key: &str, on: bool| Checkbox::new(id).label(t(key)).checked(on);
+        let check = |id: &'static str, key: &str, on: bool| checkbox(id).label(t(key)).checked(on);
         let area = v_flex()
             .gap(px(14.))
             .child(field(

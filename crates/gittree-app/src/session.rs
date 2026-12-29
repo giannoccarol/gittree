@@ -100,6 +100,8 @@ pub struct Session {
     pub sync: HashMap<PathBuf, Sync>,
     pub loaded: bool,
     pub running: Option<(PathBuf, RemoteAction)>,
+    /// The branch that is being checked out, until the repository is read again.
+    pub switching: Option<(BranchKind, String)>,
     pub mode: WorkspaceMode,
     pub screen: Screen,
     pub update: UpdateState,
@@ -171,6 +173,7 @@ impl Session {
                 sync: HashMap::new(),
                 loaded: false,
                 running: None,
+                switching: None,
                 mode: WorkspaceMode::History,
                 screen: Screen::Workspace,
                 update: services.updates.state(),
@@ -269,6 +272,7 @@ impl Session {
         self.loaded = false;
         self.last_poll_error = None;
         self.push_after_merge = false;
+        self.switching = None;
         self.screen = Screen::Workspace;
         self.mode = match &repository {
             Some(repository) => Preferences::get(cx).repository(repository.path()).mode,
@@ -382,6 +386,16 @@ impl Session {
 
     /// Reads the repository again. The commit is selected in the history.
     pub fn refresh(&mut self, select: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.read(select, false, window, cx);
+    }
+
+    fn read(
+        &mut self,
+        select: Option<String>,
+        ends_switch: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repository) = self.repository.clone() else {
             return;
         };
@@ -399,6 +413,9 @@ impl Session {
                     Err(error) => toast_error(&error, window, cx),
                 }
                 this.loaded = true;
+                if ends_switch {
+                    this.switching = None;
+                }
                 cx.notify();
             },
         );
@@ -590,14 +607,31 @@ impl Session {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let job = move |repository: &Repository| match kind {
+        let Some(repository) = self.repository.clone() else {
+            return;
+        };
+        if self.switching.is_some() {
+            return;
+        }
+        self.switching = Some((kind, name.clone()));
+        cx.notify();
+        let epoch = self.epoch;
+        let job = move || match kind {
             BranchKind::Local => repository.checkout_branch(&name),
             BranchKind::Remote => repository.checkout_tracking_branch(&name).map(drop),
         };
-        self.git(window, cx, job, |this, (), window, cx| {
-            Preferences::update(cx, |preferences| preferences.onboarding.branch = true);
-            toast(Tone::Success, t("branchMenu.operationComplete"), window, cx);
-            this.refresh(None, window, cx);
+        cx.work(window, job, move |this, result, window, cx| {
+            if let Err(error) = &result {
+                toast_error(error, window, cx);
+            }
+            if this.epoch != epoch {
+                return;
+            }
+            if result.is_ok() {
+                Preferences::update(cx, |preferences| preferences.onboarding.branch = true);
+                toast(Tone::Success, t("branchMenu.operationComplete"), window, cx);
+            }
+            this.read(None, true, window, cx);
         });
     }
 

@@ -8,7 +8,7 @@ use gittree_app::views::menus;
 use gittree_app::views::new_pull_request::{self, NewRequest};
 use gittree_app::views::pull_requests::hosted_remotes;
 use gittree_app::views::shell::can_leave;
-use gittree_core::git::MergeStrategy;
+use gittree_core::git::{BranchKind, MergeStrategy};
 use gittree_core::remote_url::Provider;
 use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
 
@@ -41,6 +41,12 @@ fn history() {
         stage.shot("history-wheel") == still,
         "the wheel moved the history sideways"
     );
+    stage.right_click(150., 350.);
+    let menu = stage.shot("branch-menu");
+    assert!(menu != still, "the menu of a branch is not on the screen");
+    stage.wheel(300., 500., 0.);
+    stage.shot("branch-menu-later");
+    stage.click(800., 860.);
     stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
     stage.shot("history-dark");
     stage.preferences(|preferences| {
@@ -48,6 +54,45 @@ fn history() {
         preferences.language = Some(LanguageCode::Italian);
     });
     stage.shot("history-italian");
+    slow_switch(&mut stage);
+}
+
+/// The row of a branch turns until the switch to it is over.
+fn slow_switch(stage: &mut Stage) {
+    git(&stage.path(), &["branch", "same-commit"]);
+    let hook = stage.path().join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nsleep 4\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    session(stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    let idle = stage.shot("switch-before");
+    let mut busy = false;
+    session(stage, |session, window, cx| {
+        session.checkout(BranchKind::Local, "same-commit".into(), window, cx);
+        // Another one has to wait.
+        session.checkout(BranchKind::Local, "main".into(), window, cx);
+    });
+    session(stage, |session, _, _| busy = session.switching.is_some());
+    assert!(busy, "nothing says that the switch is running");
+    assert!(stage.shot("switch-running") != idle);
+    let mut current = String::new();
+    for _ in 0..12 {
+        session(stage, |session, _, _| {
+            busy = session.switching.is_some();
+            current = session.current_branch().to_owned();
+        });
+        if !busy {
+            break;
+        }
+    }
+    assert!(!busy, "the switch never ends");
+    assert_eq!(current, "same-commit");
 }
 
 fn changes() {

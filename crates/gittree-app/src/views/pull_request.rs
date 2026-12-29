@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 use std::time::Duration;
 
 use super::diff_view::{DiffEvent, DiffView};
@@ -25,8 +25,8 @@ use crate::session::Session;
 use crate::theme::{ActivePalette, RADIUS};
 use crate::tr;
 use crate::ui::{
-    Form, Question, Tone, badge, card, code, dropdown, empty_state, heading, loading, notice,
-    primary, secondary_text, small_icon_button, small_pill, toast, toast_error,
+    Disableable, Form, Question, Tone, badge, card, code, dropdown, empty_state, heading, loading,
+    notice, primary, secondary_text, small_icon_button, small_pill, toast, toast_error,
 };
 use crate::work::Work;
 

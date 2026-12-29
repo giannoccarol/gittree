@@ -13,7 +13,7 @@ use gpui::{
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 use std::path::PathBuf;
 
 use crate::assets::icon;
@@ -24,8 +24,8 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Form, Question, Tone, badge, empty_state, eyebrow, list_row, notice, panel, pill, primary,
-    small_icon_button, small_pill, toast, toast_error, with_height,
+    Disableable, Form, Question, Tone, badge, checkbox, empty_state, eyebrow, list_row, notice,
+    panel, pill, primary, small_icon_button, small_pill, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -702,7 +702,7 @@ impl Changes {
         set: impl Fn(&mut Self, bool) + 'static,
     ) -> Checkbox {
         let color = cx.palette().text_secondary;
-        Checkbox::new(id)
+        checkbox(id)
             .label(t(key))
             .text_color(color)
             .checked(checked)

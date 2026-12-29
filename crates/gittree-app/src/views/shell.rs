@@ -7,7 +7,7 @@ use gpui::{
     KeyBinding, Menu, MenuItem, MouseButton, Pixels, SharedString, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{Disableable, Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
+use gpui_component::{Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
 
 use super::agents::{self, AgentDrawer};
 use super::changes::Changes;
@@ -28,8 +28,8 @@ use crate::session::{RemoteAction, Screen, Session, SessionEvent, Target};
 use crate::theme::{self, ActivePalette, mono};
 use crate::tr;
 use crate::ui::{
-    Segment, SmoothScroll, Tone, icon_button, notice, panel, pill, segmented, small_icon_button,
-    small_pill, toast_error,
+    Disableable, Segment, SmoothScroll, Tone, icon_button, notice, panel, pill, segmented,
+    small_icon_button, small_pill, toast_error,
 };
 
 actions!(

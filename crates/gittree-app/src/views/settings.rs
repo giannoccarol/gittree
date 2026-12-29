@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, WindowExt, h_flex, v_flex};
+use gpui_component::{WindowExt, h_flex, v_flex};
 use std::path::Path;
 
 use super::menus::{choose_folder, continue_update};
@@ -24,8 +24,8 @@ use crate::session::{Session, SessionEvent};
 use crate::theme::{self, ActivePalette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Form, Question, Tone, badge, dropdown, eyebrow, heading, icon_button, primary, small_pill,
-    switch, toast, toast_error, with_height,
+    Disableable, Form, Question, Tone, badge, dropdown, eyebrow, heading, icon_button, primary,
+    small_pill, switch, toast, toast_error, with_height,
 };
 use crate::work::Work;
 

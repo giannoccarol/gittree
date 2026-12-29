@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -28,8 +28,8 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::ActivePalette;
 use crate::tr;
 use crate::ui::{
-    Form, Question, Segment, Tone, badge, empty_state, loading, pill, primary, search_field,
-    segmented, small_pill, toast, toast_error,
+    Disableable, Form, Question, Segment, Tone, badge, empty_state, loading, pill, primary,
+    search_field, segmented, small_pill, toast, toast_error,
 };
 use crate::work::Work;
 

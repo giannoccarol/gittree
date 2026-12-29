@@ -7,7 +7,7 @@ use gpui::{
     StyledText, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{Disableable, WindowExt, h_flex, v_flex};
+use gpui_component::{WindowExt, h_flex, v_flex};
 use std::path::PathBuf;
 
 use super::menus;
@@ -18,7 +18,9 @@ use crate::preferences::WorkspaceMode;
 use crate::services::Services;
 use crate::session::{RemoteAction, Session, Target};
 use crate::theme::ActivePalette;
-use crate::ui::{Tone, empty_state, eyebrow, list_row, small_pill, toast, toast_error};
+use crate::ui::{
+    Disableable, Tone, empty_state, eyebrow, list_row, small_pill, toast, toast_error,
+};
 use crate::work::Work;
 
 /// Results shown for each group; a longer query finds the others.

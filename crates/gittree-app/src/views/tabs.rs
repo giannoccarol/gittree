@@ -3,7 +3,7 @@
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, FontWeight, SharedString, Window, div, px};
 use gpui_component::h_flex;
-use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::menu::DropdownMenu;
 use gpui_component::tooltip::Tooltip;
 use std::path::PathBuf;
 
@@ -13,7 +13,7 @@ use crate::preferences::Preferences;
 use crate::session::{RemoteAction, Session};
 use crate::theme::ActivePalette;
 use crate::tr;
-use crate::ui::{icon_button, pill, small_icon_button};
+use crate::ui::{icon_button, menu_choice, pill, small_icon_button};
 use gpui_component::Sizable;
 use gpui_component::button::Button;
 
@@ -94,7 +94,7 @@ pub fn render(session: &Entity<Session>, cx: &App) -> impl IntoElement + use<> {
                         let menu = menu.scrollable(true).max_h(px(420.));
                         hidden.iter().fold(menu, |menu, (name, path)| {
                             let (owner, path) = (owner.clone(), path.clone());
-                            menu.item(PopupMenuItem::new(name.clone()).on_click(
+                            menu.item(menu_choice(name.clone(), false).on_click(
                                 move |_, window, cx| {
                                     owner.update(cx, |session, cx| session.open(&path, window, cx));
                                 },

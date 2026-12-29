@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::button::ButtonVariants;
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_component::menu::{ContextMenuExt, DropdownMenu};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 use std::collections::{BTreeMap, HashSet};
@@ -25,8 +25,9 @@ use crate::session::{Session, SessionEvent};
 use crate::theme::{ActivePalette, mono};
 use crate::tr;
 use crate::ui::{
-    Question, Tone, badge, caret, counter, empty_state, eyebrow, icon_button, list_row,
-    search_field, small_icon_button, small_pill, title_block, toast,
+    MENU_REM, Question, Tone, WithRem, badge, caret, counter, danger_item, empty_state, eyebrow,
+    icon_button, list_row, menu_item, menu_open, note_menu, search_field, small_icon_button,
+    small_pill, title_block, toast, turning,
 };
 
 /// With the gap under it.
@@ -306,6 +307,9 @@ impl Sidebar {
         let name = branch.full_name.clone();
         let selected = self.selected.contains(&name);
         let current = branch.current;
+        let switching = self.session.read(cx).switching.as_ref();
+        let switching =
+            switching.is_some_and(|(kind, name)| *kind == branch.kind && *name == branch.name);
         let upstream = branch.upstream.clone().unwrap_or_default();
         let tooltip = branch.name.clone();
         let this = cx.weak_entity();
@@ -325,7 +329,7 @@ impl Sidebar {
                     })
             })
         };
-        div()
+        let row = div()
             .id(("branch", place))
             .w_full()
             .h(px(ROW))
@@ -341,11 +345,15 @@ impl Sidebar {
                         p.text_secondary
                     })
                     .when(selected && !current, |this| this.bg(p.surface_hover))
-                    .child(
+                    .when(switching, |this| this.opacity(0.7))
+                    .child(if switching {
+                        turning(p.primary).into_any_element()
+                    } else {
                         icon(if remote { "cloud" } else { "git-branch" })
                             .size(px(14.))
-                            .text_color(p.text_tertiary),
-                    )
+                            .text_color(p.text_tertiary)
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -361,8 +369,10 @@ impl Sidebar {
                     .when(current, |this| {
                         this.child(div().flex_none().size(px(7.)).rounded_full().bg(p.primary))
                     })
-                    .tooltip(move |window, cx| {
-                        gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                    .when(!menu_open(cx), |this| {
+                        this.tooltip(move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                        })
                     })
                     .on_click(cx.listener({
                         let name = name.clone();
@@ -380,6 +390,7 @@ impl Sidebar {
                     ),
             )
             .context_menu(move |menu, window, cx| {
+                note_menu(window, cx);
                 let selection = this
                     .read_with(cx, |this, cx| this.selection(cx))
                     .unwrap_or_default();
@@ -391,10 +402,11 @@ impl Sidebar {
                         .count();
                     let reason = (locals == 0).then(|| t("branchMenu.localOnly"));
                     return menu
-                        .item(menus::danger_item(
+                        .item(danger_item(
                             "trash",
                             tr!("branchMenu.deleteMultiple", count = locals),
                             reason,
+                            cx,
                             move |window, cx| {
                                 let _ =
                                     delete.update(cx, |this, cx| this.delete_selected(window, cx));
@@ -408,8 +420,9 @@ impl Sidebar {
                         ));
                 }
                 menus::branch_menu(menu, &menu_branch, window, cx)
-            })
-            .into_any_element()
+            });
+        // Its submenus are drawn by the library alone.
+        WithRem::new(MENU_REM, row).into_any_element()
     }
 
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -652,16 +665,18 @@ impl Sidebar {
                         "dots-three",
                         t("sidebar.stashActions"),
                     )
-                    .dropdown_menu(move |menu, _, _| {
-                        let entry = |name, key: &str, action: StashAction| {
-                            PopupMenuItem::new(t(key)).icon(icon(name)).on_click(
-                                move |_, window, cx| stash_action(action, index, window, cx),
-                            )
+                    .dropdown_menu(move |menu, _, cx| {
+                        let act = |action: StashAction| {
+                            move |window: &mut Window, cx: &mut App| {
+                                stash_action(action, index, window, cx);
+                            }
                         };
-                        menu.item(entry("archive", "sidebar.stashPop", StashAction::Pop))
-                            .item(entry("tray", "sidebar.stashApply", StashAction::Apply))
+                        let (pop, apply) = (act(StashAction::Pop), act(StashAction::Apply));
+                        let drop = act(StashAction::Drop);
+                        menu.item(menu_item("archive", t("sidebar.stashPop"), None, pop))
+                            .item(menu_item("tray", t("sidebar.stashApply"), None, apply))
                             .separator()
-                            .item(entry("trash", "sidebar.stashDrop", StashAction::Drop).danger())
+                            .item(danger_item("trash", t("sidebar.stashDrop"), None, cx, drop))
                     }),
                 )
                 .into_any_element()

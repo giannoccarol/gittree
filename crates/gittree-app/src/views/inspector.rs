@@ -8,7 +8,7 @@ use gpui::{
 };
 use gpui_component::menu::DropdownMenu;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, Sizable, h_flex, v_flex};
+use gpui_component::{Sizable, h_flex, v_flex};
 
 use super::diff_view::{DiffEvent, DiffView, line_counts, state_icon};
 use super::history::History;
@@ -25,7 +25,7 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Segment, Tone, badge, eyebrow, icon_button, list_row, segmented, small_pill, toast,
+    Disableable, Segment, Tone, badge, eyebrow, icon_button, list_row, segmented, small_pill, toast,
 };
 use crate::work::Work;
 

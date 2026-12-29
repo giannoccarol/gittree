@@ -5,14 +5,14 @@ use gpui::{
     App, Context, Entity, SharedString, Subscription, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::button::ButtonVariants;
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::select::Select;
 use gpui_component::{WindowExt, h_flex, v_flex};
 use std::collections::HashMap;
 
 use super::{
-    Picker, branch_picker, dropdown, field, framed, picker_value, pill, primary, with_height,
+    Picker, branch_picker, checkbox, dropdown, field, framed, picker_value, pill, primary,
+    with_height,
 };
 use crate::i18n::t;
 use crate::theme::{ActivePalette, mono};
@@ -451,7 +451,7 @@ impl Render for FormView {
                     }
                     Control::Search(picker) => Select::new(picker).into_any_element(),
                     Control::Flag(checked) => {
-                        return Checkbox::new(*name)
+                        return checkbox(*name)
                             .label(label.clone())
                             .checked(*checked)
                             .on_change(move |checked, _, cx| {

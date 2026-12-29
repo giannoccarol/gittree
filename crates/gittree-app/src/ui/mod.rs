@@ -1,10 +1,14 @@
 //! Building blocks shared by the views.
 
 mod form;
+mod menu;
 mod picker;
 mod scroll;
 
 pub use form::{Form, Values};
+pub use menu::{
+    MENU_REM, WithRem, danger_item, menu_choice, menu_icon, menu_item, menu_open, note_menu,
+};
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
 
@@ -14,9 +18,10 @@ use gpui::{
     Stateful, Window, div, px, relative,
 };
 use gpui_component::button::{Button, ButtonRounded, ButtonVariant, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::Dialog;
 use gpui_component::input::{Input, InputState};
-use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::notification::{Notification, NotificationType};
 use gpui_component::{Icon, Sizable, Size, WindowExt, h_flex, v_flex};
 
@@ -31,6 +36,42 @@ const fn icon_size(size: f32) -> Size {
     Size::Size(px(size / 0.75))
 }
 
+/// Every button starts here. The library leaves the arrow of the system on it.
+fn button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).cursor_pointer()
+}
+
+/// The one of the library, with a pointer that tells what cannot be pressed.
+pub trait Disableable: Sized {
+    fn disabled(self, disabled: bool) -> Self;
+}
+
+impl Disableable for Button {
+    fn disabled(self, disabled: bool) -> Self {
+        let button = gpui_component::Disableable::disabled(self, disabled);
+        if disabled {
+            button.cursor_not_allowed()
+        } else {
+            button
+        }
+    }
+}
+
+impl Disableable for Checkbox {
+    fn disabled(self, disabled: bool) -> Self {
+        let checkbox = gpui_component::Disableable::disabled(self, disabled);
+        if disabled {
+            checkbox.cursor_not_allowed()
+        } else {
+            checkbox
+        }
+    }
+}
+
+pub fn checkbox(id: impl Into<ElementId>) -> Checkbox {
+    Checkbox::new(id).cursor_pointer()
+}
+
 fn labeled(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -38,7 +79,7 @@ fn labeled(
     weight: FontWeight,
 ) -> Button {
     let label = label.into();
-    Button::new(id)
+    button(id)
         .rounded(PILL)
         .accessibility_label(label.clone())
         .child(div().text_size(px(text)).font_weight(weight).child(label))
@@ -78,7 +119,7 @@ pub fn icon_button(
     label: impl Into<SharedString>,
 ) -> Button {
     let label = label.into();
-    Button::new(id)
+    button(id)
         .icon(icon(name))
         .secondary()
         .border_1()
@@ -109,7 +150,7 @@ pub fn dropdown<T: Clone + PartialEq + 'static>(
     let selected = selected.clone();
     let label = options.iter().find(|(value, _)| *value == selected);
     let label = label.map(|(_, label)| label.clone()).unwrap_or_default();
-    Button::new(id)
+    button(id)
         .secondary()
         .rounded(PILL)
         .h(px(34.))
@@ -130,10 +171,9 @@ pub fn dropdown<T: Clone + PartialEq + 'static>(
             let menu = menu.scrollable(true).max_h(px(320.));
             options.iter().fold(menu, |menu, (value, label)| {
                 let (on_change, chosen) = (on_change.clone(), value.clone());
+                let entry = menu_choice(label.clone(), *value == selected);
                 menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(*value == selected)
-                        .on_click(move |_, window, cx| on_change(chosen.clone(), window, cx)),
+                    entry.on_click(move |_, window, cx| on_change(chosen.clone(), window, cx)),
                 )
             })
         })
@@ -183,7 +223,7 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
         let on_change = on_change.clone();
         let value = option.value;
         let selected = value == active;
-        Button::new((id, index))
+        button((id, index))
             .ghost()
             // Shares the room when the control is as wide as its parent.
             .flex_grow(1.)
@@ -375,6 +415,14 @@ pub fn spinner(cx: &App) -> impl IntoElement + use<> {
     gpui_component::spinner::Spinner::new()
         .icon(icon("circle-notch"))
         .color(cx.palette().text_tertiary)
+}
+
+/// A turning icon in the place of one of 14 points.
+pub fn turning(color: Hsla) -> impl IntoElement {
+    gpui_component::spinner::Spinner::new()
+        .icon(icon("circle-notch"))
+        .with_size(px(14.))
+        .color(color)
 }
 
 /// Text next to a turning icon, for a running operation.
@@ -602,41 +650,6 @@ impl Question {
                 })
         });
     }
-}
-
-/// An entry of a menu. A disabled one explains why.
-pub fn menu_item(
-    name: &'static str,
-    label: impl Into<SharedString>,
-    blocked: Option<SharedString>,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> PopupMenuItem {
-    let label = label.into();
-    let Some(reason) = blocked else {
-        return PopupMenuItem::new(label)
-            .icon(icon(name))
-            .on_click(move |_, window, cx| on_click(window, cx));
-    };
-    let spoken = format!("{label}: {reason}");
-    PopupMenuItem::element(move |_, cx: &mut App| {
-        let p = cx.palette();
-        h_flex()
-            .py(px(3.))
-            .gap(px(8.))
-            .items_start()
-            .text_color(p.text_tertiary)
-            .child(icon(name).size(px(14.)).mt(px(2.)))
-            .child(
-                v_flex().child(label.clone()).child(
-                    div()
-                        .max_w(px(260.))
-                        .text_size(px(11.))
-                        .child(reason.clone()),
-                ),
-            )
-    })
-    .accessibility_label(spoken)
-    .disabled(true)
 }
 
 /// Dialog with free content and a close button.

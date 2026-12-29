@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, EventEmitter, FontWeight, HighlightStyle, Hsla,
     ListAlignment, ListOffset, ListState, SharedString, StyledText, Window, div, list, px,
 };
-use gpui_component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_component::menu::ContextMenuExt;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 use std::collections::HashSet;
@@ -17,7 +17,7 @@ use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::theme::{ActivePalette, RADIUS, mono};
 use crate::tr;
-use crate::ui::{caret, empty_state, loading, small_icon_button, small_pill};
+use crate::ui::{caret, empty_state, loading, menu_item, small_icon_button, small_pill};
 
 #[derive(Debug, Clone)]
 pub enum DiffEvent {
@@ -523,13 +523,12 @@ impl DiffView {
         });
         line.context_menu(move |menu, _, _| {
             let text = text.clone();
-            menu.item(
-                PopupMenuItem::new(t("details.copyLine"))
-                    .icon(icon("copy"))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-                    }),
-            )
+            menu.item(menu_item(
+                "copy",
+                t("details.copyLine"),
+                None,
+                move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
+            ))
         })
         .into_any_element()
     }

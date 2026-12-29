@@ -15,7 +15,7 @@ use gpui_component::input::{
 };
 use gpui_component::menu::DropdownMenu;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Disableable, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -33,9 +33,9 @@ use crate::session::{Screen, Session, operation_name};
 use crate::theme::{ActivePalette, Palette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Question, Tone, badge, caret, code, empty_state, eyebrow, heading, icon_button, list_row,
-    loading, menu_item, pill, primary, search_field, secondary_text, small_icon_button, small_pill,
-    toast, toast_error,
+    Disableable, Question, Tone, badge, caret, code, empty_state, eyebrow, heading, icon_button,
+    list_row, loading, menu_item, pill, primary, search_field, secondary_text, small_icon_button,
+    small_pill, toast, toast_error,
 };
 use crate::work::Work;
 
