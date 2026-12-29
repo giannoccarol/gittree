@@ -36,9 +36,12 @@ pub struct WorktreeRequest<'a> {
 impl Repository {
     pub fn worktrees(&self) -> Result<Vec<Worktree>> {
         self.exclusive(|| {
+            let list = ["worktree", "list", "--porcelain", "-z"];
+            // Git before 2.36 does not know `-z` here.
             let raw = self
                 .git
-                .run(&["worktree", "list", "--porcelain", "-z"])
+                .run(&list)
+                .or_else(|_| Ok(self.git.run(&list[..3])?.replace('\n', "\0")))
                 .context("Failed to get worktrees")?;
             let mut worktrees = parse_worktrees(&raw);
             for worktree in &mut worktrees {
