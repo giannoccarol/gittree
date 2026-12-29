@@ -3,8 +3,8 @@
 use gittree_core::git::BranchKind;
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle, SharedString,
-    StyledText, WeakEntity, Window, div, px,
+    App, BoxShadow, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle,
+    SharedString, StyledText, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::dialog::DialogEntrance;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -18,10 +18,8 @@ use crate::i18n::{language, t};
 use crate::preferences::WorkspaceMode;
 use crate::services::Services;
 use crate::session::{RemoteAction, Session, Target};
-use crate::theme::ActivePalette;
-use crate::ui::{
-    Disableable, Tone, empty_state, eyebrow, list_row, small_pill, toast, toast_error,
-};
+use crate::theme::{ActivePalette, FONT_CAPTION, Height, RADIUS, RADIUS_COVER};
+use crate::ui::{Disableable, Tone, list_row, small_pill, toast, toast_error};
 use crate::work::Work;
 
 /// Results shown for each group; a longer query finds the others.
@@ -106,10 +104,19 @@ pub fn open(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| Search::new(window, cx));
     cx.set_global(Opened(view.downgrade()));
     let input = view.read(cx).input.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let p = cx.palette();
+        let mut shadow = p.shadow(Height::High);
+        // It hides the window, unlike what the library puts behind a dialog.
+        let ground = BoxShadow::new(px(0.), px(0.), p.surface_overlay).spread_radius(px(9999.));
+        shadow.insert(0, ground);
         dialog
             .w(px(640.))
-            .margin_top(px(125.))
+            .margin_top(window.viewport_size().height * 0.14)
+            .line_height(relative(1.45))
+            .rounded(RADIUS_COVER)
+            .border_color(p.border_default)
+            .shadow(shadow)
             .close_button(false)
             .entrance(DialogEntrance::FadeSlide)
             .on_ok(|_, _, _| false)
@@ -322,7 +329,6 @@ impl Search {
         let p = *cx.palette();
         let marks = HighlightStyle {
             color: Some(p.text_link),
-            font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         };
         // Positions in the lower case text are only valid for ASCII.
@@ -335,26 +341,40 @@ impl Search {
             .map(|(start, found)| (start..start + found.len(), marks))
             .collect();
         let label = StyledText::new(item.label.clone()).with_highlights(found);
-        list_row(("result", index), Some(index) == self.selected, cx)
+        let selected = Some(index) == self.selected;
+        list_row(("result", index), selected, cx)
             .flex_none()
-            .h(px(44.))
-            .px(px(10.))
+            .min_h(px(48.))
+            .p(px(8.))
             .gap(px(12.))
+            .rounded(RADIUS)
+            .when(selected, |this| this.bg(p.surface_hover))
             .child(
-                icon(item.group.look().0)
-                    .size(px(16.))
-                    .text_color(p.text_tertiary),
+                h_flex()
+                    .flex_none()
+                    .size(px(32.))
+                    .justify_center()
+                    .rounded(px(10.))
+                    .bg(p.surface_secondary)
+                    .text_color(p.text_secondary)
+                    .child(icon(item.group.look().0).size(px(17.))),
             )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().child(label))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label),
+                    )
                     .when(!item.note.is_empty(), |this| {
                         this.child(
                             div()
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(px(10.5))
                                 .text_color(p.text_tertiary)
                                 .child(item.note.clone()),
                         )
@@ -365,8 +385,8 @@ impl Search {
                     .flex_none()
                     .max_w(px(260.))
                     .truncate()
-                    .text_size(px(11.))
-                    .text_color(p.text_secondary)
+                    .text_size(px(10.5))
+                    .text_color(p.text_tertiary)
                     .child(item.detail.clone()),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))
@@ -417,11 +437,15 @@ impl Render for Search {
             if group != Some(item.group) {
                 group = Some(item.group);
                 let title = t(item.group.look().1).to_uppercase();
-                let title = eyebrow(title, cx)
+                let title = h_flex()
                     .flex_none()
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .pb(px(4.));
+                    .h(px(28.))
+                    .px(px(8.))
+                    .font_family(FONT_CAPTION)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(9.5))
+                    .text_color(p.text_tertiary)
+                    .child(title);
                 rows.push(title.into_any_element());
             }
             rows.push(self.row(index, item, &query, cx).into_any_element());
@@ -437,17 +461,18 @@ impl Render for Search {
                 h_flex()
                     .h(px(58.))
                     .px(px(16.))
-                    .gap(px(10.))
+                    .gap(px(12.))
                     .border_b_1()
                     .border_color(p.border_subtle)
                     .child(
                         icon("magnifying-glass")
-                            .size(px(17.))
+                            .size(px(20.))
                             .text_color(p.text_tertiary),
                     )
                     .child(
                         div().flex_1().child(
                             Input::new(&self.input)
+                                .px(px(0.))
                                 .text_size(px(14.))
                                 .appearance(false)
                                 .cleanable(true),
@@ -463,7 +488,14 @@ impl Render for Search {
                     .child(super::shell::key_hint("Esc".to_owned(), cx)),
             )
             .when(rows.is_empty() && !query.is_empty(), |this| {
-                this.child(empty_state("magnifying-glass", t("search.empty"), cx))
+                this.child(
+                    div()
+                        .p(px(40.))
+                        .text_center()
+                        .text_size(px(12.))
+                        .text_color(p.text_tertiary)
+                        .child(t("search.empty")),
+                )
             })
             .when(!rows.is_empty(), |this| {
                 this.child(
