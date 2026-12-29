@@ -579,6 +579,8 @@ impl FormView {
             Some(_) => field,
             None => ringed(field, radius, handle, window, cx).into_any_element(),
         };
+        let soft =
+            |handle: &FocusHandle| look == Look::Commit && !handle.contains_focused(window, cx);
         let this = cx.weak_entity();
         let fields = self.fields.iter().enumerate();
         let fields = fields.map(|(index, (name, label, control))| {
@@ -600,6 +602,9 @@ impl FormView {
                         .rounded(radius)
                         .bg(back)
                         .text_size(px(text))
+                        .when(soft(&state.focus_handle(cx)), |this| {
+                            this.border_color(p.border_subtle)
+                        })
                         .when(*masked, |this| this.mask_toggle())
                         .when(missing, |this| this.border_color(p.error));
                     ring(field.into_any_element(), &state.focus_handle(cx), cx)
@@ -611,6 +616,9 @@ impl FormView {
                         .aria_label(label.clone())
                         .rounded(radius)
                         .bg(back)
+                        .when(soft(&state.focus_handle(cx)), |this| {
+                            this.border_color(p.border_subtle)
+                        })
                         // 1.x left the font of the browser here.
                         .when(look == Look::Commit, |this| {
                             this.font_family(mono(cx)).text_size(px(13.33))

@@ -592,12 +592,16 @@ impl Shell {
             "workspace-mode",
             26.,
             [
-                Segment::new(WorkspaceMode::History, t("workspace.history")).icon("git-commit"),
+                Segment::new(WorkspaceMode::History, t("workspace.history"))
+                    .icon("git-commit")
+                    .tight(),
                 Segment::new(WorkspaceMode::Changes, t("workspace.changes"))
                     .icon("files")
-                    .count(changes.unwrap_or(0)),
+                    .count(changes.unwrap_or(0))
+                    .tight(),
                 Segment::new(WorkspaceMode::PullRequests, t("workspace.pullRequests"))
-                    .icon("git-pull-request"),
+                    .icon("git-pull-request")
+                    .tight(),
             ],
             mode,
             move |mode, window, cx| {
@@ -1048,7 +1052,11 @@ impl Shell {
                     },
                 ))
                 .child(actions);
-        Some(div().flex_none().px(px(12.)).pt(px(8.)).child(card))
+        Some(enter(
+            "operation-banner",
+            point(px(0.), px(-8.)),
+            div().flex_none().px(px(12.)).pt(px(8.)).child(card),
+        ))
     }
 
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1311,7 +1319,8 @@ pub fn key_hint(text: String, cx: &App) -> impl IntoElement + use<> {
     let p = cx.palette();
     div()
         .flex_none()
-        .px(px(7.))
+        // The letters of 1.x are a little closer.
+        .px(px(6.2))
         .rounded(px(7.))
         .border_1()
         .border_color(p.border_default)

@@ -203,7 +203,7 @@ fn windows() {
     session(&mut stage, |session, window, cx| {
         session.set_mode(WorkspaceMode::Changes, window, cx);
     });
-    stage.click(330., 797.);
+    stage.click(1013., 656.);
     show(&mut stage, "d-identity");
 }
 

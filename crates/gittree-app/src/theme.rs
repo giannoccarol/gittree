@@ -449,11 +449,18 @@ pub fn tones(appearance: Appearance) -> impl Iterator<Item = (&'static str, [Hsl
         let palette = Palette::new(appearance, name);
         (
             *name,
-            [
-                palette.canvas_solid,
-                palette.surface_primary,
-                palette.surface_tertiary,
-            ],
+            match palette.dark {
+                true => [
+                    palette.surface_tertiary,
+                    palette.surface_primary,
+                    palette.surface_overlay,
+                ],
+                false => [
+                    palette.canvas_solid,
+                    palette.surface_primary,
+                    palette.surface_tertiary,
+                ],
+            },
         )
     })
 }
