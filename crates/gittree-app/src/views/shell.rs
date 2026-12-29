@@ -4,7 +4,8 @@ use gittree_services::ai::Language;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable,
-    KeyBinding, Menu, MenuItem, MouseButton, Pixels, SharedString, Window, actions, div, px,
+    KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels, SharedString, Window, actions,
+    div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
@@ -572,7 +573,7 @@ impl Shell {
             WorkspaceMode::PullRequests => self.pull_requests.clone().into_any_element(),
         };
         let drawer = agents::enabled(cx) && session.drawer.is_some();
-        let height = agents::drawer_height(f32::from(window.viewport_size().height) - 250., cx);
+        let height = drawer_height(window, cx);
         let wide = inner_width(window) > px(1180.);
         panel(cx)
             .flex_1()
@@ -643,7 +644,19 @@ impl Shell {
                 .w_full()
                 .h(px(6.))
                 .cursor_row_resize()
+                .tab_index(0)
                 .hover(move |style| style.bg(p.surface_active))
+                .focus_visible(move |style| style.bg(p.border_focus))
+                .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+                    let step = match event.keystroke.key.as_str() {
+                        "up" => 16.,
+                        "down" => -16.,
+                        _ => return cx.propagate(),
+                    };
+                    let height = (drawer_height(window, cx) + step).max(180.);
+                    Preferences::update(cx, |it| it.drawer_height = height);
+                    cx.notify();
+                }))
                 .on_drag(Resize(edge), |drag, _, _, cx| cx.new(|_| Resize(drag.0)));
         }
         div()
@@ -918,6 +931,10 @@ impl Render for Shell {
             .children(window_over(self.page.as_ref(), cx))
             .children(frame::resize_edges(window))
     }
+}
+
+fn drawer_height(window: &Window, cx: &App) -> f32 {
+    agents::drawer_height(f32::from(window.viewport_size().height) - 250., cx)
 }
 
 /// The screens that open over the workspace.

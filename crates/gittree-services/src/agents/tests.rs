@@ -190,6 +190,11 @@ fn a_worktree_has_one_agent_at_a_time() {
     fixture.sessions.assert_removable(&worktree).unwrap();
     fixture.wait(&start(&worktree, false).unwrap(), TaskStatus::Completed);
     assert!(start(&fixture.repository, false).is_err());
+    // Opened as a repository, a linked worktree is where the user works.
+    let own = fixture
+        .sessions
+        .start_in_worktree(&worktree, &worktree, task("x", "true"), false);
+    assert!(own.is_err());
     fixture.wait(
         &start(&fixture.repository, true).unwrap(),
         TaskStatus::Completed,

@@ -435,6 +435,21 @@ fn agents() {
         session.refresh(None, window, cx);
     });
     stage.shot("agents");
+    // The arrows move the edge of the drawer.
+    let height = |stage: &mut Stage| stage.window(|_, cx| Preferences::get(cx).drawer_height);
+    let before = height(&mut stage);
+    stage.click(675., 576.);
+    stage.key("up");
+    assert_eq!(height(&mut stage), before + 16.);
+    // Without a task to do nothing starts.
+    stage.click(137., 799.);
+    stage.write("Empty");
+    stage.shot("agents-form");
+    stage.key("enter");
+    stage.shot("agents-form-refused");
+    let open = stage.window(|window, cx| window.has_active_dialog(cx));
+    assert!(open, "a session without a task was accepted");
+    stage.close_dialogs();
     let text = stage.window(|_, cx| Services::get(cx).agents.terminal(&id).unwrap().text());
     assert!(text.contains("Reading src/theme.js"), "{text}");
     let closed = stage.window(|window, cx| can_leave(window, cx, |_, _| ()));

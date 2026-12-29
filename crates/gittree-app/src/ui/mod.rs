@@ -338,6 +338,17 @@ pub fn hint(
     move |window, cx| gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
 }
 
+/// The line around what has the focus of the keyboard.
+pub fn ring(color: Hsla) -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow {
+        color,
+        offset: gpui::point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(1.),
+        inset: false,
+    }]
+}
+
 /// Commits to push and to pull.
 pub fn sync_badge(ahead: u32, behind: u32, cx: &App) -> Div {
     let p = *cx.palette();
