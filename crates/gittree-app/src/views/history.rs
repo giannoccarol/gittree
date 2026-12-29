@@ -9,7 +9,6 @@ use gpui::{
     UniformListScrollHandle, Window, canvas, div, point, px, relative, uniform_list,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::menu::ContextMenuExt;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::v_flex;
@@ -28,7 +27,9 @@ use crate::i18n::t;
 use crate::preferences::{ColumnWidths, HistoryFilters, HistorySort, Preferences, RefFilter};
 use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, FONT_BUTTON, FONT_CAPTION, Height, RADIUS, mono};
-use crate::ui::{Translated, dropdown, empty_state, enter, hint, icon_button, loading, reachable};
+use crate::ui::{
+    ContextMenu, Translated, dropdown, empty_state, enter, hint, icon_button, loading, reachable,
+};
 use crate::work::Work;
 
 const PAGE: usize = 500;

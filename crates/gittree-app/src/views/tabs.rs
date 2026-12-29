@@ -5,7 +5,6 @@ use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, MouseButton, SharedString, Stateful, Window, div, px, radians,
 };
-use gpui_component::button::Button;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::popover::Popover;
 use gpui_component::{h_flex, v_flex};
@@ -18,7 +17,9 @@ use crate::preferences::Preferences;
 use crate::session::{Session, VISIBLE_TABS};
 use crate::theme::{ActivePalette, Height, RADIUS, RADIUS_PANEL, mono};
 use crate::tr;
-use crate::ui::{hint, icon_button, outline, search_field, strong_bar_pill, sync_badge, turning};
+use crate::ui::{
+    Button, hint, icon_button, outline, search_field, strong_bar_pill, sync_badge, turning,
+};
 
 /// A tab while it is moved.
 #[derive(Clone)]

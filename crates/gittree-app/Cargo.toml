@@ -26,6 +26,7 @@ gittree-services.workspace = true
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 gpui-component = "1.2.0"
+gpui-base = "1.2.0"
 rust-embed = { version = "8", features = ["include-exclude"] }
 serde.workspace = true
 serde_json.workspace = true

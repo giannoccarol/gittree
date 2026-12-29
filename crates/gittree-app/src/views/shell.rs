@@ -7,7 +7,6 @@ use gpui::{
     FontWeight, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels, SharedString,
     Window, actions, div, point, px, relative,
 };
-use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
 
 use super::agents::{self, AgentDrawer};
@@ -29,9 +28,9 @@ use crate::session::{RemoteAction, Screen, Session, SessionEvent};
 use crate::theme::{self, ActivePalette, FONT_BUTTON, Height, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, enter, eyebrow, icon_button,
-    panel, panel_corners, segmented, small_icon_button, small_pill, strong_bar_pill, title_block,
-    toast, toast_error, turning,
+    Button, Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, enter, eyebrow,
+    icon_button, menu_layer, panel, panel_corners, segmented, small_icon_button, small_pill,
+    strong_bar_pill, title_block, toast, toast_error, turning,
 };
 
 actions!(
@@ -1072,6 +1071,7 @@ impl Render for Shell {
             .when(open, |this| this.child(self.status_bar(window, cx)))
             .children(window_over(self.page.as_ref(), cx))
             .children(frame::resize_edges(window))
+            .child(menu_layer(window, cx))
     }
 }
 

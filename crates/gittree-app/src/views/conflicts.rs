@@ -13,7 +13,6 @@ use gpui_component::input::{
     Editor, EditorState, InputEvent, InputState, LineDecoration, LineDecorationProvider, Spacer,
     SpacerProvider, Undo,
 };
-use gpui_component::menu::DropdownMenu;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 use std::cell::RefCell;
@@ -34,9 +33,9 @@ use crate::session::{Screen, Session, operation_name};
 use crate::theme::{ActivePalette, Palette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Question, Tone, Translated, badge, caret, code, empty_state, eyebrow, heading,
-    hint, icon_button, list_row, loading, menu_words, pill, primary, search_field, secondary_text,
-    selectable, small_icon_button, small_pill, toast, toast_error,
+    Align, Disableable, Question, Tone, Translated, badge, caret, code, empty_state, eyebrow,
+    heading, hint, icon_button, list_row, loading, menu_words, pill, primary, search_field,
+    secondary_text, selectable, small_icon_button, small_pill, toast, toast_error,
 };
 use crate::work::Work;
 
@@ -1287,7 +1286,7 @@ impl Conflicts {
                     tight("resolve-all", "conflicts.resolveAll")
                         .dropdown_caret(true)
                         .disabled(count == 0)
-                        .dropdown_menu(move |menu, _, _| {
+                        .opens(Align::Right, move |menu, _, _| {
                             let entry = |choice: Choice, key: &str| {
                                 let this = this.clone();
                                 menu_words(t(key), move |window, cx| {
@@ -1296,7 +1295,9 @@ impl Conflicts {
                                     });
                                 })
                             };
-                            menu.item(entry(Choice::Current, "conflicts.resolveAllCurrent"))
+                            menu.words()
+                                .min_width(px(240.))
+                                .item(entry(Choice::Current, "conflicts.resolveAllCurrent"))
                                 .item(entry(Choice::Incoming, "conflicts.resolveAllIncoming"))
                                 .item(entry(Choice::Both, "conflicts.resolveAllBoth"))
                         }),

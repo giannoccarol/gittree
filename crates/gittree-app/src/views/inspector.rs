@@ -6,9 +6,8 @@ use gpui::{
     App, ClipboardItem, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, SharedString,
     UniformListScrollHandle, Window, div, point, px, relative, uniform_list,
 };
-use gpui_component::menu::DropdownMenu;
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Sizable, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 
 use super::diff_view::{DiffEvent, DiffView, line_counts, state_icon};
 use super::history::History;
@@ -25,8 +24,8 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Segment, Tone, badge, empty_state, enter, eyebrow, hint, icon_button, list_row,
-    segmented, small_pill, spinner, toast,
+    Align, Disableable, Segment, Tone, badge, empty_state, enter, eyebrow, hint, icon_button,
+    icon_pill, list_row, segmented, small_pill, spinner, toast,
 };
 use crate::work::Work;
 
@@ -469,12 +468,7 @@ impl Inspector {
             if wide {
                 return small_pill(id, t(key)).icon(icon(name));
             }
-            icon_button(id, name, t(key))
-                .with_size(px(18.7))
-                .h(px(28.))
-                .w(px(34.))
-                .bg(p.surface_primary)
-                .border_color(p.border_default)
+            icon_pill(id, name, t(key))
         };
         let step = |id: &'static str, name: &'static str, key: &str| icon_button(id, name, t(key));
         Some(
@@ -553,15 +547,12 @@ impl Inspector {
                             ),
                         )
                         .child(
-                            icon_button("commit-more", "dots-three", t("details.moreActions"))
-                                .with_size(px(18.7))
-                                .h(px(28.))
-                                .w(px(34.))
-                                .bg(p.surface_primary)
-                                .border_color(p.border_default)
-                                .dropdown_menu(move |popup, window, cx| {
+                            icon_pill("commit-more", "dots-three", t("details.moreActions")).opens(
+                                Align::Left,
+                                move |popup, window, cx| {
                                     menus::commit_menu(popup, vec![menu.clone()], None, window, cx)
-                                }),
+                                },
+                            ),
                         )
                         .child(div().flex_1())
                         .child(

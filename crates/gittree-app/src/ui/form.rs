@@ -4,7 +4,6 @@ use gpui::prelude::*;
 use gpui::{
     App, Context, Entity, SharedString, Subscription, WeakEntity, Window, div, px, relative,
 };
-use gpui_component::button::ButtonVariants;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::select::Select;
 use gpui_component::{WindowExt, h_flex, v_flex};
