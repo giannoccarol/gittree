@@ -2,13 +2,16 @@
 
 pub mod attempt;
 mod form;
+mod grip;
 mod menu;
 mod picker;
 mod scroll;
 
 pub use form::{Form, Values};
+pub use grip::{GRIP_CENTER, Grip, grip};
 pub use menu::{
-    MENU_REM, WithRem, danger_item, menu_choice, menu_icon, menu_item, menu_open, note_menu,
+    MENU_REM, WithRem, danger_item, menu_choice, menu_icon, menu_item, menu_open, menu_words,
+    note_menu,
 };
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
@@ -22,6 +25,7 @@ use gpui_component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::Dialog;
 use gpui_component::input::{Input, InputState};
+use gpui_component::label::Label;
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::notification::Notification;
 use gpui_component::tooltip::Tooltip;
@@ -205,6 +209,8 @@ pub struct Segment<T> {
     label: SharedString,
     icon: Option<&'static str>,
     count: usize,
+    hint: Option<SharedString>,
+    disabled: bool,
 }
 
 impl<T> Segment<T> {
@@ -214,7 +220,20 @@ impl<T> Segment<T> {
             label: label.into(),
             icon: None,
             count: 0,
+            hint: None,
+            disabled: false,
         }
+    }
+
+    /// Says more under the pointer.
+    pub fn hint(mut self, text: impl Into<SharedString>) -> Self {
+        self.hint = Some(text.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn icon(mut self, name: &'static str) -> Self {
@@ -253,6 +272,8 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
             .when(selected, |this| this.bg(p.surface_primary).shadow_xs())
             .aria_selected(selected)
             .accessibility_label(option.label.clone())
+            .disabled(option.disabled)
+            .when_some(option.hint, |this, hint| this.tooltip(hint))
             .child(
                 h_flex()
                     .gap(px(6.))
@@ -364,6 +385,11 @@ pub fn ring(color: Hsla) -> Vec<gpui::BoxShadow> {
         spread_radius: px(1.),
         inset: false,
     }]
+}
+
+/// A text that can be selected and copied.
+pub fn selectable(text: impl Into<SharedString>) -> Label {
+    Label::new(text).selectable(true)
 }
 
 /// Commits to push and to pull.

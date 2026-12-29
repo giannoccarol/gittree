@@ -94,7 +94,21 @@ pub struct RepositoryPreferences {
     pub auto_fetch_interval: Option<u32>,
     pub auto_fetch_remote: Option<String>,
     pub commit_draft: Option<(String, String)>,
+    pub commit_choices: CommitChoices,
     pub history: HistoryFilters,
+}
+
+/// What the commit composer holds besides the message.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommitChoices {
+    pub amend: bool,
+    pub signoff: bool,
+    /// None follows the Git configuration.
+    pub sign: Option<bool>,
+    pub other_author: bool,
+    pub author_name: String,
+    pub author_email: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

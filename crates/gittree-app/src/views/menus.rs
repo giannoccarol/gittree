@@ -860,14 +860,17 @@ pub fn abort_operation(window: &mut Window, cx: &mut App) {
     Question {
         title: t("conflicts.abortTitle"),
         message: t("conflicts.abortConfirm"),
-        action: t("conflicts.abort"),
+        action: t("common.continue"),
         danger: true,
     }
     .ask(window, cx, |window, cx| {
         Session::global(cx).update(cx, |session, cx| {
-            session.show_screen(Screen::Workspace, cx);
-            session.git_done(t("conflicts.completed"), window, cx, |repository| {
-                repository.abort_operation().map(drop)
+            let job = |repository: &Repository| repository.abort_operation().map(drop);
+            // The resolver stays open when it does not work.
+            session.git(window, cx, job, |session, (), window, cx| {
+                session.push_after_merge = false;
+                session.show_screen(Screen::Workspace, cx);
+                session.refresh(None, window, cx);
             });
         });
     });

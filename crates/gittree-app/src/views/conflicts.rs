@@ -1,7 +1,7 @@
 //! The conflict resolver: every file in conflict, both sides and the result.
 
 use gittree_core::git::conflict::{ConflictBlock, has_unresolved_markers, parse_conflict_blocks};
-use gittree_core::git::{ConflictFile, OperationKind, OperationState, Repository, Resolution};
+use gittree_core::git::{ConflictFile, OperationKind, OperationState, Resolution};
 use gittree_services::ai::AiText;
 use gpui::prelude::*;
 use gpui::{
@@ -17,7 +17,8 @@ use gpui_component::menu::DropdownMenu;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -25,7 +26,7 @@ use super::merge::{Step, push_remote, stepper};
 use super::shell::RestoreInspector;
 use super::{agents, menus};
 use crate::assets::icon;
-use crate::format::{error_text, file_name};
+use crate::format::file_name;
 use crate::i18n::{language, t};
 use crate::preferences::Preferences;
 use crate::services::Services;
@@ -33,9 +34,9 @@ use crate::session::{Screen, Session, operation_name};
 use crate::theme::{ActivePalette, Palette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Question, Tone, badge, caret, code, empty_state, eyebrow, heading, icon_button,
-    list_row, loading, menu_item, pill, primary, search_field, secondary_text, small_icon_button,
-    small_pill, toast, toast_error,
+    Disableable, Question, Tone, badge, caret, code, empty_state, eyebrow, heading, hint,
+    icon_button, list_row, loading, menu_words, pill, primary, search_field, secondary_text,
+    selectable, small_icon_button, small_pill, toast, toast_error,
 };
 use crate::work::Work;
 
@@ -181,6 +182,30 @@ struct Open {
     incoming: Version,
     current_places: Vec<Option<Range<usize>>>,
     incoming_places: Vec<Option<Range<usize>>>,
+    written: Written,
+    /// The text that was here before the file changed on disk comes back with
+    /// Undo.
+    replaced: bool,
+}
+
+/// Tells what somebody typed from what the buttons made, by remembering the
+/// latter.
+#[derive(Default)]
+struct Written {
+    hasher: RandomState,
+    made: HashSet<u64>,
+    by_hand: bool,
+}
+
+impl Written {
+    fn made(&mut self, text: &str) {
+        self.made.insert(self.hasher.hash_one(text));
+        self.by_hand = false;
+    }
+
+    fn read(&mut self, text: &str) {
+        self.by_hand = !self.made.contains(&self.hasher.hash_one(text));
+    }
 }
 
 pub struct Conflicts {
@@ -197,6 +222,7 @@ pub struct Conflicts {
     loading: Option<String>,
     /// An operation of Git is running.
     busy: bool,
+    reloading: bool,
     show_base: bool,
     explaining: bool,
     explanation: Option<(String, AiText)>,
@@ -267,6 +293,7 @@ impl Conflicts {
             open: None,
             loading: None,
             busy: false,
+            reloading: false,
             show_base: false,
             explaining: false,
             explanation: None,
@@ -308,9 +335,15 @@ impl Conflicts {
             }
             return true;
         }
-        let writing = self.editor.focus_handle(cx).is_focused(window)
-            || self.filter.focus_handle(cx).is_focused(window);
-        if writing || modifiers.modified() {
+        let filtering = self.filter.focus_handle(cx).is_focused(window);
+        if filtering || modifiers.control || modifiers.alt || modifiers.platform {
+            return false;
+        }
+        // In the text too, until somebody writes there.
+        let ready = self.open.as_ref().is_some_and(|open| {
+            open.file.binary || (!open.written.by_hand && open.blocks.get(open.active).is_some())
+        });
+        if !ready {
             return false;
         }
         let choice = match key.key.as_str() {
@@ -342,7 +375,9 @@ impl Conflicts {
             .loading
             .as_ref()
             .or(self.open.as_ref().map(|open| &open.file.path));
-        if !shown.is_some_and(|path| remaining.contains(path)) {
+        // What was written stays, even if the file was solved elsewhere.
+        let keep = self.is_dirty(cx) && self.session.read(cx).operation.is_some();
+        if !keep && !shown.is_some_and(|path| remaining.contains(path)) {
             match remaining.first().cloned() {
                 Some(path) => self.load(path, window, cx),
                 None => {
@@ -403,7 +438,11 @@ impl Conflicts {
         );
     }
 
+    /// The same file read again takes the place of what was written, but Undo
+    /// brings that back.
     fn show(&mut self, file: ConflictFile, window: &mut Window, cx: &mut Context<Self>) {
+        let same = |open: &Open| open.file.path == file.path && !open.file.binary;
+        let replaced = self.is_dirty(cx) && self.open.as_ref().is_some_and(same);
         let place = |text: &Option<String>, side: fn(&ConflictBlock) -> &String| {
             places(
                 text.as_deref().unwrap_or_default(),
@@ -412,6 +451,9 @@ impl Conflicts {
         };
         self.counts
             .insert(file.path.clone(), (file.blocks.len(), file.binary));
+        let text = file.result.clone();
+        let mut written = Written::default();
+        written.made(&text);
         self.open = Some(Open {
             active: 0,
             side: None,
@@ -421,15 +463,18 @@ impl Conflicts {
             current_places: place(&file.current, |block| &block.current),
             incoming_places: place(&file.incoming, |block| &block.incoming),
             blocks: Vec::new(),
+            written,
+            replaced,
             file,
         });
-        let text = self
-            .open
-            .as_ref()
-            .map(|open| open.file.result.clone())
-            .unwrap_or_default();
-        self.editor
-            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+        self.editor.update(cx, |editor, cx| {
+            if replaced {
+                let all = 0..editor.value().len();
+                editor.replace_ranges([(all, text)], window, cx);
+            } else {
+                editor.set_value(text, window, cx);
+            }
+        });
         self.read_blocks(cx);
         self.jump(0, window, cx);
     }
@@ -438,6 +483,7 @@ impl Conflicts {
     fn read_blocks(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).value();
         let Some(open) = &mut self.open else { return };
+        open.written.read(&text);
         open.blocks = parse_conflict_blocks(&text);
         open.active = open.active.min(open.blocks.len().saturating_sub(1));
         self.counts.insert(
@@ -488,23 +534,91 @@ impl Conflicts {
 
     /// Reads everything again from the disk.
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let again = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-            let path = this.open.as_ref().map(|open| open.file.path.clone());
-            this.count(this.remaining(cx), window, cx);
-            if let Some(path) = path {
-                this.load(path, window, cx);
-            }
-            this.session
-                .update(cx, |session, cx| session.refresh(None, window, cx));
-            toast(Tone::Success, t("conflicts.refreshed"), window, cx);
-        };
+        if self.busy || self.reloading {
+            return;
+        }
         if !self.is_dirty(cx) {
-            return again(self, window, cx);
+            return self.read_again(window, cx);
         }
         let this = cx.weak_entity();
         discard_question().ask(window, cx, move |window, cx| {
-            let _ = this.update(cx, |this, cx| again(this, window, cx));
+            let _ = this.update(cx, |this, cx| this.read_again(window, cx));
         });
+    }
+
+    fn read_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.session.read(cx).repository.clone() else {
+            return;
+        };
+        self.reloading = true;
+        cx.notify();
+        let job = move || {
+            let state = repository.operation_state()?;
+            let paths = state.iter().flat_map(|state| state.conflicts.iter());
+            let files: Vec<ConflictFile> = paths
+                .filter_map(|path| repository.read_conflict(path).ok())
+                .collect();
+            Ok((state, files))
+        };
+        cx.work(
+            window,
+            job,
+            |this, read: gittree_core::Result<_>, window, cx| {
+                this.reloading = false;
+                cx.notify();
+                let (state, files) = match read {
+                    Ok(read) => read,
+                    Err(error) => return toast_error(&error, window, cx),
+                };
+                if state.is_none() {
+                    // It ended in another program.
+                    let text = t("operationBanner.noOperation");
+                    toast(Tone::Success, text, window, cx);
+                    this.session.update(cx, |session, cx| {
+                        session.show_screen(Screen::Workspace, cx);
+                        session.refresh(None, window, cx);
+                    });
+                    return;
+                }
+                let shown = this.open.as_ref().map(|open| open.file.path.clone());
+                // Solved elsewhere: the next one takes its place.
+                if !files.iter().any(|file| Some(&file.path) == shown.as_ref()) {
+                    this.open = None;
+                }
+                for file in files {
+                    this.counts
+                        .insert(file.path.clone(), (file.blocks.len(), file.binary));
+                    if shown.as_ref() == Some(&file.path) {
+                        this.show(file, window, cx);
+                    }
+                }
+                this.take_state(state, window, cx);
+                toast(Tone::Success, t("conflicts.refreshed"), window, cx);
+            },
+        );
+    }
+
+    /// After a failed save the file may be another one on the disk.
+    fn check_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.session.read(cx).repository.clone() else {
+            return;
+        };
+        let Some(open) = &self.open else { return };
+        let path = open.file.path.clone();
+        cx.work(
+            window,
+            move || repository.read_conflict(&path),
+            |this, file, window, cx| {
+                // One that is no longer in conflict is left to the refresh.
+                let Ok(file) = file else { return };
+                let changed = this.open.as_ref().is_some_and(|open| {
+                    open.file.path == file.path && open.file.snapshot != file.snapshot
+                });
+                if changed {
+                    this.show(file, window, cx);
+                }
+            },
+        );
     }
 
     // --- Conflicts of a file -------------------------------------------------
@@ -550,6 +664,9 @@ impl Conflicts {
     ) {
         self.editor
             .update(cx, |editor, cx| editor.replace_ranges(edits, window, cx));
+        if let Some(open) = &mut self.open {
+            open.written.made(&self.editor.read(cx).value());
+        }
         self.read_blocks(cx);
         let active = self.open.as_ref().map_or(0, |open| open.active);
         self.jump(active, window, cx);
@@ -617,7 +734,7 @@ impl Conflicts {
             title: t("conflicts.markResolved"),
             message: t("conflicts.markResolvedConfirm"),
             action: t("common.continue"),
-            danger: false,
+            danger: true,
         }
         .ask(window, cx, move |window, cx| {
             let _ = this.update(cx, |this, cx| this.save(window, cx));
@@ -665,10 +782,12 @@ impl Conflicts {
                     };
                     toast(Tone::Success, text, window, cx);
                     this.counts.insert(saved, (0, false));
+                    this.open = None;
                     this.take_state(state, window, cx);
                 }
                 Err(error) => {
                     toast_error(&error, window, cx);
+                    this.check_disk(window, cx);
                     this.session
                         .update(cx, |session, cx| session.refresh(None, window, cx));
                 }
@@ -693,74 +812,93 @@ impl Conflicts {
 
     // --- The operation -------------------------------------------------------
 
-    fn finish(
-        &mut self,
-        job: fn(&Repository) -> gittree_core::Result<Option<OperationState>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The file was solved elsewhere, and what was written here goes away.
+        if !self.is_dirty(cx) {
+            return self.finish(false, window, cx);
+        }
+        let this = cx.weak_entity();
+        discard_question().ask(window, cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.finish(false, window, cx));
+        });
+    }
+
+    /// Goes on with the operation, or skips the commit that stopped it.
+    fn finish(&mut self, skip: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
         let session = self.session.read(cx);
         let Some(repository) = session.repository.clone() else {
             return;
         };
-        if self.busy {
-            return;
-        }
         let branch = session.current_branch().to_owned();
         let push = session
             .push_after_merge
             .then(|| (push_remote(session, &branch), branch));
         self.busy = true;
         cx.notify();
-        let run = move || {
-            let state = job(&repository);
-            let pushed = match (&state, push) {
-                (Ok(None), Some((remote, branch))) => {
-                    Some(repository.push(&remote, Some(&branch), true))
-                }
-                _ => None,
+        let running = repository.clone();
+        let job = move || {
+            let moved = match skip {
+                true => running.skip_operation(),
+                false => running.continue_operation(),
             };
-            (state, pushed)
-        };
-        cx.work(window, run, |this, (state, pushed), window, cx| {
-            this.busy = false;
-            match state {
-                Ok(state) => {
-                    match (&state, pushed) {
-                        (Some(_), _) => {
-                            // The next commit of a rebase has its own files.
-                            this.files.clear();
-                            this.counts.clear();
-                        }
-                        (None, None) => {
-                            toast(Tone::Success, t("conflicts.completed"), window, cx);
-                        }
-                        (None, Some(Ok(()))) => {
-                            let text = t("mergeWorkspace.mergeAndPushCompleted");
-                            toast(Tone::Success, text, window, cx);
-                        }
-                        (None, Some(Err(error))) => {
-                            let text = tr!("mergeWorkspace.pushFailed", error = error_text(&error));
-                            toast(Tone::Error, text, window, cx);
-                        }
-                    }
-                    let done = state.is_none();
-                    this.take_state(state, window, cx);
-                    if done {
-                        this.session.update(cx, |session, cx| {
-                            session.push_after_merge = false;
-                            session.show_screen(Screen::Workspace, cx);
-                        });
-                    }
-                }
-                Err(error) => {
-                    toast_error(&error, window, cx);
-                    this.session
-                        .update(cx, |session, cx| session.refresh(None, window, cx));
-                }
+            match moved {
+                Ok(state) => (None, state),
+                // Git also fails when it stops at the next commit.
+                Err(error) => (Some(error), running.operation_state().ok().flatten()),
             }
-            cx.notify();
-        });
+        };
+        let this = cx.weak_entity();
+        let then = move |session: &mut Session,
+                         (error, state): (Option<gittree_core::Error>, Option<OperationState>),
+                         window: &mut Window,
+                         cx: &mut Context<Session>| {
+            let here = session.path() == Some(repository.path());
+            let ended = error.is_none() && state.is_none();
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                if here && state.is_some() {
+                    this.start_over(window, cx);
+                }
+                cx.notify();
+            });
+            if let Some(error) = &error {
+                toast_error(error, window, cx);
+            }
+            if here {
+                session.operation = state;
+                if ended {
+                    session.push_after_merge = false;
+                    session.show_screen(Screen::Workspace, cx);
+                }
+                session.refresh(None, window, cx);
+            }
+            match push {
+                Some(destination) if ended => {
+                    toast(Tone::Info, t("mergeWorkspace.pushing"), window, cx);
+                    session.push_merged(repository, destination, window, cx, |_, _| ());
+                }
+                None if ended && !skip => {
+                    toast(Tone::Success, t("conflicts.completed"), window, cx);
+                }
+                _ => {}
+            }
+        };
+        // The session outlives this view, and a push may have to follow.
+        self.session.update(cx, |_, cx| cx.work(window, job, then));
+    }
+
+    /// The next commit of a rebase has its own files.
+    fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files.clear();
+        self.counts.clear();
+        self.open = None;
+        self.loading = None;
+        self.explanation = None;
+        self.filter
+            .update(cx, |filter, cx| filter.set_value("", window, cx));
     }
 
     fn skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -768,13 +906,11 @@ impl Conflicts {
         Question {
             title: t("conflicts.skipTitle"),
             message: t("conflicts.skipConfirm"),
-            action: t("conflicts.skip"),
+            action: t("common.continue"),
             danger: true,
         }
         .ask(window, cx, move |window, cx| {
-            let _ = this.update(cx, |this, cx| {
-                this.finish(Repository::skip_operation, window, cx);
-            });
+            let _ = this.update(cx, |this, cx| this.finish(true, window, cx));
         });
     }
 
@@ -783,6 +919,19 @@ impl Conflicts {
         self.session
             .update(cx, |session, cx| session.show_screen(Screen::Workspace, cx));
         toast(Tone::Info, t("conflicts.minimized"), window, cx);
+    }
+
+    /// The text does not go away under the hands of who writes it.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        if self.filter.focus_handle(cx).is_focused(window) {
+            self.filter
+                .update(cx, |filter, cx| filter.set_value("", window, cx));
+            return cx.notify();
+        }
+        self.hide(window, cx);
     }
 
     // --- Help from AI and agents ----------------------------------------------
@@ -809,7 +958,10 @@ impl Conflicts {
         cx.work(window, job, move |this, text, window, cx| {
             this.explaining = false;
             match text {
-                Ok(text) => this.explanation = Some((shown, text)),
+                Ok(text) => {
+                    this.explanation = Some((shown, text));
+                    toast(Tone::Success, t("conflicts.aiExplained"), window, cx);
+                }
                 Err(error) => toast_error(&error, window, cx),
             }
             cx.notify();
@@ -855,7 +1007,11 @@ impl Conflicts {
 
     // --- Drawing ---------------------------------------------------------------
 
-    fn header(&self, left: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn header(&self, remaining: &[String], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let left = remaining.len();
+        // Only when every file has been counted.
+        let counts = remaining.iter().map(|path| Some(self.counts.get(path)?.0));
+        let blocks: Option<usize> = counts.sum();
         let session = self.session.read(cx);
         let operation = session.operation.as_ref();
         let name = operation.map_or("", operation_name);
@@ -880,6 +1036,10 @@ impl Conflicts {
             .child(heading(t("conflicts.title")).ml(px(4.)))
             .child(secondary_text(progress, cx).ml(px(4.)).text_size(px(11.)))
             .child(div().flex_1())
+            .when_some(blocks.filter(|blocks| *blocks > 0), |this, blocks| {
+                let text = tr!("conflicts.blockCountTotal", count = blocks);
+                this.child(badge(text, Tone::Error, cx))
+            })
             .child(badge(
                 format!("{left} {}", t("conflicts.remaining")),
                 tone,
@@ -913,7 +1073,8 @@ impl Conflicts {
             .h(px(28.))
             .icon(icon("arrows-clockwise"))
             .tooltip(t("conflicts.refreshTitle"))
-            .disabled(self.busy)
+            .loading(self.reloading)
+            .disabled(self.busy || self.reloading)
             .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx)))
     }
 
@@ -947,7 +1108,7 @@ impl Conflicts {
             .loading(self.busy && left == 0)
             .disabled(self.busy || left > 0)
             .on_click(cx.listener(|this, _, window, cx| {
-                this.finish(Repository::continue_operation, window, cx);
+                this.go_on(window, cx);
             }))
     }
 
@@ -975,15 +1136,21 @@ impl Conflicts {
             let (count, binary) = self.counts.get(path).copied().unwrap_or_default();
             let (name, color) = match solved {
                 true => ("check-circle", p.success),
-                false => ("warning-circle", p.error),
+                false => ("warning-circle", p.warning),
             };
             let selected = path.clone();
-            list_row(("conflict-file", index), active, cx)
-                .w_full()
+            let id = ("conflict-file", index);
+            // There is nothing left to do in a solved one.
+            let row = match solved {
+                true => h_flex().id(id).min_w_0(),
+                false => list_row(id, active, cx),
+            };
+            row.w_full()
                 .h(px(38.))
                 .px(px(12.))
                 .gap(px(8.))
                 .rounded_none()
+                .tooltip(hint(path.clone()))
                 .child(icon(name).size(px(14.)).text_color(color))
                 .child(
                     code(path.clone(), cx)
@@ -993,10 +1160,23 @@ impl Conflicts {
                         .when(solved, |this| this.text_color(p.text_tertiary)),
                 )
                 .when(active && dirty, |this| {
-                    this.child(div().flex_none().size(px(6.)).rounded_full().bg(p.warning))
+                    this.child(
+                        div()
+                            .id("unsaved")
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(p.warning)
+                            .tooltip(hint(t("conflicts.unsaved"))),
+                    )
                 })
                 .when(!solved && count > 0, |this| {
-                    this.child(badge(count.to_string(), Tone::Error, cx))
+                    let title = tr!("conflicts.blockCountTitle", count = count);
+                    this.child(
+                        badge(count.to_string(), Tone::Error, cx)
+                            .id("count")
+                            .tooltip(hint(title)),
+                    )
                 })
                 .when(binary, |this| {
                     this.child(badge(t("conflicts.binary"), Tone::Neutral, cx))
@@ -1066,10 +1246,14 @@ impl Conflicts {
                     this.choose(choice, window, cx);
                 }))
         };
+        // All of them in one row, also in a window of 1440 points.
+        let tight = |id: &'static str, key: &str| pill(id, t(key)).px(px(12.));
         let whole = |choice: Choice, key: &str| {
-            pill(("whole", choice as usize), t(key)).on_click(cx.listener(
-                move |this, _: &ClickEvent, window, cx| this.use_file(choice, window, cx),
-            ))
+            pill(("whole", choice as usize), t(key))
+                .px(px(12.))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.use_file(choice, window, cx)
+                }))
         };
         let row = h_flex()
             .flex_none()
@@ -1100,13 +1284,13 @@ impl Conflicts {
                 .child(side(Choice::Incoming, "conflicts.acceptIncoming")),
             false => row
                 .child(
-                    pill("resolve-all", t("conflicts.resolveAll"))
+                    tight("resolve-all", "conflicts.resolveAll")
                         .dropdown_caret(true)
                         .disabled(count == 0)
                         .dropdown_menu(move |menu, _, _| {
                             let entry = |choice: Choice, key: &str| {
                                 let this = this.clone();
-                                menu_item("check", t(key), None, move |window, cx| {
+                                menu_words(t(key), move |window, cx| {
                                     let _ = this.update(cx, |this, cx| {
                                         this.choose_all(choice, window, cx);
                                     });
@@ -1120,11 +1304,18 @@ impl Conflicts {
                 .child(whole(Choice::Current, "conflicts.useCurrentFile"))
                 .child(whole(Choice::Incoming, "conflicts.useIncomingFile"))
                 .child(
-                    pill(
+                    tight("refresh-file", "conflicts.refreshFile")
+                        .icon(icon("arrows-clockwise"))
+                        .tooltip(t("conflicts.refreshFileTitle"))
+                        .disabled(self.busy || self.reloading)
+                        .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+                )
+                .child(
+                    tight(
                         "merge-layout",
                         match vertical {
-                            true => t("conflicts.horizontalLayout"),
-                            false => t("conflicts.verticalLayout"),
+                            true => "conflicts.horizontalLayout",
+                            false => "conflicts.verticalLayout",
                         },
                     )
                     .icon(icon("layout"))
@@ -1136,9 +1327,9 @@ impl Conflicts {
                     }),
                 )
                 .child(
-                    pill("conflict-undo", t("conflicts.undo"))
+                    tight("conflict-undo", "conflicts.undo")
                         .icon(icon("arrow-counter-clockwise"))
-                        .disabled(!self.is_dirty(cx))
+                        .disabled(!self.is_dirty(cx) && !open.replaced)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.editor
                                 .focus_handle(cx)
@@ -1160,7 +1351,7 @@ impl Conflicts {
         let (count, active) = (open.blocks.len(), open.active);
         let block = open.blocks.get(active);
         let number = if count == 0 { 0 } else { active + 1 };
-        let hint = |key: &str| {
+        let note = |key: &str| {
             div()
                 .flex_none()
                 .text_size(px(11.))
@@ -1208,12 +1399,13 @@ impl Conflicts {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(tr!("conflicts.blockCount", current = number, total = count)),
             )
-            .child(hint("conflicts.navigateHint"))
+            .child(note("conflicts.navigateHint"))
             .child(div().flex_1())
             .map(|this| match block {
-                None => this.child(hint("conflicts.noUnresolvedBlocks")),
+                _ if open.written.by_hand => this.child(note("conflicts.manualMode")),
+                None => this.child(note("conflicts.noUnresolvedBlocks")),
                 Some(block) => this
-                    .child(hint("conflicts.acceptHint"))
+                    .child(note("conflicts.acceptHint"))
                     .children(self.choices("block", block, false, cx))
                     .child(
                         small_pill("block-ignore", t("conflicts.ignore"))
@@ -1324,8 +1516,7 @@ impl Conflicts {
                     div()
                         .id("explanation")
                         .min_h_0()
-                        .text_color(p.text_secondary)
-                        .child(text.body.clone())
+                        .child(selectable(text.body.clone()).text_color(p.text_secondary))
                         .overflow_y_scrollbar(),
                 ),
         )
@@ -1533,7 +1724,7 @@ impl Conflicts {
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .min_h(px(if vertical { 150. } else { 0. }))
+                .min_h(px(150.))
                 .child(title)
                 .child(div().flex_1().min_h_0().child(body))
         };
@@ -1567,7 +1758,7 @@ impl Conflicts {
                 .child(incoming)
                 .child(current.border_t_1().border_color(p.border_subtle)),
             false => h_flex()
-                .flex_1()
+                .flex_grow(0.85)
                 .items_stretch()
                 .child(incoming)
                 .child(current.border_l_1().border_color(p.border_subtle)),
@@ -1583,6 +1774,7 @@ impl Conflicts {
             .child(
                 result
                     .flex_basis(px(0.))
+                    .when(!vertical, |this| this.flex_grow(1.15).min_h(px(190.)))
                     .border_t_1()
                     .border_color(p.border_default),
             )
@@ -1627,7 +1819,7 @@ impl Conflicts {
                 )
                 .into_any_element();
         }
-        let base = open.file.base.is_some().then(|| {
+        let base = {
             let shown = self.show_base;
             let height = (LINE * (open.base.lines.len() as f32) + px(16.)).min(px(200.));
             v_flex()
@@ -1662,14 +1854,14 @@ impl Conflicts {
                         cx,
                     )))
                 })
-        });
+        };
         let bar = self.block_bar(open, cx).into_any_element();
         let explanation = self
             .explanation(open, cx)
             .map(IntoElement::into_any_element);
         main.child(bar)
             .children(explanation)
-            .children(base)
+            .child(base)
             .child(self.versions(cx))
             .into_any_element()
     }
@@ -1766,20 +1958,19 @@ impl Render for Conflicts {
         v_flex()
             .track_focus(&self.focus)
             .occlude()
-            .on_action(cx.listener(|this, _: &RestoreInspector, window, cx| this.hide(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &RestoreInspector, window, cx| this.escape(window, cx)),
+            )
             .size_full()
             .rounded(px(20.))
             .bg(p.surface_primary)
             .shadow_xl()
-            .child(self.header(left, cx))
+            .child(self.header(&remaining, cx))
             .child(stepper(
                 vec![
                     (t("mergeWorkspace.stepPreview"), Step::Done),
-                    (
-                        progress.into(),
-                        if left > 0 { Step::Active } else { Step::Done },
-                    ),
-                    (push, if left > 0 { Step::Next } else { Step::Active }),
+                    (progress.into(), Step::Active),
+                    (push, Step::Next),
                 ],
                 cx,
             ))
@@ -1832,6 +2023,21 @@ mod tests {
         assert_eq!(apply(Choice::Incoming), "one\nc\ntwo\n");
         assert_eq!(apply(Choice::Both), "one\na\nb\nc\ntwo\n");
         assert_eq!(Choice::Smart.text(block), None);
+    }
+
+    #[test]
+    fn only_typed_text_is_by_hand() {
+        let mut written = Written::default();
+        written.made("a conflict");
+        written.read("a conflict");
+        assert!(!written.by_hand);
+        written.read("a conflict!");
+        assert!(written.by_hand);
+        // Undo, then a button.
+        written.read("a conflict");
+        assert!(!written.by_hand);
+        written.made("solved");
+        assert!(!written.by_hand);
     }
 
     #[test]

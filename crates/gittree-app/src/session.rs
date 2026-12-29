@@ -537,8 +537,11 @@ impl Session {
                 .as_ref()
                 .is_some_and(|operation| !operation.conflicts.is_empty())
         };
+        // Only when something new stopped: a resolver that was minimized stays
+        // so at every later refresh.
+        let stopped = self.operation.is_none() && snapshot.operation.is_some();
         let new_conflicts = !conflicts(&self.operation) && conflicts(&snapshot.operation);
-        if new_conflicts {
+        if stopped || new_conflicts {
             self.screen = Screen::Conflicts;
         } else if snapshot.operation.is_none() && self.screen == Screen::Conflicts {
             self.screen = Screen::Workspace;
@@ -862,6 +865,40 @@ impl Session {
             toast(Tone::Success, text, window, cx);
             this.refresh(None, window, cx);
         });
+    }
+
+    /// The push that a merge asked for, once the merge is done. `then` runs
+    /// before the repository is read again.
+    pub fn push_merged(
+        &mut self,
+        repository: Arc<Repository>,
+        (remote, branch): (String, String),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let path = repository.path().to_path_buf();
+        cx.work(
+            window,
+            move || repository.push(&remote, Some(&branch), true),
+            move |this, pushed, window, cx| {
+                match pushed {
+                    Ok(()) => {
+                        let done = t("mergeWorkspace.mergeAndPushCompleted");
+                        toast(Tone::Success, done, window, cx);
+                    }
+                    Err(error) => {
+                        let error = crate::format::error_text(&error);
+                        let text = tr!("mergeWorkspace.pushFailed", error = error);
+                        toast(Tone::Error, text, window, cx);
+                    }
+                }
+                then(this, cx);
+                if this.path() == Some(path.as_path()) {
+                    this.refresh(None, window, cx);
+                }
+            },
+        );
     }
 
     fn scheduled_fetch(&mut self, minute: u32, window: &mut Window, cx: &mut Context<Self>) {

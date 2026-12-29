@@ -26,8 +26,8 @@ use crate::tr;
 use crate::ui::attempt::{Attempt, Attempts, attempt, waiting};
 use crate::ui::{
     Disableable, Segment, Tone, badge, card, checkbox, code, danger, empty_state, eyebrow, field,
-    first_focus, framed, list_row, loading, pill, primary, secondary_text, segmented, show_view,
-    title_block, toast, toast_error, with_height,
+    first_focus, framed, list_row, loading, pill, primary, secondary_text, segmented, selectable,
+    show_view, title_block, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -1075,8 +1075,7 @@ impl Render for Explanation {
                     .id("explanation")
                     .max_h(px(360.))
                     .overflow_y_scroll()
-                    .line_height(relative(1.55))
-                    .child(text.body.clone()),
+                    .child(selectable(text.body.clone()).line_height(relative(1.55))),
             )
             .when(!authors.is_empty(), |this| {
                 this.child(

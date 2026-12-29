@@ -389,6 +389,45 @@ impl Stage {
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
+    /// Drags with the left button from a point to another.
+    pub fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let at = |(x, y): (f32, f32)| point(px(x), px(y));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        let half = ((from.0 + to.0) / 2., (from.1 + to.1) / 2.);
+        self.window(|window, cx| {
+            let moved = |place, pressed_button| {
+                let position = at(place);
+                MouseMoveEvent {
+                    position,
+                    pressed_button,
+                    modifiers,
+                }
+                .to_platform_input()
+            };
+            window.dispatch_event(moved(from, None), cx);
+            let down = MouseDownEvent {
+                button,
+                position: at(from),
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            // The first movement starts the drag, the next ones move it.
+            for place in [half, to, to] {
+                window.dispatch_event(moved(place, Some(button)), cx);
+                window.draw(cx).clear(cx);
+            }
+            let up = MouseUpEvent {
+                button,
+                position: at(to),
+                modifiers,
+                click_count: 1,
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+    }
+
     pub fn close_dialogs(&mut self) {
         self.window(|window, cx| window.close_all_dialogs(cx));
     }

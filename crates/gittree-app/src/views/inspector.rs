@@ -216,10 +216,10 @@ impl Inspector {
                         }
                         this.diff.update(cx, |diff, cx| match patch {
                             Ok(WorkingFileDiff::Patch(patch)) if patch.binary => {
-                                diff.show_message("file", t("changes.binaryWholeFile"), cx);
+                                diff.show_message("file-lock", t("changes.binaryWholeFile"), cx);
                             }
                             Ok(WorkingFileDiff::Patch(patch)) if patch.hunks.is_empty() => {
-                                diff.show_message("file", t("changes.noTextDiff"), cx);
+                                diff.show_message("file-dashed", t("changes.noTextDiff"), cx);
                             }
                             Ok(WorkingFileDiff::Patch(patch)) => {
                                 diff.show_files(vec![DiffFile::of_patch(&patch)], cx);
@@ -254,23 +254,19 @@ impl Inspector {
                 }
             };
             session.git(window, cx, job, move |session, tree, window, cx| {
-                let file = tree.files.iter().find(|file| file.path == path);
-                // Stay on this side while it has more to move.
-                let target = match file {
-                    Some(file)
-                        if if staged {
+                // Shows where the hunk went.
+                let staged = !staged;
+                let there = tree.files.iter().any(|file| {
+                    file.path == path
+                        && if staged {
                             file.staged()
                         } else {
                             file.unstaged()
-                        } =>
-                    {
-                        Target::WorkingFile { path, staged }
-                    }
-                    Some(_) => Target::WorkingFile {
-                        path,
-                        staged: !staged,
-                    },
-                    None => Target::Nothing,
+                        }
+                });
+                let target = match there {
+                    true => Target::WorkingFile { path, staged },
+                    false => Target::Nothing,
                 };
                 session.set_worktree(tree, window, cx);
                 session.inspect(target, cx);

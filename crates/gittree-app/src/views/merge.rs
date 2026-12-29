@@ -1,11 +1,11 @@
 //! The merge window: what a merge would bring, and the ways to do it.
 
 use gittree_core::git::status::Status;
-use gittree_core::git::{BranchComparison, MergePreview, MergeStrategy, OperationState};
+use gittree_core::git::{BranchComparison, MergePreview, MergeStrategy};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, FontWeight, SharedString,
-    Window, div, px,
+    AnyElement, App, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight,
+    SharedString, WeakEntity, Window, div, px,
 };
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
@@ -14,15 +14,15 @@ use std::collections::BTreeSet;
 use super::diff_view::DiffView;
 use super::shell::RestoreInspector;
 use crate::assets::icon;
-use crate::format::{date, short_hash};
+use crate::format::{day, short_hash};
 use crate::i18n::t;
 use crate::preferences::WorkspaceMode;
 use crate::session::{Screen, Session};
 use crate::theme::ActivePalette;
 use crate::tr;
 use crate::ui::{
-    Disableable, Segment, Tone, badge, code, empty_state, eyebrow, loading, pill, primary,
-    secondary_text, segmented, small_pill, toast, toast_error,
+    Disableable, GRIP_CENTER, Grip, Segment, Tone, badge, code, eyebrow, grip, loading, pill,
+    primary, secondary_text, segmented, small_pill, toast, toast_error,
 };
 use crate::work::Work;
 
@@ -35,6 +35,15 @@ struct Loaded {
     status: Status,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Running {
+    /// `push` when a push follows.
+    Merge {
+        push: bool,
+    },
+    Push,
+}
+
 pub struct Merge {
     session: Entity<Session>,
     source: String,
@@ -42,8 +51,10 @@ pub struct Merge {
     strategy: MergeStrategy,
     loaded: Option<Loaded>,
     refreshing: bool,
-    /// A merge is running; `true` when a push follows.
-    running: Option<bool>,
+    running: Option<Running>,
+    stashing: bool,
+    /// The size somebody gave to the window by dragging its corner.
+    size: Option<(f32, f32)>,
     diff: Entity<DiffView>,
     focus: FocusHandle,
 }
@@ -69,6 +80,8 @@ impl Merge {
             loaded: None,
             refreshing: false,
             running: None,
+            stashing: false,
+            size: None,
             diff: cx.new(DiffView::new),
             focus: cx.focus_handle(),
         };
@@ -79,6 +92,10 @@ impl Merge {
 
     pub fn is_running(&self) -> bool {
         self.running.is_some()
+    }
+
+    fn is_busy(&self) -> bool {
+        self.is_running() || self.stashing
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -140,81 +157,66 @@ impl Merge {
     }
 
     fn run(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy() || !self.blocking_files().is_empty() {
+            return;
+        }
         let session = self.session.read(cx);
         let Some(repository) = session.repository.clone() else {
             return;
         };
-        if self.is_running() || !self.blocking_files().is_empty() {
-            return;
-        }
-        let (source, target, strategy) = (self.source.clone(), self.target.clone(), self.strategy);
-        let remote = push_remote(session, &target);
-        self.running = Some(push);
+        let (source, strategy) = (self.source.clone(), self.strategy);
+        let destination = (push_remote(session, &self.target), self.target.clone());
+        self.running = Some(Running::Merge { push });
+        toast(Tone::Info, t("mergeWorkspace.mergeStarted"), window, cx);
         cx.notify();
+        let merging = repository.clone();
         let job = move || {
-            let merged = repository.merge(&source, strategy);
-            let pushed = match (&merged, push) {
-                (Ok(()), true) => Some(repository.push(&remote, Some(&target), true)),
-                _ => None,
-            };
-            let stopped = merged
-                .is_err()
-                .then(|| repository.operation_state().ok().flatten());
-            (merged, pushed, stopped.flatten())
+            let merged = merging.merge(&source, strategy);
+            let stopped = merged.is_err() && matches!(merging.operation_state(), Ok(Some(_)));
+            (merged, stopped)
         };
-        cx.work(
-            window,
-            job,
-            move |this, (merged, pushed, stopped), window, cx| {
-                this.running = None;
-                let done = merged.is_ok();
-                let conflicts =
-                    stopped.is_some_and(|state: OperationState| !state.conflicts.is_empty());
-                match (merged, pushed) {
-                    (Err(error), _) => toast_error(&error, window, cx),
-                    (Ok(()), None) => {
-                        toast(
-                            Tone::Success,
-                            t("mergeWorkspace.mergeCompleted"),
-                            window,
-                            cx,
-                        );
-                    }
-                    (Ok(()), Some(Ok(()))) => {
-                        toast(
-                            Tone::Success,
-                            t("mergeWorkspace.mergeAndPushCompleted"),
-                            window,
-                            cx,
-                        );
-                    }
-                    (Ok(()), Some(Err(error))) => {
-                        let error = crate::format::error_text(&error);
-                        toast(
-                            Tone::Error,
-                            tr!("mergeWorkspace.pushFailed", error = error),
-                            window,
-                            cx,
-                        );
+        let this = cx.weak_entity();
+        let then = move |session: &mut Session,
+                         (merged, stopped): (gittree_core::Result<()>, bool),
+                         window: &mut Window,
+                         cx: &mut Context<Session>| {
+            match merged {
+                Err(error) => {
+                    toast_error(&error, window, cx);
+                    set_running(&this, None, cx);
+                    if session.path() == Some(repository.path()) {
+                        // The resolver finishes what this merge started.
+                        session.push_after_merge = push && stopped;
+                        session.refresh(None, window, cx);
                     }
                 }
-                this.session.update(cx, |session, cx| {
-                    // The resolver finishes what this merge started.
-                    session.push_after_merge = push && conflicts;
-                    if done {
-                        session.show_screen(Screen::Workspace, cx);
-                    }
+                Ok(()) if push => {
+                    set_running(&this, Some(Running::Push), cx);
+                    session.push_merged(repository, destination, window, cx, move |session, cx| {
+                        finish(&this, session, cx);
+                    });
+                }
+                Ok(()) => {
+                    let done = t("mergeWorkspace.mergeCompleted");
+                    toast(Tone::Success, done, window, cx);
+                    finish(&this, session, cx);
                     session.refresh(None, window, cx);
-                });
-                cx.notify();
-            },
-        );
+                }
+            }
+        };
+        // The session outlives this window, and a push may have to follow.
+        self.session.update(cx, |_, cx| cx.work(window, job, then));
     }
 
     fn stash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = self.session.read(cx).repository.clone() else {
             return;
         };
+        if self.is_busy() {
+            return;
+        }
+        self.stashing = true;
+        cx.notify();
         let message = format!(
             "GitTree: before merging {} into {}",
             self.source, self.target
@@ -222,19 +224,22 @@ impl Merge {
         cx.work(
             window,
             move || repository.stash(Some(&message)),
-            |this, stashed, window, cx| match stashed {
-                Ok(_) => {
-                    toast(
-                        Tone::Success,
-                        t("mergeWorkspace.changesStashed"),
-                        window,
-                        cx,
-                    );
-                    this.session
-                        .update(cx, |session, cx| session.refresh(None, window, cx));
-                    this.load(false, window, cx);
+            |this, stashed, window, cx| {
+                this.stashing = false;
+                match stashed {
+                    Ok(_) => {
+                        let done = t("mergeWorkspace.changesStashed");
+                        toast(Tone::Success, done, window, cx);
+                        this.session
+                            .update(cx, |session, cx| session.refresh(None, window, cx));
+                        // From the start, as if the window had just been opened.
+                        this.strategy = MergeStrategy::NoFastForward;
+                        this.loaded = None;
+                        this.load(false, window, cx);
+                    }
+                    Err(error) => toast_error(&error, window, cx),
                 }
-                Err(error) => toast_error(&error, window, cx),
+                cx.notify();
             },
         );
     }
@@ -277,7 +282,7 @@ impl Merge {
                     .h(px(28.))
                     .icon(icon("arrows-clockwise"))
                     .loading(self.refreshing)
-                    .disabled(self.refreshing || self.is_running() || self.loaded.is_none())
+                    .disabled(self.refreshing || self.is_busy() || self.loaded.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.load(true, window, cx))),
             )
             .children(conflicts.map(|count| match count {
@@ -358,15 +363,17 @@ impl Merge {
                         div()
                             .flex_none()
                             .text_color(p.text_tertiary)
-                            .child(date(commit.date)),
+                            .child(day(commit.date)),
                     )
             });
         let commits: Vec<_> = commits.collect();
         let title = format!("{} ({total})", t("mergeWorkspace.commits"));
         v_flex()
+            .id("merge-side")
             .flex_none()
             .w(px(340.))
             .min_h_0()
+            .overflow_y_scroll()
             .gap(px(16.))
             .child(
                 section(t("mergeWorkspace.summary"), None, cx)
@@ -463,17 +470,19 @@ impl Merge {
                 .mt(px(6.))
                 .gap(px(6.))
                 .child(
-                    small_pill("merge-view", t("mergeWorkspace.viewChanges")).on_click(
-                        cx.listener(|this, _, window, cx| {
+                    small_pill("merge-view", t("mergeWorkspace.viewChanges"))
+                        .disabled(self.is_busy())
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.session.update(cx, |session, cx| {
                                 session.set_mode(WorkspaceMode::Changes, window, cx);
                             });
-                        }),
-                    ),
+                        })),
                 )
                 .child(
                     small_pill("merge-stash", t("mergeWorkspace.stashAndContinue"))
                         .icon(icon("archive"))
+                        .loading(self.stashing)
+                        .disabled(self.is_running())
                         .on_click(cx.listener(|this, _, window, cx| this.stash(window, cx))),
                 );
             risks.push((
@@ -631,34 +640,48 @@ impl Merge {
             )
     }
 
-    fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn footer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = *cx.palette();
+        let busy = self.is_busy();
         let blocked = self.loaded.is_none() || !self.blocking_files().is_empty();
         let this = cx.weak_entity();
         let strategies = segmented(
             "merge-strategy",
             28.,
             [
-                Segment::new(MergeStrategy::FastForward, t("mergeWorkspace.ff")),
-                Segment::new(MergeStrategy::NoFastForward, t("mergeWorkspace.noff")),
-                Segment::new(MergeStrategy::Squash, t("mergeWorkspace.squash")),
-            ],
+                (MergeStrategy::FastForward, "ff", "ffDesc"),
+                (MergeStrategy::NoFastForward, "noff", "noffDesc"),
+                (MergeStrategy::Squash, "squash", "squashDesc"),
+            ]
+            .map(|(strategy, label, hint)| {
+                Segment::new(strategy, t(&format!("mergeWorkspace.{label}")))
+                    .hint(t(&format!("mergeWorkspace.{hint}")))
+                    .disabled(busy)
+            }),
             self.strategy,
             move |strategy, _, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    if !this.is_running() {
-                        this.strategy = strategy;
-                        cx.notify();
-                    }
+                    this.strategy = strategy;
+                    cx.notify();
                 });
             },
             cx,
         );
-        let description = match self.strategy {
-            MergeStrategy::FastForward => t("mergeWorkspace.ffDesc"),
-            MergeStrategy::NoFastForward => t("mergeWorkspace.noffDesc"),
-            MergeStrategy::Squash => t("mergeWorkspace.squashDesc"),
+        let summary = tr!(
+            "mergeWorkspace.mergeSummary",
+            source = self.source,
+            target = self.target
+        );
+        // The pressed button tells how far it is.
+        let label = |pressed: bool, idle: &str| {
+            t(match self.running {
+                Some(Running::Merge { .. }) if pressed => "mergeWorkspace.mergeStarted",
+                Some(Running::Push) if pressed => "mergeWorkspace.pushing",
+                _ => idle,
+            })
         };
+        let merging = self.running == Some(Running::Merge { push: false });
+        let pushing = self.is_running() && !merging;
         h_flex()
             .flex_none()
             .h(px(60.))
@@ -674,26 +697,58 @@ impl Merge {
                     .truncate()
                     .text_size(px(11.))
                     .text_color(p.text_secondary)
-                    .child(description),
+                    .when(window.viewport_size().width > px(1100.), |this| {
+                        this.child(summary)
+                    }),
             )
             .child(
-                primary("merge-run", t("mergeWorkspace.mergeAction"))
+                primary("merge-run", label(merging, "mergeWorkspace.mergeAction"))
                     .icon(icon("git-merge"))
-                    .loading(self.running == Some(false))
-                    .disabled(blocked || self.is_running())
+                    .loading(merging)
+                    .disabled(blocked || busy)
                     .when(blocked, |this| {
                         this.tooltip(t("mergeWorkspace.mergeBlocked"))
                     })
                     .on_click(cx.listener(|this, _, window, cx| this.run(false, window, cx))),
             )
             .child(
-                pill("merge-push", t("mergeWorkspace.mergeAndPush"))
+                pill("merge-push", label(pushing, "mergeWorkspace.mergeAndPush"))
                     .icon(icon("upload-simple"))
-                    .loading(self.running == Some(true))
-                    .disabled(blocked || self.is_running())
+                    .loading(pushing)
+                    .disabled(blocked || busy)
+                    .when(blocked, |this| {
+                        this.tooltip(t("mergeWorkspace.mergeBlocked"))
+                    })
                     .on_click(cx.listener(|this, _, window, cx| this.run(true, window, cx))),
             )
     }
+}
+
+/// `false` when the window is gone.
+fn set_running(merge: &WeakEntity<Merge>, running: Option<Running>, cx: &mut App) -> bool {
+    let set = merge.update(cx, |this, cx| {
+        this.running = running;
+        cx.notify();
+    });
+    set.is_ok()
+}
+
+/// Closes the window of a merge that is done.
+fn finish(merge: &WeakEntity<Merge>, session: &mut Session, cx: &mut Context<Session>) {
+    let open = set_running(merge, None, cx);
+    if open && matches!(session.screen, Screen::Merge { .. }) {
+        session.show_screen(Screen::Workspace, cx);
+    }
+}
+
+/// The size of the window: what somebody gave it, within what there is.
+fn card_size(wanted: Option<(f32, f32)>, room: (f32, f32)) -> (f32, f32) {
+    let fit = |wanted: f32, low: f32, room: f32| {
+        let high = room - 48.;
+        wanted.clamp(low.min(high), high)
+    };
+    let (width, height) = wanted.unwrap_or((1120., 760.));
+    (fit(width, 640., room.0), fit(height, 420., room.1))
 }
 
 /// The remote that already has the branch, or the usual one.
@@ -811,11 +866,6 @@ impl Render for Merge {
             .is_some_and(|loaded| !loaded.preview.conflicts.is_empty());
         let body = match &self.loaded {
             None => loading(t("common.loading"), cx).flex_1().into_any_element(),
-            Some(loaded) if loaded.comparison.total_commits == 0 => {
-                empty_state("git-merge", t("mergeWorkspace.noDiffPreview"), cx)
-                    .flex_1()
-                    .into_any_element()
-            }
             Some(loaded) => h_flex()
                 .flex_1()
                 .min_h_0()
@@ -826,13 +876,27 @@ impl Render for Merge {
                 .child(self.incoming(loaded, cx))
                 .into_any_element(),
         };
-        let size = window.viewport_size();
+        let room = window.viewport_size();
+        let room = (room.width.as_f32(), room.height.as_f32());
+        let (width, height) = card_size(self.size, room);
         v_flex()
+            .relative()
             .track_focus(&self.focus)
             .occlude()
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Grip>, _, cx| {
+                    if event.drag(cx).0 == "stretch-merge" {
+                        // It stays in the middle, so it grows on both sides.
+                        let half = event.event.position - event.bounds.center();
+                        let side = |half: gpui::Pixels| 2. * (half.as_f32() + GRIP_CENTER);
+                        this.size = Some(card_size(Some((side(half.x), side(half.y))), room));
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &RestoreInspector, _, cx| this.close(cx)))
-            .w((size.width - px(48.)).min(px(1120.)))
-            .h((size.height - px(48.)).min(px(760.)))
+            .w(px(width))
+            .h(px(height))
             .rounded(px(20.))
             .bg(p.surface_primary)
             .shadow_xl()
@@ -849,6 +913,24 @@ impl Render for Merge {
                 cx,
             ))
             .child(body)
-            .child(self.footer(cx))
+            .child(self.footer(window, cx))
+            .child(grip("stretch-merge", true, cx).right(px(5.)).bottom(px(5.)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::card_size;
+
+    #[test]
+    fn the_window_of_a_merge_fits() {
+        assert_eq!(card_size(None, (1440., 900.)), (1120., 760.));
+        assert_eq!(card_size(None, (1000., 700.)), (952., 652.));
+        assert_eq!(card_size(Some((10., 10.)), (1440., 900.)), (640., 420.));
+        assert_eq!(
+            card_size(Some((5000., 5000.)), (1440., 900.)),
+            (1392., 852.)
+        );
+        assert_eq!(card_size(None, (500., 300.)), (452., 252.));
     }
 }

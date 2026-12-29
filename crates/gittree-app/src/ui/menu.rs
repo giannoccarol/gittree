@@ -67,6 +67,14 @@ pub fn menu_item(
         .on_click(move |_, window, cx| on_click(window, cx))
 }
 
+/// An entry without an icon.
+pub fn menu_words(
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
+    entry(label.into(), None, false).on_click(move |_, window, cx| on_click(window, cx))
+}
+
 /// An entry that throws something away.
 pub fn danger_item(
     name: &'static str,
