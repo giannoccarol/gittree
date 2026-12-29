@@ -9,7 +9,9 @@ use gpui::{
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 
-use super::diff_view::{DiffEvent, DiffView, line_counts, state_icon};
+use std::time::Duration;
+
+use super::diff_view::{DiffEvent, DiffView, Entrance, come_in, line_counts, state_icon};
 use super::history::History;
 use super::menus;
 use super::pull_request::PullRequestView;
@@ -23,6 +25,7 @@ use crate::preferences::{InspectorState, Preferences};
 use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, FONT_TITLE, RADIUS_PANEL, mono};
 use crate::tr;
+use crate::ui::motion::{self, Curve, follow};
 use crate::ui::{
     Align, Button, Disableable, Segment, Tone, badge, empty_state, enter, eyebrow, hint,
     icon_button, icon_pill, list_row, small_pill, small_segmented, spinner, toast,
@@ -45,6 +48,9 @@ pub struct Inspector {
     revealed: Option<String>,
     /// Drops answers of earlier requests.
     request: u64,
+    /// Counts the commits that were shown: each of them comes in.
+    shown: u64,
+    files_entrance: Entrance,
     /// It has a window of its own.
     detached: bool,
     pub maximized: bool,
@@ -112,6 +118,8 @@ impl Inspector {
             strip_focus: cx.focus_handle(),
             revealed: None,
             request: 0,
+            shown: 0,
+            files_entrance: Entrance::new(motion::FAST, Duration::from_millis(22), 8),
             detached: false,
             maximized: false,
         };
@@ -123,8 +131,10 @@ impl Inspector {
         let maximized = Preferences::get(cx).inspector() == InspectorState::Maximized;
         if self.maximized != maximized {
             self.maximized = maximized;
-            self.diff
-                .update(cx, |diff, cx| diff.set_wide(maximized, cx));
+            self.diff.update(cx, |diff, cx| {
+                diff.set_wide(maximized, cx);
+                diff.arrive(cx);
+            });
             cx.notify();
         }
     }
@@ -195,12 +205,17 @@ impl Inspector {
                     }
                     let error = detail.as_ref().err().map(error_text);
                     this.diff.update(cx, |diff, cx| match &detail {
-                        Ok(detail) => diff.show_patch(&detail.diff.text, cx),
+                        Ok(detail) => {
+                            diff.show_patch(&detail.diff.text, cx);
+                            diff.arrive(cx);
+                        }
                         Err(_) => {
                             diff.show_message("warning", error.unwrap_or_default().into(), cx)
                         }
                     });
                     this.commit = detail.ok();
+                    this.shown += 1;
+                    this.files_entrance.start(cx);
                     cx.notify();
                 },
             ),
@@ -599,7 +614,10 @@ impl Inspector {
             split,
             move |split, _, cx| {
                 Preferences::update(cx, |preferences| preferences.split_diff = split);
-                diff.update(cx, |diff, cx| diff.use_preference(cx));
+                diff.update(cx, |diff, cx| {
+                    diff.use_preference(cx);
+                    diff.arrive(cx);
+                });
             },
             cx,
         );
@@ -636,9 +654,19 @@ impl Inspector {
     }
 
     /// Next to the diff when there is room for it, over the diff otherwise.
-    fn file_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn file_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = *cx.palette();
         let (open, wide) = (Preferences::get(cx).inspector_files, self.maximized);
+        // At the side the content comes from the edge. The panel is at its width
+        // at once, as in 1.x.
+        let to = if open { 1. } else { 0. };
+        let part = follow("files", to, motion::FAST, Curve::Smooth, window, cx);
+        let part = if wide { part } else { 1. };
+        let from_edge = move |element: gpui::Div| {
+            element.when(part < 1., |this| {
+                this.relative().left(px(8. * (1. - part))).opacity(part)
+            })
+        };
         let key = if open {
             "details.filesClose"
         } else {
@@ -650,11 +678,15 @@ impl Inspector {
             (false, true) => "caret-down",
             (false, false) => "caret-right",
         };
-        let toggle =
-            icon_button("toggle-files", arrow, t(key)).on_click(cx.listener(move |_, _, _, cx| {
+        let toggle = icon_button("toggle-files", arrow, t(key)).on_click(cx.listener(
+            move |this, _, _, cx| {
                 Preferences::update(cx, |preferences| preferences.inspector_files = !open);
+                if !open && !wide {
+                    this.files_entrance.start(cx);
+                }
                 cx.notify();
-            }));
+            },
+        ));
         let files = &self.diff.read(cx).files;
         let count = files.len();
         let rows = files.iter().enumerate().map(|(index, file)| {
@@ -663,7 +695,8 @@ impl Inspector {
             let folder = path
                 .rsplit_once('/')
                 .map(|(folder, _)| format!("{folder}/"));
-            list_row(("changed-file", index), chosen, cx)
+            let row = list_row(("changed-file", index), chosen, cx);
+            come_in(row, self.files_entrance.part(index, cx))
                 .tab_index(0)
                 .flex_none()
                 .h(px(39.))
@@ -717,11 +750,11 @@ impl Inspector {
             .gap(px(8.))
             .when(wide, |this| this.border_b_1().border_color(p.border_subtle))
             .when(open || !wide, |this| {
-                this.child(side_title(
+                this.child(from_edge(side_title(
                     t("details.fileListTitle"),
                     tr!("details.files", count = count),
                     cx,
-                ))
+                )))
             })
             .child(toggle);
         v_flex()
@@ -730,6 +763,7 @@ impl Inspector {
             .border_color(p.border_subtle)
             .when(wide, |this| {
                 this.h_full()
+                    .overflow_hidden()
                     .w(px(if open { 272. } else { 44. }))
                     .border_l_1()
             })
@@ -741,8 +775,8 @@ impl Inspector {
                     .border_b_1()
             })
             .child(header)
-            .when(open, |this| {
-                let list = v_flex()
+            .when(open || (wide && part > 0.), |this| {
+                let list = from_edge(v_flex())
                     .id("changed-files")
                     .min_h_0()
                     .overflow_y_scroll()
@@ -825,7 +859,7 @@ impl Inspector {
 }
 
 /// Name of a panel next to the diff, over a line that says more.
-fn side_title(title: SharedString, more: SharedString, cx: &App) -> impl IntoElement + use<> {
+fn side_title(title: SharedString, more: SharedString, cx: &App) -> gpui::Div {
     let p = cx.palette();
     v_flex()
         .flex_1()
@@ -877,7 +911,8 @@ fn reflow(body: &str) -> String {
 }
 
 impl Render for Inspector {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.files_entrance.go_on(window, cx);
         let p = *cx.palette();
         let wide = self.maximized;
         let files = self.commit.is_some();
@@ -888,7 +923,7 @@ impl Render for Inspector {
             .bg(p.surface_secondary)
             .when(!wide, |this| this.rounded_b(RADIUS_PANEL))
             .child(enter(
-                ("inspector", self.request),
+                ("inspector", self.shown),
                 point(px(0.), px(6.)),
                 div().size_full().child(self.diff.clone()),
             ));
@@ -929,7 +964,7 @@ impl Render for Inspector {
             .map(|this| {
                 if !wide {
                     return this
-                        .when(files, |this| this.child(self.file_list(cx)))
+                        .when(files, |this| this.child(self.file_list(window, cx)))
                         .child(diff);
                 }
                 this.child(
@@ -939,7 +974,7 @@ impl Render for Inspector {
                         .items_stretch()
                         .when(strip, |this| this.child(self.strip(cx)))
                         .child(diff.h_full())
-                        .when(files, |this| this.child(self.file_list(cx))),
+                        .when(files, |this| this.child(self.file_list(window, cx))),
                 )
             })
     }

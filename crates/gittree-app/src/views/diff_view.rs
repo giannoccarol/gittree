@@ -11,6 +11,7 @@ use gpui_component::{h_flex, v_flex};
 use std::collections::HashSet;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::assets::icon;
 use crate::diff::{DiffFile, DiffRow, FileState, RowKind, SplitRow, parse_patch, split_rows};
@@ -18,9 +19,10 @@ use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::theme::{ActivePalette, RADIUS, RADIUS_SMALL, mono};
 use crate::tr;
+use crate::ui::motion::{self, Curve, mix};
 use crate::ui::{
-    ContextMenu, caret, empty_state, hint, loading, menu_item, reachable, small_icon_button,
-    small_pill,
+    ContextMenu, caret, empty_state, hint, loading, menu_item, reachable, reacting,
+    small_icon_button, small_pill,
 };
 
 /// Width of a digit of the numbers.
@@ -68,6 +70,7 @@ pub struct DiffView {
     wide: bool,
     /// Side by side whatever the preference says.
     always_split: bool,
+    entrance: Entrance,
     /// The file somebody jumped to, marked for a moment.
     marked: Option<usize>,
     /// Text of the button of each hunk.
@@ -95,6 +98,7 @@ impl DiffView {
             split: Preferences::get(cx).split_diff,
             wide: false,
             always_split: false,
+            entrance: Entrance::new(motion::NORMAL, Duration::from_millis(35), 6),
             marked: None,
             hunk_action: None,
             explain: false,
@@ -166,6 +170,15 @@ impl DiffView {
     /// The hunks of a changed file, with their buttons, are never split.
     fn wants_split(&self, cx: &App) -> bool {
         self.headers && (self.always_split || Preferences::get(cx).split_diff)
+    }
+
+    /// The files come in from below. Not in a long patch, as in 1.x.
+    pub fn arrive(&mut self, cx: &mut Context<Self>) {
+        const LONG: usize = 1200;
+        if self.files.iter().map(|file| file.rows.len()).sum::<usize>() <= LONG {
+            self.entrance.start(cx);
+            cx.notify();
+        }
     }
 
     fn update_layout(&mut self, cx: &mut Context<Self>) {
@@ -311,12 +324,19 @@ impl DiffView {
             }
             None => return div().into_any_element(),
         };
+        // All the rows of a file come in together, as one card.
+        let part = match self.lines.get(index) {
+            Some(Line::File(file) | Line::Row(file, ..) | Line::Split(file, _)) => {
+                self.entrance.part(*file, cx)
+            }
+            _ => 1.,
+        };
         // The list ignores the margins of its rows, so the space is padding.
         div()
             .px(px(side))
             .when(index == 0, |this| this.pt(px(top)))
             .when(last, |this| this.pb(px(bottom)))
-            .child(element)
+            .child(come_in(div(), part).child(element))
             .into_any_element()
     }
 
@@ -388,7 +408,7 @@ impl DiffView {
                 .text_color(p.text_tertiary)
                 .child(text)
         };
-        reachable(h_flex().id(("file", index)), cx)
+        let header = reachable(h_flex().id(("file", index)), cx)
             .relative()
             .group("file")
             // The borders are part of it.
@@ -399,11 +419,9 @@ impl DiffView {
             .border_color(p.border_subtle)
             .rounded_t(RADIUS)
             .when(!open, |this| this.rounded_b(RADIUS))
-            .bg(p.surface_secondary)
             .font_family(mono(cx))
             .text_size(px(11.))
             .cursor_pointer()
-            .hover(move |style| style.bg(p.surface_hover))
             .child(caret(open).text_color(p.text_tertiary))
             .child(state_icon(file.state, 20., cx))
             .child(
@@ -450,8 +468,11 @@ impl DiffView {
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(index, cx)))
-            .into_any_element()
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(index, cx)));
+        reacting(("file", index), header, move |header, touched| {
+            header.bg(mix(p.surface_secondary, p.surface_hover, touched.color))
+        })
+        .into_any_element()
     }
 
     fn hunk(
@@ -741,6 +762,7 @@ impl DiffView {
         }
         let (file, row, place) = shown.iter().rev().find_map(hunk)?;
         let header = div()
+            .id("pinned")
             .absolute()
             .top_0()
             .left(px(side))
@@ -763,7 +785,13 @@ impl DiffView {
             Line::File(file) if top.offset_in_item > px(over) => *file,
             _ => return None,
         };
-        let header = div().absolute().top_0().left(px(side)).right(px(side));
+        // With its own name: the row under it is on the screen too for a while.
+        let header = div()
+            .id("pinned")
+            .absolute()
+            .top_0()
+            .left(px(side))
+            .right(px(side));
         Some(header.child(self.file_header(file, cx)).into_any_element())
     }
 }
@@ -871,8 +899,78 @@ pub fn line_counts(additions: usize, deletions: usize, cx: &App) -> gpui::Div {
         })
 }
 
+/// Pieces that come in one after the other, once for each new content. The time
+/// is kept here and not in the pieces, so a row that a scroll brings into view
+/// does not come in again.
+#[derive(Clone, Copy)]
+pub(super) struct Entrance {
+    since: Option<Instant>,
+    time: Duration,
+    /// Between a piece and the next one.
+    step: Duration,
+    /// From this piece on they come together.
+    last: usize,
+}
+
+impl Entrance {
+    pub const fn new(time: Duration, step: Duration, last: usize) -> Self {
+        Self {
+            since: None,
+            time,
+            step,
+            last,
+        }
+    }
+
+    pub fn start(&mut self, cx: &App) {
+        self.since = (!cx.reduce_motion()).then(|| cx.background_executor().now());
+    }
+
+    fn wait(&self, index: usize) -> Duration {
+        self.step * u32::try_from(index.min(self.last)).unwrap_or_default()
+    }
+
+    /// Asks for another frame until all the pieces are in their place.
+    pub fn go_on(&mut self, window: &Window, cx: &App) {
+        let Some(since) = self.since else {
+            return;
+        };
+        let passed = cx.background_executor().now() - since;
+        if passed < self.wait(self.last) + self.time {
+            window.request_animation_frame();
+        } else {
+            self.since = None;
+        }
+    }
+
+    /// How far a piece has come, from 0 to 1.
+    pub fn part(&self, index: usize, cx: &App) -> f32 {
+        self.since.map_or(1., |since| {
+            self.part_after(cx.background_executor().now() - since, index)
+        })
+    }
+
+    fn part_after(&self, passed: Duration, index: usize) -> f32 {
+        let moving = passed.saturating_sub(self.wait(index));
+        let part = moving.as_secs_f32() / self.time.as_secs_f32();
+        if part < 1. {
+            Curve::Settle.at(part)
+        } else {
+            1.
+        }
+    }
+}
+
+/// An element on its way up to its place.
+pub(super) fn come_in<E: Styled + FluentBuilder>(element: E, part: f32) -> E {
+    element.when(part < 1., |this| {
+        this.relative().top(px(12. * (1. - part))).opacity(part)
+    })
+}
+
 impl Render for DiffView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.entrance.go_on(window, cx);
         match &self.content {
             Content::Message(name, text) => empty_state(name, text.clone(), cx).into_any_element(),
             Content::Loading => loading(t("details.loading"), cx).into_any_element(),
@@ -908,5 +1006,23 @@ impl Render for DiffView {
                     .into_any_element()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_come_in_one_after_the_other_and_stay() {
+        let ms = Duration::from_millis;
+        let entrance = Entrance::new(ms(280), ms(35), 6);
+        assert_eq!(entrance.part_after(ms(0), 0), 0.);
+        let halfway = entrance.part_after(ms(140), 0);
+        assert!(halfway > entrance.part_after(ms(140), 2));
+        assert_eq!(entrance.part_after(ms(200), 6), 0., "a piece waits");
+        assert_eq!(entrance.part_after(ms(280), 0), 1.);
+        // The ones far down do not wait longer than the seventh.
+        assert_eq!(entrance.part_after(ms(490), 400), 1.);
     }
 }
