@@ -1148,7 +1148,7 @@ fn commit_composer() {
     stage.window(|window, cx| menus::explain_file("README.md".into(), head, window, cx));
     stage.shot("explain-file");
     assert_eq!(
-        selected_text(&mut stage, (424., 409.), (560., 429.)),
+        selected_text(&mut stage, (518., 404.), (640., 424.)),
         AI_BODY
     );
     stage.close_dialogs();
