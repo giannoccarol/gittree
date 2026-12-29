@@ -5,7 +5,7 @@ use super::fixture::{Stage, git};
 use super::screens::{session, use_ai};
 use gittree_app::preferences::{Appearance, InspectorState, Preferences, WorkspaceMode};
 use gittree_app::services::Services;
-use gittree_app::session::{Screen, Session, Target};
+use gittree_app::session::{RemoteAction, Screen, Session, Target};
 use gittree_app::ui::{Tone, toast};
 use gittree_app::views::shell::Shell;
 use gittree_app::views::{agents, compare, dialogs, menus, open_repository};
@@ -463,6 +463,24 @@ fn movements() {
     });
     ends(&mut stage, "sidebar-in", &slow, &|stage| {
         stage.click(64., 77.)
+    });
+    ends(&mut stage, "inspector-out", &slow, &|stage| {
+        stage.click(1371., 77.)
+    });
+    ends(&mut stage, "inspector-in", &slow, &|stage| {
+        stage.click(1371., 77.)
+    });
+    // The button of what has just ended.
+    let fetching = |stage: &mut Stage, busy: bool| {
+        session(stage, |session, _, cx| {
+            let path = session.path().unwrap().to_owned();
+            session.running = busy.then_some((path, RemoteAction::Fetch));
+            cx.notify();
+        });
+    };
+    fetching(&mut stage, true);
+    ends(&mut stage, "fetch-ended", &slow, &|stage| {
+        fetching(stage, false)
     });
     ends(&mut stage, "modes", &quick, &|stage| {
         stage.click(455., 151.)
