@@ -5,12 +5,13 @@ use gittree_core::git::{BranchComparison, MergePreview, MergeStrategy};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, FontWeight,
-    SharedString, WeakEntity, Window, div, px,
+    SharedString, WeakEntity, Window, div, point, px,
 };
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 use std::collections::BTreeSet;
 
+use super::compare::appearing;
 use super::diff_view::DiffView;
 use super::shell::RestoreInspector;
 use crate::assets::icon;
@@ -21,8 +22,8 @@ use crate::session::{Screen, Session};
 use crate::theme::{ActivePalette, FONT_BUTTON, Height, RADIUS, RADIUS_COVER, RADIUS_PANEL};
 use crate::tr;
 use crate::ui::{
-    Disableable, GRIP_CENTER, Grip, Tone, badge, code, eyebrow, grip, loading, pill, primary,
-    small_pill, toast, toast_error,
+    Disableable, GRIP_CENTER, Grip, Tone, badge, code, enter, eyebrow, grip, loading, pill,
+    primary, small_pill, toast, toast_error,
 };
 use crate::work::Work;
 
@@ -900,7 +901,10 @@ impl Render for Merge {
             .as_ref()
             .is_some_and(|loaded| !loaded.preview.conflicts.is_empty());
         let body = match &self.loaded {
-            None => loading(t("common.loading"), cx).flex_1().into_any_element(),
+            None => {
+                let wait = loading(t("common.loading"), cx).flex_1();
+                appearing("merge-loading", wait).into_any_element()
+            }
             Some(loaded) => h_flex()
                 .flex_1()
                 .min_h_0()
@@ -914,7 +918,7 @@ impl Render for Merge {
         let room = window.viewport_size();
         let room = (room.width.as_f32(), room.height.as_f32());
         let (width, height) = card_size(self.size, room);
-        v_flex()
+        let card = v_flex()
             .relative()
             .track_focus(&self.focus)
             .occlude()
@@ -956,7 +960,8 @@ impl Render for Merge {
                 grip("stretch-merge", true, cx)
                     .right(px(-1.))
                     .bottom(px(-1.)),
-            )
+            );
+        enter("merge-window", point(px(0.), px(12.)), card)
     }
 }
 

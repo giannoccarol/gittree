@@ -914,7 +914,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    fn banner(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let session = self.session.read(cx);
         let operation = session.operation.as_ref()?;
         if self.banner_hidden || session.screen == Screen::Conflicts {
@@ -939,13 +939,14 @@ impl Shell {
             files = format!("{files} {more}");
         }
         let title = h_flex()
-            .items_baseline()
             .gap(px(8.))
+            .line_height(px(16.))
             .child(
                 eyebrow(
                     tr!("conflicts.operation", operation = name).to_uppercase(),
                     cx,
                 )
+                .line_height(px(16.))
                 .text_color(p.warning_text)
                 .font_weight(FontWeight::SEMIBOLD),
             )
@@ -960,9 +961,12 @@ impl Shell {
                 .border_1()
                 .border_color(p.border_default)
         };
+        // Under the words, where there is no room for both.
+        let narrow = window.viewport_size().width <= px(900.);
         let actions = h_flex()
             .flex_none()
             .gap(px(4.))
+            .when(narrow, |this| this.w_full().justify_end())
             .child(
                 small_pill("banner-resolve", t("operationBanner.resolve"))
                     .primary()
@@ -989,16 +993,17 @@ impl Shell {
                     .on_click(|_, window, cx| super::menus::abort_operation(window, cx)),
             )
             .child(
-                small_icon_button("banner-close", "x", t("common.close")).on_click(cx.listener(
-                    |this, _, _, cx| {
+                small_icon_button("banner-close", "x", t("common.close"))
+                    .size(px(28.))
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.banner_hidden = true;
                         cx.notify();
-                    },
-                )),
+                    })),
             );
         let card =
             h_flex()
                 .relative()
+                .when(narrow, |this| this.flex_wrap())
                 .min_h(px(52.))
                 .py(px(8.))
                 .pl(px(14.))
@@ -1155,7 +1160,7 @@ impl Render for Shell {
             .child(self.scroll.layer())
             .child(self.header(window, cx))
             .when(open, |this| this.child(self.toolbar(cx)))
-            .children(self.banner(cx))
+            .children(self.banner(window, cx))
             .child(screen)
             .when(open, |this| this.child(self.status_bar(window, cx)))
             .children(window_over(self.page.as_ref(), cx))
@@ -1196,8 +1201,7 @@ fn window_over(page: Option<&(Screen, AnyView)>, cx: &App) -> Option<impl IntoEl
             });
             Some(fade(over.child(view.clone())))
         }
-        Screen::Conflicts => Some(fade(over.p(px(12.)).child(page()))),
-        // The comparisons and the reflog leave the window behind them as it is.
+        // The others leave the window behind them as it is.
         _ => Some(fade(
             over.bg(gpui::transparent_black()).p(px(12.)).child(page()),
         )),

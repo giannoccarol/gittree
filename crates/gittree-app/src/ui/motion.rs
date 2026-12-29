@@ -33,6 +33,8 @@ pub enum Curve {
     Settle,
     /// Goes a little too far and comes back.
     Spring,
+    /// For what has its own curve.
+    Straight,
 }
 
 impl Curve {
@@ -41,6 +43,7 @@ impl Curve {
             Self::Smooth => (0.25, 0.1, 0.25, 1.),
             Self::Settle => (0., 0., 0.2, 1.),
             Self::Spring => (0.22, 1.2, 0.36, 1.),
+            Self::Straight => return passed,
         };
         Easing::CubicBezier { x1, y1, x2, y2 }.sample(passed)
     }
@@ -176,6 +179,34 @@ pub fn follow(
     let mut glide = state.get();
     glide.aim(to, time, curve, cx);
     state.set(glide);
+    glide.now(window, cx)
+}
+
+/// Starts again each time `value` becomes another one: from 0 to 1, in a
+/// straight line. `first` is for the first one that is seen.
+pub fn since_change<T: Copy + PartialEq + 'static>(
+    id: impl Into<ElementId>,
+    value: T,
+    first: bool,
+    time: Duration,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let start = |cx: &App| {
+        let mut glide = Glide::still(0.);
+        glide.aim(1., time, Curve::Straight, cx);
+        glide
+    };
+    let state = window.use_keyed_state(id, cx, |_, cx| {
+        let glide = if first { start(cx) } else { Glide::still(1.) };
+        Rc::new(Cell::new((value, glide)))
+    });
+    let state = state.read(cx).clone();
+    let (seen, mut glide) = state.get();
+    if seen != value {
+        glide = start(cx);
+        state.set((value, glide));
+    }
     glide.now(window, cx)
 }
 

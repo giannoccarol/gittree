@@ -626,7 +626,7 @@ fn pull_requests() {
     stage.click(1356., 146.);
     stage.shot("pull-request-wide");
     // A comment on the third line, then the whole review.
-    stage.click(382., 667.);
+    stage.click(385., 678.);
     stage.write("too bright");
     stage.shot("pull-request-comment");
     stage.click(930., 560.);
@@ -1156,7 +1156,7 @@ fn commit_composer() {
     stage.window(|window, cx| menus::explain_file("README.md".into(), head, window, cx));
     stage.shot("explain-file");
     assert_eq!(
-        selected_text(&mut stage, (424., 409.), (560., 429.)),
+        selected_text(&mut stage, (518., 404.), (640., 424.)),
         AI_BODY
     );
     stage.close_dialogs();

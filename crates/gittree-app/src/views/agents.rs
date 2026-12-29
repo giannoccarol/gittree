@@ -22,9 +22,9 @@ use crate::theme::{ActivePalette, RADIUS};
 use crate::tr;
 use crate::ui::motion::mix;
 use crate::ui::{
-    Align, Disableable, Form, Menu, Question, Segment, Tone, badge, danger_item, dropdown,
-    empty_state, even_segmented, hint, icon_button, list_row, menu_item, outline_shadow, primary,
-    reacting, segmented, small_pill, toast_error,
+    Align, Disableable, Form, Menu, Question, Segment, Tone, badge, danger_item, empty_state,
+    even_segmented, filter_dropdown, hint, icon_button, list_row, menu_item, outline_shadow,
+    primary, reacting, segmented, small_pill, toast_error,
 };
 use crate::work::Work;
 
@@ -742,18 +742,30 @@ impl Render for AgentPanel {
         let mut agents = vec![(None, t("agents.allProviders"))];
         agents.extend(AgentKind::ALL.map(|kind| (Some(kind), kind.label().into())));
         let (by_state, by_agent) = (cx.weak_entity(), cx.weak_entity());
-        let state = dropdown("agent-state", states, &self.state, move |state, _, cx| {
-            let _ = by_state.update(cx, |this, cx| {
-                this.state = state;
-                cx.notify();
-            });
-        });
-        let agent = dropdown("agent-kind", agents, &self.agent, move |agent, _, cx| {
-            let _ = by_agent.update(cx, |this, cx| {
-                this.agent = agent;
-                cx.notify();
-            });
-        });
+        let state = filter_dropdown(
+            "agent-state",
+            states,
+            &self.state,
+            move |state, _, cx| {
+                let _ = by_state.update(cx, |this, cx| {
+                    this.state = state;
+                    cx.notify();
+                });
+            },
+            cx,
+        );
+        let agent = filter_dropdown(
+            "agent-kind",
+            agents,
+            &self.agent,
+            move |agent, _, cx| {
+                let _ = by_agent.update(cx, |this, cx| {
+                    this.agent = agent;
+                    cx.notify();
+                });
+            },
+            cx,
+        );
         v_flex()
             .size_full()
             .child(

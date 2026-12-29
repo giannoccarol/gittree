@@ -5,13 +5,14 @@ use gittree_core::git::{ConflictFile, OperationKind, OperationState, Resolution}
 use gittree_services::ai::AiText;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
-    ListHorizontalSizingBehavior, Pixels, ScrollStrategy, SharedString, Subscription,
-    UniformListScrollHandle, Window, div, point, px, uniform_list,
+    AnyElement, App, Bounds, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
+    FontWeight, HighlightStyle, ListHorizontalSizingBehavior, PathBuilder, Pixels, ScrollStrategy,
+    SharedString, Subscription, TextAlign, TextRun, UniformListScrollHandle, Window, canvas, div,
+    fill, point, px, size, uniform_list,
 };
 use gpui_component::input::{
     Editor, EditorState, InputEvent, InputState, LineDecoration, LineDecorationProvider, Spacer,
-    SpacerProvider, Undo,
+    SpacerProvider, TextDecoration, TextDecorationCollection, Undo,
 };
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
@@ -21,6 +22,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::ops::Range;
 use std::rc::Rc;
 
+use super::compare::{appearing, cover};
 use super::merge::{Step, push_remote, stepper};
 use super::shell::RestoreInspector;
 use super::{agents, menus};
@@ -30,19 +32,26 @@ use crate::i18n::{language, t};
 use crate::preferences::Preferences;
 use crate::services::Services;
 use crate::session::{Screen, Session, operation_name};
-use crate::theme::{ActivePalette, Palette, RADIUS, mono};
+use crate::theme::{ActivePalette, FONT_CAPTION, Height, Palette, RADIUS_COVER, mono};
 use crate::tr;
+use crate::ui::motion::{self, Curve, mix};
 use crate::ui::{
-    Align, Disableable, Question, Tone, Translated, badge, caret, code, empty_state, eyebrow,
-    heading, hint, icon_button, list_row, loading, menu_words, pill, primary, search_field,
-    secondary_text, selectable, small_icon_button, small_pill, toast, toast_error,
+    Align, Button, Disableable, Question, Tone, Translated, badge, code, eyebrow, hint,
+    icon_button, list_row, loading, menu_words, pill, primary, search_field, secondary_text,
+    selectable, small_icon_button, small_pill, toast, toast_error,
 };
 use crate::work::Work;
 
 /// Height of a line, in the panes and in the editor.
 const LINE: Pixels = px(21.);
-/// Empty lines above the active conflict, for its buttons.
-const BAR_ROWS: usize = 2;
+/// Empty lines above the active conflict: with the one of its first marker
+/// they are the room of its buttons.
+const BAR_ROWS: usize = 1;
+/// Room of the line numbers, up to four digits.
+const GUTTER: Pixels = px(46.);
+const CODE_SIZE: Pixels = px(11.);
+/// Between the line numbers and the text.
+const CODE_SPACE: Pixels = px(12.);
 
 /// What to keep of a conflict.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -73,6 +82,8 @@ impl Choice {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Part {
     Marker,
+    /// The one between the two versions.
+    Separator,
     Current,
     Base,
     Incoming,
@@ -87,7 +98,7 @@ fn parts(block: &ConflictBlock) -> Vec<Part> {
         add(Part::Marker, "|");
         add(Part::Base, base);
     }
-    add(Part::Marker, "=");
+    add(Part::Separator, "=");
     add(Part::Incoming, &block.incoming);
     add(Part::Marker, ">");
     parts
@@ -125,14 +136,16 @@ impl LineDecorationProvider for Decorations {
         let marks = self.0.borrow();
         let shown = marks.rows.iter().filter(|(row, _)| rows.contains(row));
         let decorate = |&(row, part): &(usize, Part)| {
-            LineDecoration::new(row).with_background(match part {
-                Part::Marker => p.surface_active,
+            let color = match part {
+                Part::Separator => return None,
+                Part::Marker => p.conflict_marker_line,
                 Part::Current => p.conflict_current_line,
                 Part::Base => p.conflict_base_line,
                 Part::Incoming => p.conflict_incoming_line,
-            })
+            };
+            Some(LineDecoration::new(row).with_background(color))
         };
-        shown.map(decorate).collect()
+        shown.filter_map(decorate).collect()
     }
 }
 
@@ -144,6 +157,30 @@ impl SpacerProvider for Decorations {
             .into_iter()
             .collect()
     }
+}
+
+/// The colors of the words of a conflict. The markers have the one of what is
+/// behind them: only their lines are seen.
+fn colors(text: &str, block: &ConflictBlock, p: &Palette) -> Vec<TextDecoration> {
+    let mut start = block.start_offset;
+    let lines = text[start..].split_inclusive('\n').zip(parts(block));
+    let decorate = |(line, part): (&str, Part)| {
+        let color = match part {
+            Part::Marker => p.conflict_marker_line,
+            Part::Separator => p.surface_input,
+            Part::Current => p.conflict_current_text,
+            Part::Base => p.text_tertiary,
+            Part::Incoming => p.conflict_incoming_text,
+        };
+        let range = start..start + line.trim_end().len();
+        start += line.len();
+        let style = HighlightStyle {
+            color: Some(color),
+            ..Default::default()
+        };
+        TextDecoration::new(range, style)
+    };
+    lines.map(decorate).collect()
 }
 
 /// One version of the file, ready to be drawn.
@@ -173,6 +210,8 @@ struct Open {
     file: ConflictFile,
     /// The conflicts left in the result.
     blocks: Vec<ConflictBlock>,
+    /// The place of each of them among those of the file on disk.
+    on_disk: Vec<Option<usize>>,
     active: usize,
     /// The version chosen for a binary file.
     side: Option<Choice>,
@@ -213,6 +252,7 @@ pub struct Conflicts {
     filter: Entity<InputState>,
     editor: Entity<EditorState>,
     marks: Rc<RefCell<Marks>>,
+    colors: TextDecorationCollection,
     /// Every file that had conflicts since the window was opened.
     files: Vec<String>,
     /// Conflicts left in each file, and whether it is binary.
@@ -251,11 +291,21 @@ impl Conflicts {
             .detach();
         let marks = Rc::new(RefCell::new(Marks::default()));
         let editor = cx.new(|cx| {
-            let mut editor = EditorState::new(window, cx).soft_wrap(false);
+            // The numbers are drawn here, in a column of their own.
+            let mut editor = EditorState::new(window, cx)
+                .soft_wrap(false)
+                .line_number(false)
+                .folding(false)
+                .indent_guides(false);
             editor.create_line_decorations_collection(Rc::new(Decorations(marks.clone())), cx);
             editor.set_spacer_provider(Some(Rc::new(Decorations(marks.clone()))), cx);
             editor
         });
+        let colors = editor.update(cx, |editor, cx| {
+            editor.create_decorations_collection(Vec::new(), cx)
+        });
+        cx.observe_global::<Palette>(|this, cx| this.mark(cx))
+            .detach();
         // The buttons over the text follow it when it scrolls.
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(
@@ -287,6 +337,7 @@ impl Conflicts {
             filter,
             editor,
             marks,
+            colors,
             files: Vec::new(),
             counts: HashMap::new(),
             open: None,
@@ -462,6 +513,7 @@ impl Conflicts {
             current_places: place(&file.current, |block| &block.current),
             incoming_places: place(&file.incoming, |block| &block.incoming),
             blocks: Vec::new(),
+            on_disk: Vec::new(),
             written,
             replaced,
             file,
@@ -484,6 +536,7 @@ impl Conflicts {
         let Some(open) = &mut self.open else { return };
         open.written.read(&text);
         open.blocks = parse_conflict_blocks(&text);
+        open.on_disk = same_blocks(&text, &open.blocks, &open.file.result, &open.file.blocks);
         open.active = open.active.min(open.blocks.len().saturating_sub(1));
         self.counts.insert(
             open.file.path.clone(),
@@ -509,6 +562,10 @@ impl Conflicts {
                 .get(open.active)
                 .map(|block| block.start_line - 1),
         };
+        let text = self.editor.read(cx).value();
+        let p = *cx.palette();
+        let colors = open.blocks.iter().flat_map(|it| colors(&text, it, &p));
+        self.colors.set(colors.collect(), cx);
         self.editor
             .update(cx, |editor, cx| editor.refresh_spacers(cx));
     }
@@ -1023,18 +1080,52 @@ impl Conflicts {
             total = total
         );
         let tone = if left > 0 { Tone::Error } else { Tone::Success };
+        let p = *cx.palette();
+        // On the same line of writing, a little under the middle.
+        let title = h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(12.))
+            .child(
+                eyebrow(
+                    tr!("conflicts.operation", operation = name).to_uppercase(),
+                    cx,
+                )
+                .flex_none()
+                .relative()
+                .top(px(4.)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .relative()
+                    .top(px(2.))
+                    .text_size(px(16.))
+                    .line_height(px(23.2))
+                    .font_weight(FontWeight::BOLD)
+                    .child(t("conflicts.title")),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .relative()
+                    .top(px(4.))
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(p.text_tertiary)
+                    .child(progress),
+            );
         h_flex()
             .flex_none()
             .h(px(52.))
             .px(px(16.))
             .gap(px(8.))
-            .child(eyebrow(
-                tr!("conflicts.operation", operation = name).to_uppercase(),
-                cx,
-            ))
-            .child(heading(t("conflicts.title")).ml(px(4.)))
-            .child(secondary_text(progress, cx).ml(px(4.)).text_size(px(11.)))
-            .child(div().flex_1())
+            .rounded_t(RADIUS_COVER - px(1.))
+            .border_b_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_primary)
+            .child(title)
             .when_some(blocks.filter(|blocks| *blocks > 0), |this, blocks| {
                 let text = tr!("conflicts.blockCountTotal", count = blocks);
                 this.child(badge(text, Tone::Error, cx))
@@ -1060,7 +1151,10 @@ impl Conflicts {
                         .on_click(cx.listener(|this, _, window, cx| this.skip(window, cx))),
                 )
             })
-            .child(self.continue_button("conflicts-continue", left, push, cx))
+            .child(
+                self.continue_button("conflicts-continue", left, push, cx)
+                    .icon(icon("arrow-right")),
+            )
             .child(
                 icon_button("conflicts-close", "x", t("common.close"))
                     .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx))),
@@ -1069,7 +1163,6 @@ impl Conflicts {
 
     fn reload_button(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         small_pill(id, t("conflicts.refresh"))
-            .h(px(28.))
             .icon(icon("arrows-clockwise"))
             .tooltip(t("conflicts.refreshTitle"))
             .loading(self.reloading)
@@ -1084,7 +1177,6 @@ impl Conflicts {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         small_pill(id, t("conflicts.minimize"))
-            .h(px(28.))
             .icon(icon(name))
             .tooltip(t("conflicts.minimizeTitle"))
             .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx)))
@@ -1096,14 +1188,13 @@ impl Conflicts {
         left: usize,
         push: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Button {
         let label = if push {
             "conflicts.continueAndPush"
         } else {
             "common.continue"
         };
         primary(id, t(label))
-            .icon(icon("arrow-right"))
             .loading(self.busy && left == 0)
             .disabled(self.busy || left > 0)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -1133,9 +1224,10 @@ impl Conflicts {
             let solved = !remaining.contains(path);
             let active = !solved && Some(path) == open;
             let (count, binary) = self.counts.get(path).copied().unwrap_or_default();
-            let (name, color) = match solved {
-                true => ("check-circle", p.success),
-                false => ("warning-circle", p.warning),
+            let (name, color, text) = match (solved, active) {
+                (true, _) => ("check-circle", p.success, p.text_tertiary),
+                (_, true) => ("warning-circle", p.text_primary, p.text_primary),
+                (_, false) => ("warning-circle", p.warning, p.text_secondary),
             };
             let selected = path.clone();
             let id = ("conflict-file", index);
@@ -1149,23 +1241,25 @@ impl Conflicts {
                 .px(px(12.))
                 .gap(px(8.))
                 .rounded_none()
+                .when(active, |this| this.bg(p.surface_selected))
                 .tooltip(hint(path.clone()))
-                .child(icon(name).size(px(14.)).text_color(color))
+                .child(icon(name).size(px(13.)).text_color(color))
                 .child(
                     code(path.clone(), cx)
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .when(solved, |this| this.text_color(p.text_tertiary)),
+                        .text_size(px(11.))
+                        .text_color(text),
                 )
                 .when(active && dirty, |this| {
                     this.child(
                         div()
                             .id("unsaved")
                             .flex_none()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(p.warning)
+                            .size(px(12.))
+                            .p(px(4.))
+                            .child(div().size_full().rounded_full().bg(p.warning))
                             .tooltip(hint(t("conflicts.unsaved"))),
                     )
                 })
@@ -1173,12 +1267,18 @@ impl Conflicts {
                     let title = tr!("conflicts.blockCountTitle", count = count);
                     this.child(
                         badge(count.to_string(), Tone::Error, cx)
+                            .font_family(mono(cx))
                             .id("count")
                             .tooltip(hint(title)),
                     )
                 })
                 .when(binary, |this| {
-                    this.child(badge(t("conflicts.binary"), Tone::Neutral, cx))
+                    this.child(
+                        badge(t("conflicts.binary"), Tone::Neutral, cx)
+                            .font_family(mono(cx))
+                            .bg(p.surface_secondary)
+                            .text_color(p.text_tertiary),
+                    )
                 })
                 .when(!solved, |this| {
                     this.on_click(cx.listener(move |this, _, window, cx| {
@@ -1194,13 +1294,14 @@ impl Conflicts {
             .h_full()
             .border_r_1()
             .border_color(p.border_subtle)
+            .bg(p.surface_primary)
             .child(
                 div()
                     .flex_none()
                     .p(px(8.))
                     .border_b_1()
                     .border_color(p.border_subtle)
-                    .child(search_field(&self.filter, "magnifying-glass", window, cx)),
+                    .child(search_field(&self.filter, "magnifying-glass", window, cx).h(px(32.))),
             )
             .child(
                 v_flex()
@@ -1208,7 +1309,14 @@ impl Conflicts {
                     .flex_1()
                     .min_h_0()
                     .when(rows.is_empty(), |this| {
-                        this.child(secondary_text(t("conflicts.noFilesMatch"), cx).p(px(12.)))
+                        this.child(
+                            div()
+                                .p(px(16.))
+                                .text_center()
+                                .text_size(px(11.))
+                                .text_color(p.text_tertiary)
+                                .child(t("conflicts.noFilesMatch")),
+                        )
                     })
                     .children(rows)
                     .overflow_y_scrollbar(),
@@ -1216,14 +1324,15 @@ impl Conflicts {
             .child(
                 h_flex()
                     .flex_none()
-                    .h(px(40.))
+                    .h(px(41.))
                     .justify_center()
-                    .gap(px(6.))
-                    .rounded_none()
+                    .gap(px(3.))
+                    .border_t_1()
+                    .border_color(p.border_subtle)
                     .bg(p.warning_soft)
                     .text_color(p.warning_text)
                     .text_size(px(11.))
-                    .child(icon("info").size(px(12.)))
+                    .child(icon("info").size(px(11.)))
                     .child(t("conflicts.externalHint")),
             )
             .into_any_element()
@@ -1245,45 +1354,44 @@ impl Conflicts {
                     this.choose(choice, window, cx);
                 }))
         };
-        // All of them in one row, also in a window of 1440 points.
-        let tight = |id: &'static str, key: &str| pill(id, t(key)).px(px(12.));
         let whole = |choice: Choice, key: &str| {
-            pill(("whole", choice as usize), t(key))
-                .px(px(12.))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.use_file(choice, window, cx)
-                }))
+            pill(("whole", choice as usize), t(key)).on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| this.use_file(choice, window, cx),
+            ))
         };
-        let row = h_flex()
-            .flex_none()
-            .w_full()
-            .min_h(px(52.))
-            .flex_wrap()
-            .px(px(16.))
-            .py(px(8.))
+        let state = match (binary, count) {
+            (true, _) => {
+                badge(t("conflicts.binary"), Tone::Neutral, cx).bg(gpui::transparent_black())
+            }
+            (_, 0) => badge(t("conflicts.noConflictsBadge"), Tone::Success, cx),
+            _ => {
+                let text = tr!("conflicts.blockCountTitle", count = count);
+                badge(text, Tone::Error, cx)
+            }
+        };
+        let file = h_flex()
+            .flex_1()
+            .min_w(px(160.))
             .gap(px(8.))
             .child(
                 code(open.file.path.clone(), cx)
-                    .font_weight(FontWeight::BOLD)
+                    .id("open-file")
                     .min_w_0()
-                    .truncate(),
+                    .truncate()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.text_secondary)
+                    .tooltip(hint(open.file.path.clone())),
             )
-            .map(|this| match (binary, count) {
-                (true, _) => this.child(badge(t("conflicts.binary"), Tone::Neutral, cx)),
-                (_, 0) => this.child(badge(t("conflicts.noConflictsBadge"), Tone::Success, cx)),
-                _ => {
-                    let text = tr!("conflicts.blockCountTitle", count = count);
-                    this.child(badge(text, Tone::Error, cx))
-                }
-            })
-            .child(div().flex_1());
+            .child(state.font_family(mono(cx)));
+        let row = h_flex().flex_wrap().gap(px(8.));
         let row = match binary {
             true => row
                 .child(side(Choice::Current, "conflicts.acceptCurrent"))
                 .child(side(Choice::Incoming, "conflicts.acceptIncoming")),
             false => row
                 .child(
-                    tight("resolve-all", "conflicts.resolveAll")
+                    pill("resolve-all", t("conflicts.resolveAll"))
                         .dropdown_caret(true)
                         .disabled(count == 0)
                         .opens(Align::Right, move |menu, _, _| {
@@ -1305,19 +1413,19 @@ impl Conflicts {
                 .child(whole(Choice::Current, "conflicts.useCurrentFile"))
                 .child(whole(Choice::Incoming, "conflicts.useIncomingFile"))
                 .child(
-                    tight("refresh-file", "conflicts.refreshFile")
+                    pill("refresh-file", t("conflicts.refreshFile"))
                         .icon(icon("arrows-clockwise"))
                         .tooltip(t("conflicts.refreshFileTitle"))
                         .disabled(self.busy || self.reloading)
                         .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
                 )
                 .child(
-                    tight(
+                    pill(
                         "merge-layout",
-                        match vertical {
+                        t(match vertical {
                             true => "conflicts.horizontalLayout",
                             false => "conflicts.verticalLayout",
-                        },
+                        }),
                     )
                     .icon(icon("layout"))
                     .on_click(|_, _, cx| {
@@ -1328,7 +1436,7 @@ impl Conflicts {
                     }),
                 )
                 .child(
-                    tight("conflict-undo", "conflicts.undo")
+                    pill("conflict-undo", t("conflicts.undo"))
                         .icon(icon("arrow-counter-clockwise"))
                         .disabled(!self.is_dirty(cx) && !open.replaced)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1338,13 +1446,17 @@ impl Conflicts {
                         })),
                 ),
         };
-        row.child(
+        let row = row.child(
             primary("mark-resolved", t("conflicts.markResolved"))
                 .icon(icon("check-circle"))
                 .loading(self.busy)
                 .disabled(self.busy || !self.can_mark(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.mark_resolved(window, cx))),
-        )
+        );
+        toolbar(52., 8., &p)
+            .bg(p.surface_primary)
+            .child(file)
+            .child(row)
     }
 
     fn block_bar(&self, open: &Open, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1361,6 +1473,10 @@ impl Conflicts {
         };
         let step = |id: &'static str, name: &'static str, key: &str, to: Option<usize>| {
             small_icon_button(id, name, t(key))
+                .icon_size(px(13.))
+                .rounded(px(4.))
+                .w(px(17.))
+                .h(px(23.))
                 .disabled(!to.is_some_and(|to| to < count))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     if let Some(to) = to {
@@ -1368,18 +1484,12 @@ impl Conflicts {
                     }
                 }))
         };
-        h_flex()
-            .flex_none()
-            .w_full()
-            .min_h(px(44.))
-            .flex_wrap()
-            .px(px(16.))
-            .py(px(6.))
-            .gap(px(4.))
-            .border_t_1()
-            .border_b_1()
-            .border_color(p.border_subtle)
-            .bg(p.surface_secondary)
+        // The words of the number of the conflict go on two lines when the
+        // buttons leave no room.
+        let place = h_flex()
+            .flex_1()
+            .min_w(px(211.))
+            .gap(px(8.))
             .child(step(
                 "conflict-up",
                 "arrow-up",
@@ -1394,61 +1504,71 @@ impl Conflicts {
             ))
             .child(
                 div()
-                    .flex_none()
-                    .mx(px(4.))
+                    // It gives way before the hint does.
+                    .min_w(px(48.))
+                    .flex_shrink(1000.)
                     .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.text_secondary)
                     .child(tr!("conflicts.blockCount", current = number, total = count)),
             )
-            .child(note("conflicts.navigateHint"))
-            .child(div().flex_1())
-            .map(|this| match block {
-                _ if open.written.by_hand => this.child(note("conflicts.manualMode")),
-                None => this.child(note("conflicts.noUnresolvedBlocks")),
-                Some(block) => this
-                    .child(note("conflicts.acceptHint"))
-                    .children(self.choices("block", block, false, cx))
+            .child(
+                note("conflicts.navigateHint")
+                    .ml(px(8.))
+                    .flex_shrink_1()
+                    .min_w_0()
+                    // It may go a little into the space after it.
+                    .whitespace_nowrap(),
+            );
+        let actions = h_flex().flex_wrap().gap(px(8.)).map(|this| match block {
+            _ if open.written.by_hand => this.child(note("conflicts.manualMode")),
+            None => this.child(note("conflicts.noUnresolvedBlocks")),
+            Some(block) => this
+                .child(note("conflicts.acceptHint"))
+                .children(self.choices("block", block, false, cx))
+                .child(
+                    small_pill("block-ignore", t("conflicts.ignore"))
+                        .disabled(active + 1 >= count)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.jump(active + 1, window, cx);
+                        })),
+                )
+                .when(agents::enabled(cx), |this| {
+                    this.child(
+                        small_pill(
+                            "block-explain",
+                            match self.explaining {
+                                true => t("conflicts.aiExplaining"),
+                                false => t("conflicts.aiExplain"),
+                            },
+                        )
+                        .icon(icon("sparkle"))
+                        .loading(self.explaining)
+                        .disabled(self.explaining)
+                        .on_click(cx.listener(|this, _, window, cx| this.explain(window, cx))),
+                    )
                     .child(
-                        small_pill("block-ignore", t("conflicts.ignore"))
-                            .h(px(28.))
-                            .disabled(active + 1 >= count)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.jump(active + 1, window, cx);
+                        small_pill("block-delegate", t("conflicts.aiDelegateToAgent"))
+                            .icon(icon("robot"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.delegate(window, cx);
                             })),
                     )
-                    .when(agents::enabled(cx), |this| {
-                        this.child(
-                            small_pill(
-                                "block-explain",
-                                match self.explaining {
-                                    true => t("conflicts.aiExplaining"),
-                                    false => t("conflicts.aiExplain"),
-                                },
-                            )
-                            .h(px(28.))
-                            .icon(icon("sparkle"))
-                            .loading(self.explaining)
-                            .disabled(self.explaining)
-                            .on_click(cx.listener(|this, _, window, cx| this.explain(window, cx))),
-                        )
-                        .child(
-                            small_pill("block-delegate", t("conflicts.aiDelegateToAgent"))
-                                .h(px(28.))
-                                .icon(icon("robot"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.delegate(window, cx);
-                                })),
-                        )
-                    }),
-            })
+                }),
+        });
+        toolbar(44., 4., &p)
+            .bg(p.surface_secondary)
+            .child(place)
+            .child(actions)
     }
 
-    /// The buttons that settle a conflict.
+    /// The buttons that settle a conflict, in the bar or `over` its text.
     fn choices(
         &self,
         name: &'static str,
         block: &ConflictBlock,
-        accent: bool,
+        over: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let entries = [
@@ -1460,12 +1580,9 @@ impl Conflicts {
         let button = |(choice, key): (Choice, &str)| {
             let blocked = choice == Choice::Smart && block.smart_combination.is_none();
             let id = SharedString::from(format!("{name}-{choice:?}"));
-            let button = match accent && choice == Choice::Current {
-                true => primary(id, t(key)).text_size(px(11.)),
-                false => small_pill(id, t(key)),
-            };
-            button
-                .h(px(28.))
+            small_pill(id, t(key))
+                .when(over, |this| this.px(px(8.)))
+                .when(over && choice == Choice::Current, |this| this.primary())
                 .disabled(blocked)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.choose(choice, window, cx);
@@ -1485,57 +1602,70 @@ impl Conflicts {
         Some(
             v_flex()
                 .flex_none()
-                .max_h(px(180.))
-                .mx(px(16.))
-                .my(px(10.))
-                .p(px(12.))
-                .gap(px(6.))
-                .rounded(RADIUS)
-                .border_1()
-                .border_color(p.border_default)
-                .bg(p.info_soft)
+                .px(px(16.))
+                .py(px(12.))
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(p.border_subtle)
+                .bg(p.surface_secondary)
                 .child(
                     h_flex()
                         .flex_none()
                         .gap(px(8.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(icon("sparkle").size(px(14.)).text_color(p.text_link))
-                        .child(div().flex_1().min_w_0().child(text.title.clone()))
+                        .child(icon("sparkle").size(px(13.)).text_color(p.text_link))
                         .child(
-                            small_icon_button(
-                                "explanation-close",
-                                "x",
-                                t("conflicts.aiExplainClose"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.explanation = None;
-                                cx.notify();
-                            })),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(text.title.clone()),
+                        )
+                        .child(
+                            icon_button("explanation-close", "x", t("conflicts.aiExplainClose"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.explanation = None;
+                                    cx.notify();
+                                })),
                         ),
                 )
                 .child(
                     div()
                         .id("explanation")
-                        .min_h_0()
+                        .max_h(px(240.))
+                        .text_size(px(12.))
+                        .line_height(px(18.6))
                         .child(selectable(text.body.clone()).text_color(p.text_secondary))
                         .overflow_y_scrollbar(),
                 ),
         )
     }
 
+    /// One of the versions, with the places of the conflicts in it and the
+    /// chosen one.
     fn pane(
         &self,
         id: &'static str,
         version: &Version,
-        places: Vec<Option<Range<usize>>>,
-        active: Option<usize>,
+        (places, active): (Vec<Option<Range<usize>>>, Option<usize>),
         scroll: &UniformListScrollHandle,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = *cx.palette();
+        let mut follow = |id: ElementId, on: bool| {
+            let to = if on { 1. } else { 0. };
+            motion::follow(id, to, motion::FAST, Curve::Smooth, window, cx)
+        };
+        // How much each conflict is the chosen one.
+        let chosen: Vec<f32> = (0..places.len())
+            .map(|block| follow((id, block).into(), Some(block) == active))
+            .collect();
+        // Less strong when it does not have the lines of the chosen conflict.
+        let missing = |block: usize| places.get(block).is_none_or(Option::is_none);
+        let faint = follow(id.into(), active.is_some_and(missing));
         let lines = version.lines.clone();
-        let digits = lines.len().to_string().len().max(2);
-        let gutter = px(22. + 7. * digits as f32);
+        let gutter = gutter_width(lines.len());
         let font = mono(cx);
         let this = cx.weak_entity();
         let list = uniform_list(id, lines.len(), move |range, _, _| {
@@ -1544,7 +1674,7 @@ impl Conflicts {
                     place.as_ref().is_some_and(|place| place.contains(&index))
                 };
                 let block = places.iter().position(hit);
-                let chosen = block.is_some() && block == active;
+                let part = block.map_or(0., |block| chosen[block]);
                 let this = this.clone();
                 h_flex()
                     .id(index)
@@ -1555,11 +1685,8 @@ impl Conflicts {
                             .flex_none()
                             .w(gutter)
                             .h_full()
-                            .pr(px(8.))
+                            .pr(px(9.))
                             .text_right()
-                            .border_r_1()
-                            .border_color(p.border_subtle)
-                            .bg(p.surface_secondary)
                             .text_color(p.text_tertiary)
                             .child((index + 1).to_string()),
                     )
@@ -1567,21 +1694,15 @@ impl Conflicts {
                         div()
                             .flex_1()
                             .h_full()
-                            .pl(px(9.))
-                            .pr(px(12.))
+                            .pl(CODE_SPACE - px(2.))
+                            .pr(CODE_SPACE)
                             .border_l_2()
-                            .border_color(if chosen {
-                                p.signal
-                            } else {
-                                gpui::transparent_black()
-                            })
+                            .border_color(p.conflict_active_ring.opacity(part))
+                            .opacity(1. - 0.45 * faint)
                             .whitespace_nowrap()
                             .when(block.is_some(), |this| {
-                                this.bg(if chosen {
-                                    p.surface_active
-                                } else {
-                                    p.surface_hover
-                                })
+                                this.bg(mix(p.conflict_active_dim, p.conflict_active_soft, part))
+                                    .hover(|style| style.bg(p.conflict_active_soft))
                             })
                             .child(lines[index].clone()),
                     )
@@ -1594,11 +1715,17 @@ impl Conflicts {
             };
             range.map(row).collect::<Vec<_>>()
         });
+        // It goes on under the last line, and moves away with the text.
+        let left = scroll.0.borrow().base_handle.offset().x;
         div()
+            .relative()
             .size_full()
+            .overflow_hidden()
+            .bg(p.surface_primary)
             .font_family(font)
-            .text_size(px(12.))
+            .text_size(CODE_SIZE)
             .line_height(LINE)
+            .child(column(&p).left(left).w(gutter))
             .child(
                 list.size_full()
                     .py(px(8.))
@@ -1642,38 +1769,35 @@ impl Conflicts {
         self.scrolled = moved;
     }
 
-    fn result(&self, open: &Open, cx: &mut Context<Self>) -> AnyElement {
+    fn result(&self, open: &Open, typing: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = *cx.palette();
         let editor = self.editor.read(cx);
-        let place = open.blocks.get(open.active).and_then(|block| {
-            let row = editor.row_bounds(block.start_line - 1)?;
-            let frame = editor.input_bounds();
-            let top = row.bottom() - frame.top() - LINE * (BAR_ROWS as f32 + 1.);
-            (top >= -LINE && top < frame.size.height).then_some((block, top))
-        });
+        let gutter = gutter_width(editor.value().lines().count() + 1);
+        let block = open.blocks.get(open.active);
+        let place = block.and_then(|block| Some((block, bar_top(editor, block.start_line - 1)?)));
         let bar = place.map(|(block, top)| {
             h_flex()
                 .absolute()
-                .top(top + px(2.))
-                .left(px(56.))
+                .top(top)
+                .left(gutter + px(8.))
                 .h(px(36.))
-                .px(px(6.))
+                .px(px(3.))
                 .gap(px(4.))
                 .rounded_full()
                 .border_1()
                 .border_color(p.border_default)
                 .bg(p.surface_primary)
-                .shadow_md()
+                .shadow(p.shadow(Height::Middle))
                 .occlude()
                 .child(
                     h_flex()
                         .flex_none()
-                        .px(px(6.))
-                        .gap(px(5.))
-                        .text_size(px(11.))
+                        .px(px(8.))
+                        .gap(px(4.))
+                        .text_size(px(10.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.warning_text)
-                        .child(icon("warning-circle").size(px(12.)))
+                        .child(icon("warning-circle").size(px(10.)))
                         .child(tr!(
                             "conflicts.blockCount",
                             current = open.active + 1,
@@ -1686,21 +1810,106 @@ impl Conflicts {
             .relative()
             .size_full()
             .overflow_hidden()
+            .bg(p.surface_input)
+            .child(column(&p).left_0().w(gutter))
             .child(
-                Editor::new(&self.editor)
-                    .appearance(false)
-                    .bordered(false)
-                    .aria_label(t("conflicts.result"))
-                    .font_family(mono(cx))
-                    .text_size(px(12.))
-                    .line_height(LINE)
-                    .h_full(),
+                div().h_full().pl(gutter).pr(px(2.)).child(
+                    Editor::new(&self.editor)
+                        .appearance(false)
+                        .bordered(false)
+                        .aria_label(t("conflicts.result"))
+                        .font_family(mono(cx))
+                        .text_size(CODE_SIZE)
+                        .line_height(LINE)
+                        .h_full(),
+                ),
             )
+            .child(self.lines(gutter, place.map(|(_, top)| top), cx))
+            .when(typing, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .left(gutter)
+                        .border_2()
+                        .border_color(p.focus_ring),
+                )
+            })
             .children(bar)
             .into_any_element()
     }
 
-    fn versions(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The line numbers of the result, and the line between the two versions of
+    /// a conflict. It comes after the editor, to know where its rows are, and
+    /// tells when the buttons of a conflict, drawn at `bar`, have to move.
+    fn lines(
+        &self,
+        gutter: Pixels,
+        bar: Option<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let this = cx.weak_entity();
+        let p = *cx.palette();
+        let editor = self.editor.clone();
+        let marks = self.marks.clone();
+        let font = gpui::font(mono(cx));
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                let state = editor.read(cx);
+                let active = marks.borrow().active;
+                let moved = active.and_then(|row| bar_top(state, row)) != bar;
+                let rows = state.visible_row_range().unwrap_or_default();
+                let place = |row| Some((row, state.row_bounds(row)?.top()));
+                let rows: Vec<_> = rows.filter_map(place).collect();
+                if moved {
+                    let this = this.clone();
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+                let text = bounds.left() + gutter;
+                // The color of a line starts with its text.
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(text, bounds.top()),
+                        size(CODE_SPACE, bounds.size.height),
+                    ),
+                    p.surface_input,
+                ));
+                for (row, top) in rows {
+                    let number = SharedString::from((row + 1).to_string());
+                    let run = TextRun {
+                        len: number.len(),
+                        font: font.clone(),
+                        color: p.text_tertiary,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let line = window
+                        .text_system()
+                        .shape_line(number, CODE_SIZE, &[run], None);
+                    let origin = point(text - px(9.) - line.width, top);
+                    let _ = line.paint(origin, LINE, TextAlign::Left, None, window, cx);
+                    if marks.borrow().rows.contains(&(row, Part::Separator)) {
+                        let width = bounds.right() - CODE_SPACE * 2. - text;
+                        let line = Bounds::new(point(text + CODE_SPACE, top), size(width, px(1.)));
+                        window.paint_quad(fill(line, p.conflict_separator));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn versions(
+        &mut self,
+        typing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.scroll_together();
         let p = *cx.palette();
         let vertical = Preferences::get(cx).vertical_merge;
@@ -1716,8 +1925,9 @@ impl Conflicts {
                 .border_b_1()
                 .border_color(p.border_subtle)
                 .bg(p.surface_secondary)
+                .font_family(FONT_CAPTION)
                 .text_size(px(10.))
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(color)
                 .child(text.to_uppercase())
         };
@@ -1726,73 +1936,91 @@ impl Conflicts {
                 .flex_1()
                 .min_w_0()
                 .min_h(px(150.))
+                .border_b_1()
+                .border_color(p.border_subtle)
                 .child(title)
                 .child(div().flex_1().min_h_0().child(body))
+        };
+        // Those already solved are like the rest of the file.
+        let left = |places: &[Option<Range<usize>>]| -> Vec<_> {
+            let places = places.iter().enumerate();
+            let shown = |(index, place): (usize, &Option<Range<usize>>)| {
+                let left = open.on_disk.contains(&Some(index));
+                place.clone().filter(|_| left)
+            };
+            places.map(shown).collect()
         };
         let incoming = self.pane(
             "incoming-version",
             &open.incoming,
-            open.incoming_places.clone(),
-            active,
+            (left(&open.incoming_places), active),
             &self.incoming_scroll,
+            window,
             cx,
         );
         let current = self.pane(
             "current-version",
             &open.current,
-            open.current_places.clone(),
-            active,
+            (left(&open.current_places), active),
             &self.current_scroll,
+            window,
             cx,
         );
-        let incoming = part(
-            title(t("conflicts.incoming"), p.conflict_incoming_text),
-            incoming,
-        );
-        let current = part(
-            title(t("conflicts.current"), p.conflict_current_text),
-            current,
-        );
+        let incoming = part(title(t("conflicts.incoming"), p.success_text), incoming).border_r_1();
+        let current = part(title(t("conflicts.current"), p.signal), current);
         let sides = match vertical {
-            true => v_flex()
-                .flex_grow(2.)
-                .child(incoming)
-                .child(current.border_t_1().border_color(p.border_subtle)),
-            false => h_flex()
-                .flex_grow(0.85)
-                .items_stretch()
-                .child(incoming)
-                .child(current.border_l_1().border_color(p.border_subtle)),
+            true => v_flex().flex_grow(2.),
+            false => h_flex().flex_grow(0.85).items_stretch(),
         };
         let result = part(
             title(t("conflicts.result"), p.warning_text),
-            self.result(open, cx),
+            self.result(open, typing, cx),
         );
         v_flex()
             .flex_1()
             .min_h_0()
-            .child(sides.min_h_0().flex_basis(px(0.)))
+            .child(
+                sides
+                    .min_h_0()
+                    .flex_basis(px(0.))
+                    .child(incoming)
+                    .child(current),
+            )
             .child(
                 result
                     .flex_basis(px(0.))
-                    .when(!vertical, |this| this.flex_grow(1.15).min_h(px(190.)))
-                    .border_t_1()
-                    .border_color(p.border_default),
+                    .when(!vertical, |this| this.flex_grow(1.15).min_h(px(190.))),
             )
             .into_any_element()
     }
 
-    fn body(&mut self, left: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn body(
+        &mut self,
+        left: usize,
+        typing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = *cx.palette();
         let push = self.session.read(cx).push_after_merge;
         let Some(open) = &self.open else {
             if left > 0 {
-                return loading(t("common.loading"), cx).flex_1().into_any_element();
+                let wait = loading(t("common.loading"), cx).flex_1();
+                return appearing("conflicts-loading", wait).into_any_element();
             }
-            return empty_state("check-circle", t("conflicts.readyContinue"), cx)
+            let ready = v_flex()
                 .flex_1()
-                .child(self.continue_button("conflicts-ready", 0, push, cx))
-                .into_any_element();
+                .items_center()
+                .justify_center()
+                .gap(px(20.))
+                .text_size(px(12.))
+                .text_color(p.text_tertiary)
+                .child(t("conflicts.readyContinue"))
+                .child(
+                    self.continue_button("conflicts-ready", 0, push, cx)
+                        .icon(icon("check")),
+                );
+            return appearing("ready", ready).into_any_element();
         };
         let main = v_flex()
             .flex_1()
@@ -1807,22 +2035,30 @@ impl Conflicts {
             return main
                 .child(
                     v_flex()
-                        .flex_1()
                         .items_center()
-                        .justify_center()
-                        .gap(px(8.))
-                        .border_t_1()
-                        .border_color(p.border_subtle)
-                        .child(icon("file-lock").size(px(32.)).text_color(p.text_tertiary))
-                        .child(heading(t("conflicts.binaryTitle")))
+                        .p(px(24.))
+                        .gap(px(12.))
+                        .child(icon("file-lock").size(px(34.)).text_color(p.warning))
+                        .child(
+                            div()
+                                .text_size(px(15.2))
+                                .line_height(px(22.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(p.text_secondary)
+                                .child(t("conflicts.binaryTitle")),
+                        )
                         .child(secondary_text(t("conflicts.binaryHelp"), cx))
-                        .child(secondary_text(note, cx)),
+                        .child(
+                            secondary_text(note, cx)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.signal),
+                        ),
                 )
                 .into_any_element();
         }
         let base = {
             let shown = self.show_base;
-            let height = (LINE * (open.base.lines.len() as f32) + px(16.)).min(px(200.));
+            let height = (LINE * (open.base.lines.len() as f32) + px(16.)).min(px(140.));
             v_flex()
                 .flex_none()
                 .border_b_1()
@@ -1833,11 +2069,11 @@ impl Conflicts {
                         .id("common-base")
                         .h(px(32.))
                         .px(px(16.))
-                        .gap(px(6.))
+                        .gap(px(3.))
                         .cursor_pointer()
                         .text_size(px(11.))
                         .text_color(p.text_secondary)
-                        .child(caret(shown))
+                        .child(disclosure(shown, p.text_secondary))
                         .child(t("conflicts.base"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_base = !this.show_base;
@@ -1846,12 +2082,12 @@ impl Conflicts {
                 )
                 .when(shown, |this| {
                     let scroll = UniformListScrollHandle::new();
-                    this.child(div().h(height).bg(p.surface_primary).child(self.pane(
+                    this.child(div().h(height).child(self.pane(
                         "base-version",
                         &open.base,
-                        Vec::new(),
-                        None,
+                        (Vec::new(), None),
                         &scroll,
+                        window,
                         cx,
                     )))
                 })
@@ -1863,7 +2099,7 @@ impl Conflicts {
         main.child(bar)
             .children(explanation)
             .child(base)
-            .child(self.versions(cx))
+            .child(self.versions(typing, window, cx))
             .into_any_element()
     }
 
@@ -1875,16 +2111,18 @@ impl Conflicts {
             .flex_none()
             .h(px(56.))
             .px(px(16.))
-            .gap(px(8.))
+            .gap(px(12.))
+            .justify_between()
+            .rounded_b(RADIUS_COVER - px(1.))
             .border_t_1()
             .border_color(p.border_subtle)
+            .bg(p.surface_primary)
             .child(
                 h_flex()
-                    .flex_1()
                     .gap(px(8.))
                     .text_size(px(11.))
                     .text_color(p.text_secondary)
-                    .child(icon("git-merge").size(px(13.)))
+                    .child(icon("git-merge").size(px(11.)))
                     .child(tr!(
                         "conflicts.wizardStep",
                         resolved = total - left.min(total),
@@ -1894,12 +2132,14 @@ impl Conflicts {
                         this.child(badge(t("mergeWorkspace.mergeAndPush"), Tone::Info, cx))
                     }),
             )
-            .child(self.reload_button("footer-reload", cx))
-            .child(self.hide_button("footer-hide", "eye-slash", cx))
             .child(
                 h_flex()
-                    .flex_1()
-                    .justify_end()
+                    .gap(px(8.))
+                    .child(self.reload_button("footer-reload", cx))
+                    .child(self.hide_button("footer-hide", "eye-slash", cx)),
+            )
+            .child(
+                h_flex()
                     .gap(px(8.))
                     .child(
                         pill("footer-abort", t("conflicts.abort"))
@@ -1909,6 +2149,72 @@ impl Conflicts {
                     .child(self.continue_button("footer-continue", left, push, cx)),
             )
     }
+}
+
+/// The bars over the text of a file.
+fn toolbar(height: f32, space: f32, p: &Palette) -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .w_full()
+        .min_h(px(height))
+        .flex_wrap()
+        .px(px(16.))
+        .py(px(space))
+        .gap(px(12.))
+        .border_b_1()
+        .border_color(p.border_subtle)
+}
+
+/// Room of the line numbers of a text.
+fn gutter_width(lines: usize) -> Pixels {
+    #[expect(clippy::cast_precision_loss, reason = "a number of digits")]
+    let digits = lines.to_string().len() as f32;
+    GUTTER.max(px(18. + 6.7 * digits))
+}
+
+/// Where the buttons of the conflict that starts at a row go: over the row and
+/// the empty one above it.
+fn bar_top(editor: &EditorState, row: usize) -> Option<Pixels> {
+    let row = editor.row_bounds(row)?;
+    let frame = editor.input_bounds();
+    let top = row.bottom() - frame.top() - LINE * (BAR_ROWS as f32 + 1.);
+    // The editor starts under its own margin.
+    (top >= -LINE && top < frame.size.height).then_some(top + px(8. + 3.))
+}
+
+/// The column behind the line numbers.
+fn column(p: &Palette) -> gpui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .h_full()
+        .border_r_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_secondary)
+}
+
+/// The full triangle of what opens under its title.
+fn disclosure(open: bool, color: gpui::Hsla) -> impl IntoElement {
+    let triangle = canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let (long, short) = (px(7.2), px(6.2));
+            let start = bounds.origin;
+            let (second, third) = match open {
+                true => (point(long, px(0.)), point(long / 2., short)),
+                false => (point(short, long / 2.), point(px(0.), long)),
+            };
+            let mut path = PathBuilder::fill();
+            path.move_to(start);
+            path.line_to(start + second);
+            path.line_to(start + third);
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    );
+    triangle.flex_none().size(px(7.2))
 }
 
 pub fn discard_question() -> Question {
@@ -1927,16 +2233,56 @@ fn key_of(block: &ConflictBlock) -> String {
 
 /// The place of the active conflict among those of the file on disk.
 fn shown_block(open: &Open) -> Option<usize> {
-    let active = open.blocks.get(open.active)?;
-    open.file
-        .blocks
-        .iter()
-        .position(|it| key_of(it) == key_of(active))
+    open.on_disk.get(open.active).copied().flatten()
+}
+
+/// Finds the conflicts left in a text among those it had at first. Two of them
+/// can say the same: the lines around tell which is which.
+fn same_blocks(
+    text: &str,
+    left: &[ConflictBlock],
+    first: &str,
+    all: &[ConflictBlock],
+) -> Vec<Option<usize>> {
+    /// Lines that are compared before and after a conflict.
+    const AROUND: usize = 60;
+    let keys: Vec<_> = all.iter().map(key_of).collect();
+    let lines: [Vec<&str>; 2] = [text, first].map(|text| text.lines().collect());
+    let alike = |one: &ConflictBlock, other: &ConflictBlock| {
+        let before = [(0, one), (1, other)];
+        let before = before.map(|(of, it)| lines[of][..it.start_line - 1].iter().rev());
+        let after = [(0, one), (1, other)];
+        let after = after.map(|(of, it)| lines[of][it.end_line..].iter());
+        let equal = |(a, b): &(&&str, &&str)| a == b;
+        let [a, b] = before;
+        let before = a.zip(b).take(AROUND).take_while(equal).count();
+        let [a, b] = after;
+        before + a.zip(b).take(AROUND).take_while(equal).count()
+    };
+    let mut next = 0;
+    let mut found = Vec::with_capacity(left.len());
+    for (index, block) in left.iter().enumerate() {
+        let key = key_of(block);
+        let same: Vec<_> = (next..all.len()).filter(|it| keys[*it] == key).collect();
+        let still = left[index..].iter().filter(|it| key_of(it) == key).count();
+        // The ones after this one need a place too.
+        let free = (same.len() + 1).saturating_sub(still).max(1);
+        let place = match same.len() {
+            0 | 1 => same.first().copied(),
+            _ => {
+                let choices = same.iter().take(free).copied();
+                // The first of those that are equally alike.
+                choices.rev().max_by_key(|it| alike(block, &all[*it]))
+            }
+        };
+        next = place.map_or(next, |place| place + 1);
+        found.push(place);
+    }
+    found
 }
 
 impl Render for Conflicts {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p: Palette = *cx.palette();
         let remaining = self.remaining(cx);
         let left = remaining.len();
         let total = self.files.len();
@@ -1955,17 +2301,14 @@ impl Render for Conflicts {
             t("conflicts.title"),
             total - left.min(total)
         );
-        let body = self.body(left, cx);
-        v_flex()
+        let typing = self.editor.focus_handle(cx).is_focused(window);
+        let body = self.body(left, typing, window, cx);
+        cover(cx)
             .track_focus(&self.focus)
             .occlude()
             .on_action(
                 cx.listener(|this, _: &RestoreInspector, window, cx| this.escape(window, cx)),
             )
-            .size_full()
-            .rounded(px(20.))
-            .bg(p.surface_primary)
-            .shadow_xl()
             .child(self.header(&remaining, cx))
             .child(stepper(
                 vec![
@@ -1997,9 +2340,9 @@ mod tests {
     #[test]
     fn every_line_of_a_conflict_has_its_part() {
         let blocks = parse_conflict_blocks(TEXT);
-        use Part::{Base, Current, Incoming, Marker};
+        use Part::{Base, Current, Incoming, Marker, Separator};
         let expected = [
-            Marker, Current, Current, Marker, Base, Marker, Incoming, Marker,
+            Marker, Current, Current, Marker, Base, Separator, Incoming, Marker,
         ];
         assert_eq!(parts(&blocks[0]), expected);
         assert_eq!(
@@ -2024,6 +2367,25 @@ mod tests {
         assert_eq!(apply(Choice::Incoming), "one\nc\ntwo\n");
         assert_eq!(apply(Choice::Both), "one\na\nb\nc\ntwo\n");
         assert_eq!(Choice::Smart.text(block), None);
+    }
+
+    #[test]
+    fn conflicts_that_say_the_same_keep_their_place() {
+        let twin = "<<<<<<< ours\na\n=======\nb\n>>>>>>> theirs\n";
+        let first = format!("one\n{twin}two\n{twin}three\n{twin}four\n");
+        let all = parse_conflict_blocks(&first);
+        let left = |text: &str| same_blocks(text, &parse_conflict_blocks(text), &first, &all);
+        assert_eq!(left(&first), [Some(0), Some(1), Some(2)]);
+        // Each of them can be solved before the others.
+        let text = format!("one\na\ntwo\n{twin}three\n{twin}four\n");
+        assert_eq!(left(&text), [Some(1), Some(2)]);
+        let text = format!("one\n{twin}two\nb\nthree\n{twin}four\n");
+        assert_eq!(left(&text), [Some(0), Some(2)]);
+        let text = format!("one\na\ntwo\nb\nthree\n{twin}four\n");
+        assert_eq!(left(&text), [Some(2)]);
+        // One that was written by hand is none of them.
+        let text = first.replacen("\na\n", "\nhand\n", 1);
+        assert_eq!(left(&text), [None, Some(1), Some(2)]);
     }
 
     #[test]

@@ -387,6 +387,8 @@ impl Tabs {
         let button: Button = strong_bar_pill("more-tabs", hidden.len().to_string())
             .icon(icon("caret-down"))
             .h(px(34.))
+            .gap(px(4.))
+            .text_size(px(11.))
             .tooltip(t("tabs.more"))
             .when(inside, |this| {
                 this.bg(p.primary_soft)

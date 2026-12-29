@@ -4,9 +4,10 @@ use gittree_core::Result;
 use gittree_core::git::{GraphPage, GraphRef, RefKind};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity, FocusHandle,
-    Focusable, Hsla, KeyDownEvent, PathBuilder, Pixels, Point, ScrollStrategy, SharedString, Task,
-    UniformListScrollHandle, Window, canvas, div, point, px, relative, uniform_list,
+    AnyElement, AnyView, App, Bounds, ClickEvent, Context, DragMoveEvent, Empty, Entity,
+    FocusHandle, Focusable, Hsla, KeyDownEvent, PathBuilder, Pixels, Point, ScrollStrategy,
+    SharedString, Task, UniformListScrollHandle, Window, canvas, div, point, px, relative,
+    uniform_list,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
@@ -28,7 +29,8 @@ use crate::preferences::{ColumnWidths, HistoryFilters, HistorySort, Preferences,
 use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, FONT_BUTTON, FONT_CAPTION, Height, RADIUS, mono};
 use crate::ui::{
-    ContextMenu, Translated, dropdown, empty_state, enter, hint, icon_button, loading, reachable,
+    ContextMenu, Translated, dropdown, empty_state, enter, enter_in, hint, icon_button, loading,
+    motion, reachable,
 };
 use crate::work::Work;
 
@@ -997,7 +999,10 @@ impl History {
                     is_head,
                     cx,
                 )))
-                .children(main.map(|it| ref_badge(&it.name, it.kind, cx).max_w(px(72.))))
+                .children(main.map(|it| {
+                    let badge = ref_badge(&it.name, it.kind, cx);
+                    badge.max_w(px(72.)).text_ellipsis()
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -1006,8 +1011,9 @@ impl History {
                         .child(row.commit.subject.clone()),
                 )
                 .tooltip(move |window, cx| {
-                    commit_hint(short.clone(), branches.clone(), subject.clone(), cx)
-                        .build(window, cx)
+                    let hint = commit_hint(short.clone(), branches.clone(), subject.clone(), cx);
+                    let hint = hint.build(window, cx);
+                    cx.new(|_| ComingHint(hint)).into()
                 })
                 .on_click(move |_, window, cx| {
                     history.update(cx, |history, cx| history.select(&hash, window, cx));
@@ -1264,6 +1270,16 @@ fn sort_key(text: &str) -> String {
     let marks = '\u{300}'..='\u{36f}';
     let letters = text.nfd().filter(|letter| !marks.contains(letter));
     letters.flat_map(char::to_lowercase).collect()
+}
+
+/// The tip of a commit comes from the side of the row.
+struct ComingHint(AnyView);
+
+impl Render for ComingHint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let from = point(px(-4.), px(0.));
+        enter_in(motion::FAST, "hint", from, div().child(self.0.clone()))
+    }
 }
 
 fn commit_hint(hash: String, branches: SharedString, subject: String, cx: &App) -> Tooltip {
