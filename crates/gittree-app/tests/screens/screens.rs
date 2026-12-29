@@ -188,7 +188,13 @@ fn dialogs() {
     let plain = stage.shot("dialogs");
     for (name, open) in dialogs {
         stage.window(open);
-        assert!(stage.shot(name) != plain, "{name} is not on the screen");
+        let shown = stage.shot(name);
+        assert!(shown != plain, "{name} is not on the screen");
+        if name == "gitflow" {
+            // The half that ends a branch.
+            stage.click(564., 294.);
+            assert!(stage.shot("gitflow-finish") != shown);
+        }
         stage.close_dialogs();
     }
 }

@@ -264,8 +264,8 @@ pub fn choice_card(
         .when(!selected, |this| {
             this.hover(move |style| style.bg(p.surface_hover))
         })
-        .child(icon(name).size(px(18.)))
-        .child(div().font_weight(FontWeight::MEDIUM).child(label))
+        .child(icon(name).size(px(18.)).text_color(p.text_link))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
         .when_some(note, |this, note| {
             this.child(
                 div()
@@ -441,10 +441,18 @@ impl Render for GitFlow {
                     };
                     let selected = self.finished.as_ref() == Some(&name);
                     list_row(("flow", index), selected, cx)
-                        .h(px(38.))
-                        .px(px(10.))
-                        .gap(px(10.))
-                        .child(badge(t(&format!("gitflow.type_{}", flow.name())), tone, cx))
+                        .flex_none()
+                        .h(px(40.))
+                        .px(px(12.))
+                        .gap(px(12.))
+                        .rounded(RADIUS)
+                        .border_1()
+                        .border_color(if selected {
+                            p.primary
+                        } else {
+                            p.border_default
+                        })
+                        .child(badge(flow.name(), tone, cx))
                         .child(code(name.clone(), cx).flex_1().min_w_0().truncate())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.finished = Some(name.clone());
@@ -468,20 +476,20 @@ impl Render for GitFlow {
                         .id("flows")
                         .max_h(px(280.))
                         .overflow_y_scroll()
-                        .gap(px(2.))
+                        .gap(px(8.))
                         .children(rows)
                         .into_any_element()
                 })
                 .children(self.attempt.problem(cx))
-                .child(actions(
-                    t("common.cancel"),
-                    primary("gitflow-finish", t("gitflow.finishButton"))
-                        .icon(icon("git-merge"))
-                        .loading(self.attempt.running)
-                        .disabled(self.finished.is_none())
-                        .on_click(cx.listener(|this, _, window, cx| this.finish(window, cx))),
-                    cx,
-                ))
+                .child(
+                    h_flex().justify_end().child(
+                        primary("gitflow-finish", t("gitflow.finishButton"))
+                            .icon(icon("git-merge"))
+                            .loading(self.attempt.running)
+                            .disabled(self.finished.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| this.finish(window, cx))),
+                    ),
+                )
         } else {
             let cards = Flow::ALL.into_iter().enumerate().map(|(index, flow)| {
                 let name = match flow {
@@ -545,15 +553,15 @@ impl Render for GitFlow {
                         ),
                 )
                 .children(self.attempt.problem(cx))
-                .child(actions(
-                    t("common.cancel"),
-                    primary("gitflow-start", t("gitflow.startButton"))
-                        .icon(icon("plus"))
-                        .loading(self.attempt.running)
-                        .disabled(name.is_none())
-                        .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
-                    cx,
-                ))
+                .child(
+                    h_flex().justify_end().child(
+                        primary("gitflow-start", t("gitflow.startButton"))
+                            .icon(icon("plus"))
+                            .loading(self.attempt.running)
+                            .disabled(name.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+                    ),
+                )
         };
         v_flex()
             .gap(px(14.))
