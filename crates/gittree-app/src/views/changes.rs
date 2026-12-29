@@ -7,9 +7,10 @@ use gittree_core::git::{
 use gittree_services::ai::AiText;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, SharedString, UniformListScrollHandle, Window,
-    div, px, relative, uniform_list,
+    AnyElement, App, Context, DragMoveEvent, Entity, FontWeight, SharedString,
+    UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
@@ -18,21 +19,28 @@ use std::path::PathBuf;
 
 use crate::assets::icon;
 use crate::i18n::{language, t};
-use crate::preferences::{Preferences, WorkspaceMode};
+use crate::preferences::{CommitChoices, Preferences, WorkspaceMode};
 use crate::services::Services;
 use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Question, Tone, badge, checkbox, empty_state, eyebrow, list_row, notice,
-    panel, pill, primary, small_icon_button, small_pill, toast, toast_error, with_height,
+    Disableable, Form, GRIP_CENTER, Grip, Question, Tone, badge, checkbox, eyebrow, grip, hint,
+    list_row, panel, pill, primary, selectable, small_icon_button, small_pill, toast, toast_error,
+    with_height,
 };
 use crate::work::Work;
 
 const ROW: f32 = 39.;
 
+/// The longest values that Git identities and summaries may have.
+const MAX_SUMMARY: usize = 200;
+const MAX_NAME: usize = 200;
+const MAX_EMAIL: usize = 254;
+
+/// What the AI can be asked for, both at once if one wants.
 #[derive(Clone, Copy, PartialEq)]
-enum Busy {
+enum Request {
     Message,
     Explanation,
 }
@@ -44,14 +52,14 @@ pub struct Changes {
     body: Entity<TextareaState>,
     author_name: Entity<InputState>,
     author_email: Entity<InputState>,
-    amend: bool,
-    signoff: bool,
-    sign: bool,
-    other_author: bool,
+    /// The height somebody gave to the description by dragging its corner.
+    body_height: Option<f32>,
+    choices: CommitChoices,
     identity: Option<Identity>,
     identity_error: Option<String>,
     explanation: Option<AiText>,
-    busy: Option<Busy>,
+    writing: bool,
+    explaining: bool,
     committing: bool,
     /// Repository of the text in the composer.
     draft_of: Option<PathBuf>,
@@ -86,10 +94,24 @@ impl Changes {
             },
         )
         .detach();
-        let input = |key: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(t(key)))
+        let input = |key: &'static str, max: usize, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(t(key))
+                    .validate(move |text, _| text.chars().count() <= max)
+            })
         };
-        let summary = input("changes.summaryPlaceholder", window, cx);
+        let summary = input("changes.summaryPlaceholder", MAX_SUMMARY, window, cx);
+        let author_name = input("changes.authorName", MAX_NAME, window, cx);
+        let author_email = input("changes.authorEmail", MAX_EMAIL, window, cx);
+        for state in [&author_name, &author_email] {
+            cx.subscribe(state, |this: &mut Self, _, event, cx| {
+                if let InputEvent::Change = event {
+                    this.save_draft(cx);
+                }
+            })
+            .detach();
+        }
         let body =
             cx.new(|cx| TextareaState::new(window, cx).placeholder(t("changes.bodyPlaceholder")));
         cx.subscribe_in(
@@ -97,9 +119,7 @@ impl Changes {
             window,
             |this: &mut Self, _, event, window, cx| match event {
                 InputEvent::Change => this.save_draft(cx),
-                InputEvent::PressEnter {
-                    secondary: true, ..
-                } => this.commit(window, cx),
+                InputEvent::PressEnter { .. } => this.commit(window, cx),
                 _ => {}
             },
         )
@@ -121,16 +141,15 @@ impl Changes {
             selected: None,
             summary,
             body,
-            author_name: input("changes.authorName", window, cx),
-            author_email: input("changes.authorEmail", window, cx),
-            amend: false,
-            signoff: false,
-            sign: false,
-            other_author: false,
+            author_name,
+            author_email,
+            body_height: None,
+            choices: CommitChoices::default(),
             identity: None,
             identity_error: None,
             explanation: None,
-            busy: None,
+            writing: false,
+            explaining: false,
             committing: false,
             draft_of: None,
             unstaged_scroll: UniformListScrollHandle::new(),
@@ -143,13 +162,20 @@ impl Changes {
         self.identity = None;
         self.identity_error = None;
         self.explanation = None;
-        self.busy = None;
-        self.committing = false;
-        (self.amend, self.signoff, self.sign, self.other_author) = (false, false, false, false);
+        (self.writing, self.explaining, self.committing) = (false, false, false);
         self.draft_of = self.session.read(cx).path().map(ToOwned::to_owned);
         let draft = self.draft_of.as_ref();
-        let draft = draft.and_then(|path| Preferences::get(cx).repository(path).commit_draft);
-        let (summary, body) = draft.unwrap_or_default();
+        let draft = draft.map(|path| Preferences::get(cx).repository(path));
+        let draft = draft.unwrap_or_default();
+        self.choices = draft.commit_choices;
+        for (state, value) in [
+            (&self.author_name, &self.choices.author_name),
+            (&self.author_email, &self.choices.author_email),
+        ] {
+            let value = value.clone();
+            state.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        let (summary, body) = draft.commit_draft.unwrap_or_default();
         self.set_message(summary, body, window, cx);
     }
 
@@ -178,12 +204,26 @@ impl Changes {
     fn save_draft(&mut self, cx: &mut Context<Self>) {
         let (summary, body) = self.message(cx);
         let draft = (!summary.is_empty() || !body.is_empty()).then_some((summary, body));
-        if let Some(path) = self.draft_of.clone()
-            && Preferences::get(cx).repository(&path).commit_draft != draft
-        {
-            Preferences::update_repository(&path, cx, |repository| repository.commit_draft = draft);
+        self.choices.author_name = self.author_name.read(cx).value().to_string();
+        self.choices.author_email = self.author_email.read(cx).value().to_string();
+        if let Some(path) = self.draft_of.clone() {
+            let saved = Preferences::get(cx).repository(&path);
+            if saved.commit_draft != draft || saved.commit_choices != self.choices {
+                let choices = self.choices.clone();
+                Preferences::update_repository(&path, cx, |repository| {
+                    repository.commit_draft = draft;
+                    repository.commit_choices = choices;
+                });
+            }
         }
         cx.notify();
+    }
+
+    /// The commit is signed as Git is set up, until somebody chooses.
+    fn signs(&self) -> bool {
+        let by_default = self.identity.as_ref();
+        let by_default = by_default.is_some_and(|it| it.signing.enabled_by_default);
+        self.choices.sign.unwrap_or(by_default)
     }
 
     fn read_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -200,8 +240,6 @@ impl Changes {
                 }
                 match identity {
                     Ok(identity) => {
-                        this.sign =
-                            identity.signing.enabled_by_default && identity.signing.available();
                         this.identity = Some(identity);
                         this.identity_error = None;
                     }
@@ -212,7 +250,8 @@ impl Changes {
         );
     }
 
-    fn edit_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks who writes the commits, and goes on with the one it was asked for.
+    fn edit_identity(&mut self, then_commit: bool, window: &mut Window, cx: &mut Context<Self>) {
         let value = |value: Option<&(String, IdentityScope)>| {
             value.map(|(text, _)| text.clone()).unwrap_or_default()
         };
@@ -240,10 +279,22 @@ impl Changes {
                 };
                 Session::global(cx).update(cx, |session, cx| {
                     let job = move |repository: &Repository| {
-                        repository.set_identity(&values.text("name"), &values.text("email"), scope)
+                        let (name, email) = (values.text("name"), values.text("email"));
+                        repository.set_identity(&name, &email, scope)?;
+                        repository.identity()
                     };
-                    session.git(window, cx, job, move |_, (), window, cx| {
-                        let _ = this.update(cx, |this, cx| this.read_identity(window, cx));
+                    session.git(window, cx, job, move |_, identity, window, cx| {
+                        // After the session, which the commit reads.
+                        window.defer(cx, move |window, cx| {
+                            let _ = this.update(cx, |this, cx| {
+                                this.identity = Some(identity);
+                                this.identity_error = None;
+                                if then_commit {
+                                    this.commit(window, cx);
+                                }
+                                cx.notify();
+                            });
+                        });
                     });
                 });
             });
@@ -270,35 +321,22 @@ impl Changes {
         done: Option<SharedString>,
         job: impl FnOnce(&Repository, &str) -> Result<WorkingTree> + Send + 'static,
     ) {
-        let selected = self.selected.clone();
+        let this = cx.weak_entity();
         self.session.update(cx, |session, cx| {
             let Some(snapshot) = session.worktree.as_ref().map(|tree| tree.snapshot.clone()) else {
                 return;
             };
             let job = move |repository: &Repository| job(repository, &snapshot);
             session.git(window, cx, job, move |session, tree, window, cx| {
-                // The open file follows its change to the other list.
-                if let Some((path, staged)) = selected {
+                // The open file shows what will be committed of it, if anything.
+                let selected = this.read_with(cx, |this, _| this.selected.clone());
+                if let Ok(Some((path, _))) = selected {
                     let file = tree.files.iter().find(|file| file.path == path);
-                    session.inspect(
-                        match file {
-                            Some(file)
-                                if if staged {
-                                    file.staged()
-                                } else {
-                                    file.unstaged()
-                                } =>
-                            {
-                                Target::WorkingFile { path, staged }
-                            }
-                            Some(_) => Target::WorkingFile {
-                                path,
-                                staged: !staged,
-                            },
-                            None => Target::Nothing,
-                        },
-                        cx,
-                    );
+                    let target = match file.map(ChangedFile::staged) {
+                        Some(staged) => Target::WorkingFile { path, staged },
+                        None => Target::Nothing,
+                    };
+                    session.inspect(target, cx);
                 }
                 session.set_worktree(tree, window, cx);
                 if let Some(done) = done {
@@ -359,40 +397,75 @@ impl Changes {
         });
     }
 
+    fn submodule_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        h_flex()
+            .flex_none()
+            .gap(px(8.))
+            .px(px(16.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_secondary)
+            .text_size(px(11.))
+            .text_color(p.text_secondary)
+            .child(icon("package").size(px(14.)).text_color(p.text_link))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(t("changes.submodulesDetected")),
+            )
+            .child(
+                small_pill("init-submodules", t("changes.submodulesInit"))
+                    .on_click(cx.listener(|this, _, window, cx| this.submodules(true, window, cx))),
+            )
+            .child(
+                small_pill("update-submodules", t("changes.submodulesUpdate")).on_click(
+                    cx.listener(|this, _, window, cx| this.submodules(false, window, cx)),
+                ),
+            )
+    }
+
+    /// Nothing to commit, or not known yet.
+    fn nothing_changed(&self, cx: &App) -> bool {
+        let tree = self.session.read(cx).worktree.as_ref();
+        tree.is_none_or(|tree| tree.files.is_empty())
+    }
+
     fn can_commit(&self, cx: &App) -> bool {
         let session = self.session.read(cx);
         let staged = session
             .worktree
             .as_ref()
             .is_some_and(|tree| tree.staged().next().is_some());
-        !self.committing
-            && (staged || self.amend)
-            && !self.summary.read(cx).value().trim().is_empty()
+        !self.committing && (staged || self.choices.amend)
     }
 
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_commit(cx) {
             return;
         }
-        let configured = self.identity.as_ref().is_some_and(Identity::is_configured);
-        if !configured && !self.other_author {
-            return self.edit_identity(window, cx);
+        if self.summary.read(cx).value().trim().is_empty() {
+            let summary = self.summary.clone();
+            return summary.update(cx, |state, cx| state.focus(window, cx));
+        }
+        // One that is not known yet is checked by the commit itself.
+        if (self.identity.as_ref()).is_some_and(|identity| !identity.is_configured()) {
+            return self.edit_identity(true, window, cx);
         }
         let Some(repository) = self.session.read(cx).repository.clone() else {
             return;
         };
         let (summary, body) = self.message(cx);
-        let author = self.other_author.then(|| {
+        let author = self.choices.other_author.then(|| {
             let value = |state: &Entity<InputState>| state.read(cx).value().trim().to_owned();
             (value(&self.author_name), value(&self.author_email))
         });
-        let (amend, signoff) = (self.amend, self.signoff);
+        let (amend, signoff) = (self.choices.amend, self.choices.signoff);
         // Only a choice of the user overrides the configuration.
-        let by_default = self
-            .identity
-            .as_ref()
-            .is_some_and(|it| it.signing.enabled_by_default);
-        let sign = (self.sign != by_default).then_some(self.sign);
+        let by_default = (self.identity.as_ref()).is_some_and(|it| it.signing.enabled_by_default);
+        let sign = self.choices.sign.filter(|sign| *sign != by_default);
         self.committing = true;
         cx.notify();
         let path = repository.path().to_path_buf();
@@ -415,11 +488,14 @@ impl Changes {
             }
             match result {
                 Ok(hash) => {
-                    Preferences::update_repository(&path, cx, |it| it.commit_draft = None);
+                    Preferences::update_repository(&path, cx, |it| {
+                        it.commit_draft = None;
+                        it.commit_choices.amend = false;
+                    });
                     Preferences::update(cx, |preferences| preferences.onboarding.commit = true);
                     toast(Tone::Success, t("changes.commitCreated"), window, cx);
                     if same {
-                        this.amend = false;
+                        this.choices.amend = false;
                         this.explanation = None;
                         this.set_message(String::new(), String::new(), window, cx);
                         this.session.update(cx, |session, cx| {
@@ -451,7 +527,7 @@ impl Changes {
     }
 
     fn write_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_ai(Busy::Message, window, cx, |this, text, window, cx| {
+        self.ask_ai(Request::Message, window, cx, |this, text, window, cx| {
             this.set_message(text.title, text.body, window, cx);
             this.save_draft(cx);
             toast(Tone::Success, t("changes.aiGenerated"), window, cx);
@@ -459,15 +535,27 @@ impl Changes {
     }
 
     fn explain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_ai(Busy::Explanation, window, cx, |this, text, window, cx| {
-            this.explanation = Some(text);
-            toast(Tone::Success, t("changes.aiExplained"), window, cx);
-        });
+        self.ask_ai(
+            Request::Explanation,
+            window,
+            cx,
+            |this, text, window, cx| {
+                this.explanation = Some(text);
+                toast(Tone::Success, t("changes.aiExplained"), window, cx);
+            },
+        );
+    }
+
+    fn asking(&mut self, request: Request) -> &mut bool {
+        match request {
+            Request::Message => &mut self.writing,
+            Request::Explanation => &mut self.explaining,
+        }
     }
 
     fn ask_ai(
         &mut self,
-        busy: Busy,
+        request: Request,
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, AiText, &mut Window, &mut Context<Self>) + 'static,
@@ -475,22 +563,21 @@ impl Changes {
         let Some(repository) = self.session.read(cx).repository.clone() else {
             return;
         };
-        if self.busy.is_some() {
+        if std::mem::replace(self.asking(request), true) {
             return;
         }
-        self.busy = Some(busy);
         cx.notify();
         let ai = Services::get(cx).ai.clone();
         let path = repository.path().to_path_buf();
-        let job = move || match busy {
-            Busy::Message => ai.commit_message(&repository, "", language()),
-            Busy::Explanation => ai.explain_changes(&repository, language()),
+        let job = move || match request {
+            Request::Message => ai.commit_message(&repository, "", language()),
+            Request::Explanation => ai.explain_changes(&repository, language()),
         };
         cx.work(window, job, move |this, result, window, cx| {
             if this.draft_of.as_ref() != Some(&path) {
                 return;
             }
-            this.busy = None;
+            *this.asking(request) = false;
             match result {
                 Ok(text) => then(this, text, window, cx),
                 Err(error) => toast_error(&error, window, cx),
@@ -506,7 +593,14 @@ impl Changes {
             false => ("unstaged", "changes.noUnstaged", &self.unstaged_scroll),
         };
         let content = if count == 0 {
-            empty_state("check-circle", t(empty), cx).into_any_element()
+            h_flex()
+                .size_full()
+                .min_h(px(80.))
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(cx.palette().text_tertiary)
+                .child(t(empty))
+                .into_any_element()
         } else {
             uniform_list(
                 id,
@@ -546,11 +640,6 @@ impl Changes {
     ) -> AnyElement {
         let p = *cx.palette();
         let selected = self.selected.as_ref() == Some(&(file.path.clone(), staged));
-        let (code, tone) = file_status(file, staged);
-        let (background, color) = match tone {
-            Tone::Neutral => (p.surface_secondary, p.text_link),
-            tone => tone.colors(cx),
-        };
         let (open, moved, discarded) = (file.path.clone(), file.path.clone(), file.path.clone());
         let tooltip = match &file.old_path {
             Some(old) => format!("{old} → {}", file.path),
@@ -578,12 +667,12 @@ impl Changes {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(background)
-                    .text_color(color)
+                    .bg(p.surface_secondary)
+                    .text_color(p.text_link)
                     .font_family(mono(cx))
                     .text_size(px(10.))
                     .font_weight(FontWeight::BOLD)
-                    .child(code.to_string()),
+                    .child(file_status(file, staged).to_string()),
             )
             .child(
                 div()
@@ -602,13 +691,14 @@ impl Changes {
                 this.child(badge(t("changes.submodule"), Tone::Info, cx))
             })
             .when(!staged, |this| {
-                this.child(
+                let button =
                     small_icon_button(("discard", index), "trash", t("changes.discardFile"))
+                        .size(px(24.))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.discard(vec![discarded.clone()], window, cx);
-                        })),
-                )
+                        }));
+                this.child(throwing_away(button, true, cx))
             })
             .child(
                 small_icon_button(
@@ -668,14 +758,20 @@ impl Changes {
             )
         } else {
             header
-                .child(
+                .child(if count == 0 {
                     small_pill("discard-all", t("changes.discardAll"))
                         .icon(icon("trash"))
-                        .disabled(count == 0)
+                        .disabled(true)
+                        .into_any_element()
+                } else {
+                    let button = small_pill("discard-all", t("changes.discardAll"))
+                        .icon(icon("trash"))
+                        .h(px(26.))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.discard(this.paths(false, cx), window, cx);
-                        })),
-                )
+                        }));
+                    throwing_away(button, false, cx).into_any_element()
+                })
                 .child(
                     small_pill("stage-all", t("changes.stageAll"))
                         .icon(icon("plus-circle"))
@@ -709,21 +805,99 @@ impl Changes {
             .disabled(disabled)
             .on_change(cx.listener(move |this, checked: &bool, _, cx| {
                 set(this, *checked);
-                cx.notify();
+                this.save_draft(cx);
             }))
     }
 
-    fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn explanation(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let p = *cx.palette();
-        let agents = Services::get(cx).agents.settings().agents_enabled;
-        let nothing = self
-            .session
-            .read(cx)
-            .worktree
-            .as_ref()
-            .is_none_or(|it| it.files.is_empty());
+        let text = self.explanation.clone()?;
+        let title: SharedString = text.title.into();
+        Some(
+            v_flex()
+                .p(px(12.))
+                .gap(px(8.))
+                .rounded(RADIUS)
+                .border_1()
+                .border_color(p.border_subtle)
+                .bg(p.surface_secondary)
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            icon("sparkle")
+                                .size(px(14.))
+                                .flex_none()
+                                .text_color(p.text_link),
+                        )
+                        .child(
+                            div()
+                                .id("explanation-title")
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .tooltip(hint(title.clone()))
+                                .child(title),
+                        )
+                        .child(
+                            small_icon_button(
+                                "close-explanation",
+                                "x",
+                                t("changes.aiExplainClose"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.explanation = None;
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("explanation")
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .child(
+                            selectable(text.body)
+                                .text_size(px(12.))
+                                .line_height(relative(1.55))
+                                .text_color(p.text_secondary),
+                        ),
+                ),
+        )
+    }
+
+    fn description(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let room = window.viewport_size().height.as_f32();
+        div()
+            .relative()
+            .on_drag_move(
+                cx.listener(move |this, event: &DragMoveEvent<Grip>, _, cx| {
+                    if event.drag(cx).0 == "stretch-description" {
+                        let height = event.event.position.y - event.bounds.top();
+                        let height = body_height(Some(height.as_f32() + GRIP_CENTER), room);
+                        this.body_height = Some(height);
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                Textarea::new(&self.body)
+                    .h(px(body_height(self.body_height, room)))
+                    .text_size(px(13.))
+                    .rounded(RADIUS)
+                    .bg(cx.palette().surface_input),
+            )
+            .child(grip("stretch-description", false, cx))
+    }
+
+    fn composer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let agents = agents_enabled(cx);
+        let nothing = self.nothing_changed(cx);
         let signing = self.identity.as_ref().map(|identity| &identity.signing);
         let can_sign = signing.is_some_and(gittree_core::git::Signing::available);
+        let by_default = signing.is_some_and(|signing| signing.enabled_by_default);
         let sign_help = match signing {
             Some(signing) if can_sign => tr!("changes.signingReady", format = signing.format),
             _ => t("changes.signingUnavailable"),
@@ -766,26 +940,20 @@ impl Changes {
                             ),
                     )
                     .when(agents, |this| {
-                        let label = |busy, active: &str, idle: &str| {
-                            t(if self.busy == Some(busy) {
-                                active
-                            } else {
-                                idle
-                            })
-                        };
-                        let write =
-                            label(Busy::Message, "changes.aiGenerating", "changes.aiGenerate");
-                        let explain = label(
-                            Busy::Explanation,
-                            "changes.aiExplaining",
-                            "changes.aiExplain",
-                        );
+                        let write = t(match self.writing {
+                            true => "changes.aiGenerating",
+                            false => "changes.aiGenerate",
+                        });
+                        let explain = t(match self.explaining {
+                            true => "changes.aiExplaining",
+                            false => "changes.aiExplain",
+                        });
                         this.child(
                             pill("ai-commit", write)
                                 .h(px(30.))
                                 .icon(icon("sparkle"))
-                                .loading(self.busy == Some(Busy::Message))
-                                .disabled(nothing || self.busy.is_some())
+                                .loading(self.writing)
+                                .disabled(nothing || self.writing)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.generate(window, cx)),
                                 ),
@@ -794,8 +962,8 @@ impl Changes {
                             pill("ai-explain", explain)
                                 .h(px(30.))
                                 .icon(icon("sparkle"))
-                                .loading(self.busy == Some(Busy::Explanation))
-                                .disabled(nothing || self.busy.is_some())
+                                .loading(self.explaining)
+                                .disabled(nothing || self.explaining)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.explain(window, cx)),
                                 ),
@@ -805,47 +973,14 @@ impl Changes {
                         pill("identity", t("changes.identity"))
                             .h(px(30.))
                             .icon(icon("identification-card"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.edit_identity(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.edit_identity(false, window, cx);
+                            })),
                     ),
             )
-            .when_some(self.explanation.clone(), |this, text| {
-                this.child(
-                    div()
-                        .relative()
-                        .child(
-                            div()
-                                .id("explanation")
-                                .max_h(px(200.))
-                                .overflow_y_scroll()
-                                .child(notice(Tone::Info, "sparkle", text.title, text.body, cx)),
-                        )
-                        .child(
-                            div().absolute().top(px(6.)).right(px(6.)).child(
-                                small_icon_button(
-                                    "close-explanation",
-                                    "x",
-                                    t("changes.aiExplainClose"),
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.explanation = None;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                        ),
-                )
-            })
+            .children(self.explanation(cx))
             .child(input(&self.summary))
-            .child(
-                Textarea::new(&self.body)
-                    .h(px(58.))
-                    .text_size(px(13.))
-                    .rounded(RADIUS)
-                    .bg(p.surface_input),
-            )
+            .child(self.description(window, cx))
             .child(
                 h_flex()
                     .flex_wrap()
@@ -855,32 +990,32 @@ impl Changes {
                     .child(self.check(
                         "amend",
                         "changes.amend",
-                        self.amend,
+                        self.choices.amend,
                         false,
                         cx,
                         |this, on| {
-                            this.amend = on;
+                            this.choices.amend = on;
                         },
                     ))
                     .child(self.check(
                         "signoff",
                         "changes.signoff",
-                        self.signoff,
+                        self.choices.signoff,
                         false,
                         cx,
                         |this, on| {
-                            this.signoff = on;
+                            this.choices.signoff = on;
                         },
                     ))
                     .child(
                         self.check(
                             "sign",
                             "changes.signing",
-                            self.sign,
-                            !can_sign,
+                            self.signs(),
+                            !can_sign && !self.signs() && !by_default,
                             cx,
                             |this, on| {
-                                this.sign = on;
+                                this.choices.sign = Some(on);
                             },
                         )
                         .tooltip(sign_help),
@@ -888,13 +1023,13 @@ impl Changes {
                     .child(self.check(
                         "other-author",
                         "changes.overrideAuthor",
-                        self.other_author,
+                        self.choices.other_author,
                         false,
                         cx,
-                        |this, on| this.other_author = on,
+                        |this, on| this.choices.other_author = on,
                     )),
             )
-            .when(self.other_author, |this| {
+            .when(self.choices.other_author, |this| {
                 this.child(
                     h_flex()
                         .gap(px(8.))
@@ -926,71 +1061,114 @@ impl Changes {
     }
 }
 
-/// Letter and color of the change of a file.
-fn file_status(file: &ChangedFile, staged: bool) -> (char, Tone) {
+fn agents_enabled(cx: &App) -> bool {
+    Services::get(cx).agents.settings().agents_enabled
+}
+
+/// The height of the description: what somebody gave it, within the limits of
+/// a window this high.
+fn body_height(wanted: Option<f32>, window: f32) -> f32 {
+    let (low, high) = if window <= 720. {
+        (36., 60.)
+    } else {
+        (58., 130.)
+    };
+    wanted.unwrap_or(50.).clamp(low, high)
+}
+
+/// Turns red under the pointer, border included, which a button cannot do.
+fn throwing_away(button: Button, in_row: bool, cx: &App) -> impl IntoElement {
+    let p = *cx.palette();
+    let (color, back, border, hovered) = if in_row {
+        (
+            p.text_tertiary,
+            p.surface_secondary,
+            p.border_subtle,
+            p.error_soft,
+        )
+    } else {
+        (
+            p.text_secondary,
+            p.surface_primary,
+            p.border_default,
+            p.surface_hover,
+        )
+    };
+    let style = ButtonCustomVariant::new(cx)
+        .foreground(color)
+        .hover_foreground(p.error_text)
+        .hover(hovered)
+        .active(hovered);
+    div()
+        .flex_none()
+        .rounded_full()
+        .border_1()
+        .border_color(border)
+        .bg(back)
+        .hover(move |style| style.border_color(p.error))
+        .child(button.custom(style).border_0())
+}
+
+/// Letter of the change of a file.
+fn file_status(file: &ChangedFile, staged: bool) -> char {
     if file.conflicted {
-        return ('!', Tone::Error);
+        return '!';
     }
     if file.untracked() {
-        return ('?', Tone::Neutral);
+        return '?';
     }
-    let code = if staged { file.index } else { file.worktree };
-    match code {
-        ' ' | '.' => ('M', Tone::Neutral),
-        code => (code, Tone::Neutral),
+    match if staged { file.index } else { file.worktree } {
+        ' ' | '.' => 'M',
+        code => code,
     }
 }
 
 impl Render for Changes {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // It was about changes that are gone.
+        if self.nothing_changed(cx) || !agents_enabled(cx) {
+            self.explanation = None;
+        }
         let session = self.session.read(cx);
         let submodules = session
             .worktree
             .as_ref()
             .is_some_and(|tree| !tree.submodules.is_empty());
         let p = *cx.palette();
-        let lists =
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .p(px(12.))
-                .gap(px(12.))
-                .bg(p.surface_secondary)
-                .when(submodules, |this| {
-                    this.child(
-                        notice(
-                            Tone::Info,
-                            "package",
-                            t("changes.submodulesDetected"),
-                            "",
-                            cx,
-                        )
-                        .items_center()
-                        .child(
-                            pill("init-submodules", t("changes.submodulesInit"))
-                                .h(px(28.))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.submodules(true, window, cx)
-                                })),
-                        )
-                        .child(
-                            pill("update-submodules", t("changes.submodulesUpdate"))
-                                .h(px(28.))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.submodules(false, window, cx)
-                                })),
-                        ),
-                    )
-                })
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_h(px(120.))
-                        .items_stretch()
-                        .gap(px(12.))
-                        .child(self.section(false, cx))
-                        .child(self.section(true, cx)),
-                );
-        v_flex().size_full().child(lists).child(self.composer(cx))
+        let lists = v_flex()
+            .flex_1()
+            .min_h_0()
+            .p(px(12.))
+            .gap(px(12.))
+            .bg(p.surface_secondary)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h(px(120.))
+                    .items_stretch()
+                    .gap(px(12.))
+                    .child(self.section(false, cx))
+                    .child(self.section(true, cx)),
+            );
+        v_flex()
+            .size_full()
+            .when(submodules, |this| this.child(self.submodule_bar(cx)))
+            .child(lists)
+            .child(self.composer(window, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::body_height;
+
+    #[test]
+    fn the_description_stretches_within_its_window() {
+        assert_eq!(body_height(None, 900.), 58.);
+        assert_eq!(body_height(Some(20.), 900.), 58.);
+        assert_eq!(body_height(Some(99.), 900.), 99.);
+        assert_eq!(body_height(Some(400.), 900.), 130.);
+        assert_eq!(body_height(None, 700.), 50.);
+        assert_eq!(body_height(Some(99.), 720.), 60.);
     }
 }

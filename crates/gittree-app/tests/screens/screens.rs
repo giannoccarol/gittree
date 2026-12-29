@@ -1,6 +1,7 @@
 //! What happens in every screen, and what it looks like.
 
 use super::fixture::{Stage, git};
+use super::github::{AI_BODY, AI_TITLE};
 use gittree_app::preferences::{
     Appearance, InspectorState, LanguageCode, Preferences, WorkspaceMode,
 };
@@ -14,9 +15,10 @@ use gittree_app::views::shell::can_leave;
 use gittree_core::git::{BranchKind, MergeStrategy};
 use gittree_core::remote_url::Provider;
 use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
+use gittree_services::ai::{AiProvider, AiSettings};
 use gpui_component::WindowExt;
 
-pub const ALL: [(&str, fn()); 8] = [
+pub const ALL: [(&str, fn()); 9] = [
     ("history", history),
     ("changes", changes),
     ("dialogs", dialogs),
@@ -25,6 +27,7 @@ pub const ALL: [(&str, fn()); 8] = [
     ("pull_requests", pull_requests),
     ("comparisons", comparisons),
     ("agents", agents),
+    ("commit_composer", commit_composer),
 ];
 
 fn session(
@@ -446,4 +449,152 @@ fn agents() {
             .agents
             .shutdown(std::time::Duration::from_millis(200))
     });
+}
+
+/// The composer keeps every choice, and Enter commits.
+fn commit_composer() {
+    let mut stage = Stage::new();
+    let path = stage.path();
+    let read = |arguments: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(&path)
+            .args(arguments)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let head = read(&["rev-parse", "HEAD"]);
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+        let path = "README.md".to_owned();
+        session.inspect(
+            Target::WorkingFile {
+                path,
+                staged: false,
+            },
+            cx,
+        );
+    });
+    // The hunk is shown where it went.
+    stage.click(1359., 222.);
+    assert_eq!(
+        read(&["diff", "--cached", "--name-only"]),
+        "README.md\nsrc/staged.js"
+    );
+    stage.shot("composer-hunk-staged");
+    let short = body_bottom(&mut stage);
+    stage.drag((1051., 773.), (1051., 830.));
+    assert!(
+        body_bottom(&mut stage) != short,
+        "the description is as before"
+    );
+    stage.drag((1051., 773.), (1051., 700.));
+    use_ai(&mut stage);
+    stage.click(887., 657.);
+    stage.shot("composer-explained");
+    assert_eq!(
+        selected_text(&mut stage, (300., 633.), (440., 652.)),
+        AI_BODY
+    );
+    // Without a summary Commit shows where to write it.
+    stage.click(1008., 829.);
+    stage.shot("composer-no-summary");
+    assert_eq!(read(&["rev-parse", "HEAD"]), head);
+    stage.write("a message");
+    stage.click(402., 798.);
+    let saved = |stage: &mut Stage| stage.window(|_, cx| Preferences::get(cx).repository(&path));
+    let draft = saved(&mut stage);
+    assert_eq!(draft.commit_draft.unwrap().0, "a message");
+    assert!(draft.commit_choices.signoff);
+    stage.click(600., 699.);
+    stage.key("enter");
+    stage.shot("composer-committed");
+    let message = read(&["log", "-1", "--format=%B"]);
+    assert!(message.starts_with("a message"), "{message}");
+    assert!(message.contains("Signed-off-by"), "{message}");
+    let draft = saved(&mut stage);
+    assert_eq!(draft.commit_draft, None);
+    assert!(draft.commit_choices.signoff, "the choice was forgotten");
+    // Without an identity it asks for one, and then goes on. A computer with
+    // a global one has nothing to ask.
+    let asks = read(&["config", "--global", "user.name"]).is_empty();
+    git(&path, &["config", "--unset", "user.name"]);
+    git(&path, &["add", "dirty.txt"]);
+    session(&mut stage, |session, window, cx| {
+        cx.emit(SessionEvent::Identity);
+        session.refresh(None, window, cx);
+    });
+    stage.click(738., 657.);
+    stage.click(600., 699.);
+    stage.key("enter");
+    let open = stage.window(|window, cx| window.has_active_dialog(cx));
+    assert_eq!(open, asks);
+    if asks {
+        stage.write("Somebody");
+        stage.shot("composer-identity");
+        stage.key("enter");
+        assert_eq!(read(&["log", "-1", "--format=%an"]), "Somebody");
+    }
+    assert_eq!(read(&["log", "-1", "--format=%s"]), AI_TITLE);
+    // The other explanations can be copied too.
+    stage.window(|window, cx| menus::explain_file("README.md".into(), head, window, cx));
+    stage.shot("explain-file");
+    assert_eq!(
+        selected_text(&mut stage, (424., 433.), (560., 453.)),
+        AI_BODY
+    );
+    stage.close_dialogs();
+    let itself = path.to_str().unwrap();
+    git(
+        &path,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            itself,
+            "lib",
+        ],
+    );
+    session(&mut stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    stage.shot("changes-submodules");
+}
+
+/// A strip that crosses the lower border of the description.
+fn body_bottom(stage: &mut Stage) -> Vec<u8> {
+    let picture = stage.shot("composer-description");
+    (1300..1700)
+        .flat_map(|y| picture.get_pixel(1200, y).0)
+        .collect()
+}
+
+/// Its answers come from the tests.
+fn use_ai(stage: &mut Stage) {
+    stage.window(|_, cx| {
+        let ai = &Services::get(cx).ai;
+        ai.set_settings(AiSettings {
+            provider: AiProvider::Anthropic,
+            model: "model".into(),
+            ..AiSettings::default()
+        })
+        .unwrap();
+        ai.set_key("key-of-the-tests").unwrap();
+    });
+}
+
+/// Selects from a point to another and copies.
+fn selected_text(stage: &mut Stage, from: (f32, f32), to: (f32, f32)) -> String {
+    // What was copied before must not pass for this.
+    stage.window(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+    stage.drag(from, to);
+    stage.key(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    let copied = stage.window(|_, cx| cx.read_from_clipboard());
+    copied.and_then(|item| item.text()).unwrap_or_default()
 }

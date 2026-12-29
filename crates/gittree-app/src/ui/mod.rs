@@ -2,11 +2,13 @@
 
 pub mod attempt;
 mod form;
+mod grip;
 mod menu;
 mod picker;
 mod scroll;
 
 pub use form::{Form, Values};
+pub use grip::{GRIP_CENTER, Grip, grip};
 pub use menu::{
     MENU_REM, WithRem, danger_item, menu_choice, menu_icon, menu_item, menu_open, note_menu,
 };
@@ -22,6 +24,7 @@ use gpui_component::button::{Button, ButtonRounded, ButtonVariant, ButtonVariant
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::Dialog;
 use gpui_component::input::{Input, InputState};
+use gpui_component::label::Label;
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::notification::{Notification, NotificationType};
 use gpui_component::{Icon, Sizable, Size, WindowExt, h_flex, v_flex};
@@ -336,6 +339,11 @@ pub fn hint(
 ) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text = text.into();
     move |window, cx| gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+}
+
+/// A text that can be selected and copied.
+pub fn selectable(text: impl Into<SharedString>) -> Label {
+    Label::new(text).selectable(true)
 }
 
 /// Commits to push and to pull.

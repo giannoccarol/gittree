@@ -31,8 +31,20 @@ fn pull(number: u64, title: &str, author: &str, source: &str) -> Value {
     })
 }
 
+/// What the AI answers to every question.
+pub const AI_TITLE: &str = "Make the words of the page calmer";
+pub const AI_BODY: &str = "The page says more in less room.\nNothing else changes.";
+
 impl HttpClient for GitHub {
     fn send(&self, request: Request) -> Result<Response> {
+        if request.url.starts_with("https://api.anthropic.com") {
+            let text = format!("{AI_TITLE}\n{AI_BODY}");
+            return Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: json!({ "content": [{ "text": text }] }).to_string(),
+            });
+        }
         let path = request
             .url
             .strip_prefix("https://api.github.com")
