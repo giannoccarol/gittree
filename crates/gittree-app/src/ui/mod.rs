@@ -761,16 +761,29 @@ pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
 
 /// Shown where there is nothing to list.
 pub fn empty_state(name: &'static str, text: impl Into<SharedString>, cx: &App) -> Div {
+    /// How often its sign goes pale and comes back. Then it rests, because the
+    /// window would be drawn all the time.
+    const PULSES: u32 = 3;
     let p = cx.palette();
+    let pulses = Animation::new(Duration::from_millis(2400) * PULSES);
+    let sign = icon(name).size(px(28.)).text_color(p.border_strong);
+    let sign = div()
+        .child(sign)
+        .with_animation("sign", pulses, |sign, passed| {
+            let turn = passed * PULSES as f32 * std::f32::consts::PI;
+            sign.opacity(1. - 0.4 * turn.sin().powi(2))
+        });
     let content = v_flex()
         .size_full()
-        .min_h(px(90.))
+        .min_h(px(160.))
         .items_center()
         .justify_center()
-        .gap(px(10.))
-        .p(px(20.))
+        .gap(px(8.))
+        .p(px(32.))
+        .text_size(px(12.))
+        .line_height(relative(1.45))
         .text_color(p.text_tertiary)
-        .child(icon(name).size(px(26.)))
+        .child(sign)
         .child(div().max_w(px(380.)).text_center().child(text.into()));
     let below = point(px(0.), px(12.));
     div()
