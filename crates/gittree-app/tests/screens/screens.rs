@@ -7,6 +7,7 @@ use gittree_app::session::{Screen, Session, SessionEvent, Target};
 use gittree_app::views::menus;
 use gittree_app::views::new_pull_request::{self, NewRequest};
 use gittree_app::views::pull_requests::hosted_remotes;
+use gittree_app::views::shell::can_leave;
 use gittree_core::git::MergeStrategy;
 use gittree_core::remote_url::Provider;
 use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
@@ -135,6 +136,11 @@ fn merge_and_conflicts() {
         solved != conflict,
         "the shortcut of the current version does nothing"
     );
+    // The solution is not saved yet, so the window asks before it closes.
+    let closed = stage.window(|window, cx| can_leave(window, cx, |_, _| ()));
+    assert!(!closed, "the window closes with an unsaved conflict");
+    assert!(stage.shot("conflicts-close") != solved, "no question");
+    stage.close_dialogs();
     stage.preferences(|preferences| preferences.vertical_merge = true);
     stage.shot("conflicts-vertical");
     // Mark as resolved, then continue the merge.
@@ -146,6 +152,7 @@ fn merge_and_conflicts() {
         .unwrap()
         .map(|state| state.conflicts);
     assert_eq!(left, Some(Vec::new()));
+    assert!(stage.window(|window, cx| can_leave(window, cx, |_, _| ())));
     stage.shot("conflicts-ready");
     stage.click(1375., 856.);
     assert!(

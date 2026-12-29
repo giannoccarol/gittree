@@ -4,15 +4,15 @@ use gittree_services::ai::Language;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable,
-    KeyBinding, MouseButton, SharedString, Window, actions, div, px,
+    KeyBinding, Menu, MenuItem, MouseButton, SharedString, Window, actions, div, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{Disableable, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
+use gpui_component::{Disableable, Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
 
 use super::agents::{self, AgentDrawer};
 use super::changes::Changes;
 use super::compare::{CompareBranches, CompareCommits, CompareMatrix, Reflog};
-use super::conflicts::Conflicts;
+use super::conflicts::{Conflicts, discard_question};
 use super::history::History;
 use super::inspector::{Inspector, ToggleMaximized};
 use super::merge::Merge;
@@ -43,7 +43,8 @@ actions!(
         NewBranch,
         RestoreInspector,
         NextRepository,
-        PreviousRepository
+        PreviousRepository,
+        Quit
     ]
 );
 
@@ -73,6 +74,46 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousRepository, context),
         KeyBinding::new("escape", RestoreInspector, context),
     ]);
+    cx.on_action(|_: &Quit, cx| quit(cx));
+    // The other systems have no menu outside the window.
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        let quit = MenuItem::action(t("common.quit"), Quit);
+        cx.set_menus([Menu::new("GitTree").items([quit])]);
+    }
+}
+
+/// Closes the program, after a question when something would be lost.
+fn quit(cx: &mut App) {
+    // The window that sent the action is still busy with it.
+    cx.defer(|cx| {
+        for window in cx.windows() {
+            let free = window.update(cx, |_, window, cx| can_leave(window, cx, |_, cx| cx.quit()));
+            if let Ok(false) = free {
+                return;
+            }
+        }
+        cx.quit();
+    });
+}
+
+/// False when a conflict has a result that was not saved: then it asks, and
+/// the answer runs the action.
+pub fn can_leave(
+    window: &mut Window,
+    cx: &mut App,
+    action: impl FnOnce(&mut Window, &mut App) + 'static,
+) -> bool {
+    let unsaved = window
+        .root::<Root>()
+        .flatten()
+        .and_then(|root| root.read(cx).view().clone().downcast::<Shell>().ok())
+        .and_then(|shell| shell.read(cx).conflicts.clone())
+        .is_some_and(|conflicts| conflicts.read(cx).is_dirty(cx));
+    if unsaved && !window.has_active_dialog(cx) {
+        discard_question().ask(window, cx, action);
+    }
+    !unsaved
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -180,6 +221,9 @@ impl Shell {
                 page: None,
                 conflicts: None,
             }
+        });
+        window.on_window_should_close(cx, |window, cx| {
+            can_leave(window, cx, |window, _| window.remove_window())
         });
         let focus = shell.read(cx).focus.clone();
         focus.focus(window, cx);
@@ -897,10 +941,14 @@ pub fn window_buttons(window: &Window) -> Vec<Button> {
             // Windows runs the action itself for these areas.
             return button.window_control_area(area);
         }
-        button.on_click(move |_, window, _| match area {
+        button.on_click(move |_, window, cx| match area {
             WindowControlArea::Min => window.minimize_window(),
             WindowControlArea::Max => window.zoom_window(),
-            _ => window.remove_window(),
+            _ => {
+                if can_leave(window, cx, |window, _| window.remove_window()) {
+                    window.remove_window();
+                }
+            }
         })
     };
     entries

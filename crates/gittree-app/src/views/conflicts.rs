@@ -1718,7 +1718,7 @@ impl Conflicts {
     }
 }
 
-fn discard_question() -> Question {
+pub fn discard_question() -> Question {
     Question {
         title: t("conflicts.discardTitle"),
         message: t("conflicts.discardConfirm"),

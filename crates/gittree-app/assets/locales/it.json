@@ -1,5 +1,6 @@
 {
   "common": {
+    "quit": "Esci da GitTree",
     "toggleTheme": "Cambia tema",
     "changeLanguage": "Cambia lingua",
     "close": "Chiudi",

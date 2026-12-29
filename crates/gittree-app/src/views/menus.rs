@@ -16,7 +16,7 @@ use super::history::History;
 use super::inspector::Inspector;
 use super::new_pull_request::{self, NewRequest};
 use super::pull_requests;
-use super::shell::window_buttons;
+use super::shell::{can_leave, window_buttons};
 use crate::assets::icon;
 use crate::format::{error_text, short_hash, split_remote};
 use crate::frame;
@@ -777,6 +777,16 @@ pub fn abort_operation(window: &mut Window, cx: &mut App) {
 
 /// The next step of an update: download, then install.
 pub fn continue_update(window: &mut Window, cx: &mut App) {
+    use gittree_services::updates::UpdateStatus;
+    let status = &Session::global(cx).read(cx).update.status;
+    // The installation ends the program.
+    let installs = matches!(status, UpdateStatus::Downloaded);
+    if !installs || can_leave(window, cx, next_update_step) {
+        next_update_step(window, cx);
+    }
+}
+
+fn next_update_step(window: &mut Window, cx: &mut App) {
     use gittree_services::updates::{Next, UpdateStatus};
     let updates = Services::get(cx).updates.clone();
     let session = Session::global(cx);
