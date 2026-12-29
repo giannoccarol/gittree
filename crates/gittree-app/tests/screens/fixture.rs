@@ -212,6 +212,13 @@ impl Stage {
         if self.filming {
             return self.cx.run_until_parked();
         }
+        self.wait_for_work();
+        self.cx.advance_clock(Duration::from_millis(600));
+        self.cx.run_until_parked();
+    }
+
+    /// The clock of the timers and of the movements stands still.
+    fn wait_for_work(&mut self) {
         let end = Instant::now() + Duration::from_millis(700);
         while Instant::now() < end {
             self.cx.run_until_parked();
@@ -223,8 +230,24 @@ impl Stage {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        self.cx.advance_clock(Duration::from_millis(600));
+    }
+
+    /// Starts something with the movements on, and waits for its work.
+    pub fn start_moving(&mut self, action: impl FnOnce(&mut Window, &mut App)) {
+        self.cx.update(|cx| cx.set_reduce_motion(false));
+        self.window_now(action);
+        self.wait_for_work();
+    }
+
+    /// The screen after so much more time. Only the parts that asked for
+    /// another frame are drawn again, as on a real display.
+    pub fn frame_after(&mut self, name: &str, time: Duration) -> RgbaImage {
+        self.cx.advance_clock(time);
+        self.window_now(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
         self.cx.run_until_parked();
+        self.capture(name)
     }
 
     /// Like [`Self::window`], without waiting for what follows.
@@ -493,6 +516,10 @@ impl Stage {
 
     pub fn shot(&mut self, name: &str) -> RgbaImage {
         self.settle();
+        self.capture(name)
+    }
+
+    fn capture(&mut self, name: &str) -> RgbaImage {
         let image = self.cx.capture_screenshot(self.window).unwrap();
         // Something was drawn: more than a few colors.
         let colors: std::collections::HashSet<_> = image.pixels().map(|pixel| pixel.0).collect();
