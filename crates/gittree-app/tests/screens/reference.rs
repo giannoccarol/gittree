@@ -3,7 +3,7 @@
 
 use super::fixture::{Stage, git};
 use super::screens::{session, use_ai};
-use gittree_app::preferences::{Appearance, WorkspaceMode};
+use gittree_app::preferences::{Appearance, LanguageCode, WorkspaceMode};
 use gittree_app::session::Screen;
 use gittree_app::ui::{Tone, toast};
 use gittree_app::views::menus;
@@ -177,6 +177,10 @@ fn conflicts() {
     stage.shot("r-conflicts");
     stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
     stage.shot("r-dark-conflicts");
+    stage.preferences(|preferences| preferences.language = Some(LanguageCode::Italian));
+    // Its words are longer.
+    stage.shot("r-conflicts-italian");
+    stage.preferences(|preferences| preferences.language = Some(LanguageCode::English));
     stage.preferences(|preferences| {
         preferences.appearance = Appearance::Light;
         preferences.vertical_merge = true;

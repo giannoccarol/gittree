@@ -15,7 +15,7 @@ use crate::assets::icon;
 use crate::format::{day, error_text, exact_time, file_name, short_hash};
 use crate::i18n::t;
 use crate::session::{Screen, Session, SessionEvent};
-use crate::theme::{ActivePalette, RADIUS, RADIUS_COVER, mono};
+use crate::theme::{ActivePalette, Height, RADIUS, RADIUS_COVER, mono};
 use crate::tr;
 use crate::ui::{
     Form, Tone, badge, code, empty_state, hint, loading, pill, small_icon_button, small_pill,
@@ -24,7 +24,7 @@ use crate::ui::{
 use crate::work::Work;
 
 /// The frame of a screen that covers the window.
-fn cover(cx: &App) -> Div {
+pub(super) fn cover(cx: &App) -> Div {
     let p = *cx.palette();
     v_flex()
         .size_full()
@@ -34,7 +34,7 @@ fn cover(cx: &App) -> Div {
         .border_1()
         .border_color(p.border_subtle)
         .bg(p.surface_shell)
-        .shadow_lg()
+        .shadow(p.shadow(Height::High))
 }
 
 /// The bar of a comparison, with the button that closes it.
