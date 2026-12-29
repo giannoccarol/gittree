@@ -1,3 +1,13 @@
+## [2.0.1](https://github.com/giannoccarol/gittree/compare/v2.0.0...v2.0.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **macos:** center the window buttons in the header ([a766007](https://github.com/giannoccarol/gittree/commit/a766007918a00cfcedf46304eb9cdf44b4fcf4a5))
+* **ui:** bring back the menus, the pointer and the busy branch of 1.x ([4159f53](https://github.com/giannoccarol/gittree/commit/4159f53267560964c3db7d4245b476b38543533e))
+* **ui:** keep what is written and start nothing by accident ([52fe505](https://github.com/giannoccarol/gittree/commit/52fe5054bee474bf3da23a01c61df26df7afa2a6))
+* **windows:** let the tabs and the buttons of the header take their clicks ([651649b](https://github.com/giannoccarol/gittree/commit/651649bf72d7abfa46fe07eef2b14324c9fbce45))
+
 # [2.0.0](https://github.com/giannoccarol/gittree/compare/v1.2.0...v2.0.0) (2026-12-29)
 
 
