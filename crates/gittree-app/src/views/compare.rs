@@ -8,7 +8,6 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
-use std::time::Duration;
 
 use super::diff_view::DiffView;
 use super::menus;
@@ -18,7 +17,7 @@ use crate::i18n::t;
 use crate::session::{Screen, Session, SessionEvent};
 use crate::theme::{ActivePalette, Height, RADIUS, RADIUS_COVER, RADIUS_SMALL, mono};
 use crate::tr;
-use crate::ui::motion::mix;
+use crate::ui::motion::{self, mix};
 use crate::ui::{
     Form, Tone, badge, code, empty_state, enter_in, hint, icon_pill, loading, pill, reacting,
     small_pill, title_block, toast, toast_error,
@@ -41,12 +40,7 @@ pub(super) fn cover(cx: &App) -> Div {
 
 /// What stands in the place of a content comes up while it appears.
 pub(super) fn appearing(id: &'static str, content: Div) -> impl IntoElement {
-    enter_in(
-        Duration::from_millis(420),
-        id,
-        point(px(0.), px(12.)),
-        content,
-    )
+    enter_in(motion::SLOW, id, point(px(0.), px(12.)), content)
 }
 
 /// The bar of a comparison, with the button that closes it.
@@ -202,8 +196,7 @@ impl Render for CompareBranches {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let Some(result) = &self.result else {
-            let wait = loading(t("common.loading"), cx);
-            return cover(cx).child(appearing("loading", wait));
+            return cover(cx).child(loading(t("common.loading"), cx));
         };
         let title = h_flex()
             .gap(px(8.))
@@ -306,8 +299,7 @@ impl Render for CompareMatrix {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let Some(cells) = &self.cells else {
-            let wait = loading(t("common.loading"), cx);
-            return cover(cx).child(appearing("loading", wait));
+            return cover(cx).child(loading(t("common.loading"), cx));
         };
         // Like a table: each column takes room by the length of its name.
         let widths: Vec<f32> = self
@@ -568,8 +560,7 @@ impl Render for CompareCommits {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let Some(result) = &self.result else {
-            let wait = loading(t("commitCompare.loading"), cx);
-            return cover(cx).child(appearing("loading", wait));
+            return cover(cx).child(loading(t("commitCompare.loading"), cx));
         };
         let hash = |hash: &str| hash.get(..8).unwrap_or(hash).to_owned();
         let title = h_flex()
@@ -758,8 +749,7 @@ impl Render for Reflog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let Some(entries) = &self.entries else {
-            let wait = loading(t("common.loading"), cx);
-            return cover(cx).child(appearing("loading", wait));
+            return cover(cx).child(loading(t("common.loading"), cx));
         };
         let wide = window.viewport_size().width > px(720.);
         let body = div().id("reflog-area").flex_1().min_h_0().p(px(12.));

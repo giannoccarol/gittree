@@ -1637,12 +1637,13 @@ impl Conflicts {
         )
     }
 
+    /// One of the versions, with the places of the conflicts in it and the
+    /// chosen one.
     fn pane(
         &self,
         id: &'static str,
         version: &Version,
-        places: Vec<Option<Range<usize>>>,
-        active: Option<usize>,
+        (places, active): (Vec<Option<Range<usize>>>, Option<usize>),
         scroll: &UniformListScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1948,8 +1949,7 @@ impl Conflicts {
         let incoming = self.pane(
             "incoming-version",
             &open.incoming,
-            left(&open.incoming_places),
-            active,
+            (left(&open.incoming_places), active),
             &self.incoming_scroll,
             window,
             cx,
@@ -1957,8 +1957,7 @@ impl Conflicts {
         let current = self.pane(
             "current-version",
             &open.current,
-            left(&open.current_places),
-            active,
+            (left(&open.current_places), active),
             &self.current_scroll,
             window,
             cx,
@@ -2082,8 +2081,7 @@ impl Conflicts {
                     this.child(div().h(height).child(self.pane(
                         "base-version",
                         &open.base,
-                        Vec::new(),
-                        None,
+                        (Vec::new(), None),
                         &scroll,
                         window,
                         cx,
