@@ -12,7 +12,7 @@ pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip};
 pub use menu::{
     MENU_REM, WithRem, blocked_choice, danger_item, menu_choice, menu_icon, menu_item, menu_open,
-    menu_words, note_menu,
+    menu_words, note_menu, noted_item,
 };
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;

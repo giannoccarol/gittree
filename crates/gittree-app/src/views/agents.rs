@@ -228,7 +228,7 @@ fn worktree_menu(menu: PopupMenu, place: &Place, enabled: bool, cx: &App) -> Pop
         ))
     })
     .item(menu_item(
-        "terminal-window",
+        "terminal",
         t("agents.externalTerminal"),
         None,
         move |window, cx| {

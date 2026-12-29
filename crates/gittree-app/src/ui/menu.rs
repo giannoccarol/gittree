@@ -31,11 +31,16 @@ pub fn menu_icon(name: &'static str) -> Icon {
 }
 
 fn entry(label: SharedString, blocked: Option<SharedString>, danger: bool) -> PopupMenuItem {
-    let spoken = match &blocked {
+    let disabled = blocked.is_some();
+    noted(label, blocked, danger).disabled(disabled)
+}
+
+/// The note is what the row says under the pointer.
+fn noted(label: SharedString, note: Option<SharedString>, danger: bool) -> PopupMenuItem {
+    let spoken = match &note {
         Some(reason) => format!("{label}: {reason}").into(),
         None => label.clone(),
     };
-    let disabled = blocked.is_some();
     PopupMenuItem::element(move |_, cx: &mut App| {
         div()
             .id("entry")
@@ -46,13 +51,12 @@ fn entry(label: SharedString, blocked: Option<SharedString>, danger: bool) -> Po
             .text_size(px(12.))
             .truncate()
             .when(danger, |this| this.text_color(cx.palette().error_text))
-            .when_some(blocked.clone(), |this, reason| {
+            .when_some(note.clone(), |this, reason| {
                 this.tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
             })
             .child(label.clone())
     })
     .accessibility_label(spoken)
-    .disabled(disabled)
 }
 
 /// An entry of a menu. A disabled one explains why under the pointer.
@@ -63,6 +67,18 @@ pub fn menu_item(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> PopupMenuItem {
     entry(label.into(), blocked, false)
+        .icon(menu_icon(name))
+        .on_click(move |_, window, cx| on_click(window, cx))
+}
+
+/// An entry that can be chosen, with a note under the pointer.
+pub fn noted_item(
+    name: &'static str,
+    label: impl Into<SharedString>,
+    note: Option<SharedString>,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
+    noted(label.into(), note, false)
         .icon(menu_icon(name))
         .on_click(move |_, window, cx| on_click(window, cx))
 }

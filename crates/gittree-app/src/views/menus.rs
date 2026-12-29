@@ -31,7 +31,9 @@ use crate::services::Services;
 use crate::session::{Screen, Session, SessionEvent, Target};
 use crate::theme::ActivePalette;
 use crate::tr;
-use crate::ui::{Form, Question, SmoothScroll, Tone, danger_item, menu_icon, menu_item, toast};
+use crate::ui::{
+    Form, Question, SmoothScroll, Tone, danger_item, menu_icon, menu_item, noted_item, toast,
+};
 use crate::work::Work;
 
 pub use super::dialogs::{new_branch, open_gitflow};
@@ -177,16 +179,18 @@ pub fn branch_menu(
             when(branch.current, "branchMenu.alreadyCurrent").or_else(|| pending.clone()),
             checkout,
         ))
-        .item(menu_item(
-            "git-merge",
-            tr!(
+        .item({
+            let label = tr!(
                 "branchMenu.mergeIntoCurrent",
                 branch = name,
                 target = target
-            ),
-            same.clone().or_else(|| pending.clone()),
-            merge,
-        ))
+            );
+            // The merge can be looked at, but it needs a clean working tree.
+            match same.clone().or_else(|| pending.clone()) {
+                Some(reason) => menu_item("git-merge", label, Some(reason), merge),
+                None => noted_item("git-merge", label, dirty.clone(), merge),
+            }
+        })
         .item(menu_item(
             "git-branch",
             tr!("branchMenu.rebaseOnto", branch = name),
@@ -344,7 +348,6 @@ fn push_menu(
                         pending.clone(),
                         push,
                     ))
-                    .separator()
                 }
                 None => menu,
             };
@@ -503,7 +506,7 @@ pub fn choose_folder(
 
 fn new_worktree(base: String, window: &mut Window, cx: &mut App) {
     choose_folder(window, cx, move |directory, window, cx| {
-        Form::new(t("branchMenu.newWorktree"))
+        Form::new(t("branchMenu.worktreeBranch"))
             .choice(
                 "mode",
                 t("agents.branchMode"),
@@ -726,7 +729,6 @@ fn commit_entries(
                 on_first(explain_commit),
             ))
         })
-        .separator()
         .item(menu_item(
             "tag",
             t("commitMenu.createTag"),
@@ -744,8 +746,7 @@ fn commit_entries(
             t("commitMenu.checkoutFile"),
             single("commitMenu.checkoutFileSingle"),
             on_first(dialogs::checkout_file),
-        ))
-        .separator();
+        ));
     let entry = |name,
                  label,
                  action: CommitAction,
