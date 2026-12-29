@@ -251,6 +251,10 @@ impl Preferences {
         self.repositories.get(path).cloned().unwrap_or_default()
     }
 
+    pub fn is_pinned(&self, path: &Path) -> bool {
+        self.repositories.get(path).is_some_and(|it| it.pinned)
+    }
+
     pub fn update_repository(
         path: &Path,
         cx: &mut App,

@@ -19,7 +19,7 @@ use super::inspector::Inspector;
 use super::merge::Merge;
 use super::pull_requests::PullRequests;
 use super::sidebar::Sidebar;
-use super::tabs;
+use super::tabs::Tabs;
 use crate::assets::icon;
 use crate::frame;
 use crate::i18n::{self, t};
@@ -168,6 +168,7 @@ impl Render for Resize {
 
 pub struct Shell {
     session: Entity<Session>,
+    tabs: Entity<Tabs>,
     sidebar: Entity<Sidebar>,
     history: Entity<History>,
     changes: Entity<Changes>,
@@ -237,6 +238,7 @@ impl Shell {
             let inspector = cx.new(|cx| Inspector::new(history.clone(), window, cx));
             Self {
                 drawer: cx.new(AgentDrawer::new),
+                tabs: cx.new(|cx| Tabs::new(window, cx)),
                 sidebar: cx.new(|cx| Sidebar::new(window, cx)),
                 changes: cx.new(|cx| Changes::new(window, cx)),
                 inspector,
@@ -372,7 +374,7 @@ impl Shell {
                     .h_full()
                     .gap(px(8.))
                     .when(!cfg!(target_os = "macos"), |this| this.pl(px(4.)))
-                    .child(tabs::render(&self.session, cx)),
+                    .child(self.tabs.clone()),
             )
             .child(
                 h_flex()

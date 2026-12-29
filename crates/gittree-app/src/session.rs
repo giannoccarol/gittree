@@ -8,12 +8,13 @@ use gittree_core::{Error, Result};
 use gittree_services::hosting::PullRequest;
 use gittree_services::registry::RepositoryEntry;
 use gittree_services::updates::UpdateState;
+use gittree_services::workspace::Added;
 use gpui::prelude::*;
 use gpui::{App, Context, Entity, EventEmitter, Global, SharedString, Window};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::format::split_remote;
 use crate::i18n::t;
@@ -23,6 +24,11 @@ use crate::tr;
 use crate::ui::{Tone, toast, toast_error};
 use crate::views::pull_requests::Hosted;
 use crate::work::Work;
+
+/// Tabs next to each other; the others are in a menu.
+pub const VISIBLE_TABS: usize = 4;
+/// Time between two reads of what every tab has to push and to pull.
+const SYNC_TIME: Duration = Duration::from_secs(60);
 
 /// What fills the window under the toolbar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +91,7 @@ pub struct Sync {
 }
 
 pub struct Session {
+    /// In the order of their tabs: the pinned ones come first.
     pub entries: Vec<RepositoryEntry>,
     pub repository: Option<Arc<Repository>>,
     pub branches: BranchList,
@@ -101,6 +108,8 @@ pub struct Session {
     /// Id of the agent session under the main view.
     pub drawer: Option<String>,
     pub sync: HashMap<PathBuf, Sync>,
+    /// When all of them were read.
+    synced: Option<Instant>,
     pub loaded: bool,
     pub running: Option<(PathBuf, RemoteAction)>,
     /// The branch that is being checked out, until the repository is read again.
@@ -156,13 +165,16 @@ impl Session {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 if window.is_window_active() && this.repository.is_some() {
                     this.refresh(None, window, cx);
+                    if this.synced.is_none_or(|last| last.elapsed() >= SYNC_TIME) {
+                        this.refresh_sync(window, cx);
+                    }
                 }
             })
             .detach();
             Self::watch(window, cx);
             let services = Services::get(cx);
             Self {
-                entries: services.workspace.entries(),
+                entries: tabs(cx),
                 repository: None,
                 branches: empty_branches(),
                 status: None,
@@ -175,6 +187,7 @@ impl Session {
                 show_agents: false,
                 drawer: None,
                 sync: HashMap::new(),
+                synced: None,
                 loaded: false,
                 running: None,
                 switching: None,
@@ -252,7 +265,7 @@ impl Session {
         let opened = workspace
             .activate(path)
             .and_then(|()| workspace.repository(path));
-        self.entries = workspace.entries();
+        self.entries = tabs(cx);
         match opened {
             Ok(repository) => self.show(Some(repository), window, cx),
             Err(error) => toast_error(&error, window, cx),
@@ -303,39 +316,49 @@ impl Session {
         }
     }
 
-    /// Adds repositories to the workspace and opens the last one.
+    /// Adds a repository to the workspace and opens it.
     pub fn add(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.admit(paths, window, cx, |added, window, cx| {
+            if !added.failed.is_empty() {
+                toast(Tone::Error, t("feedback.notRepo"), window, cx);
+            }
+        });
+    }
+
+    /// Adds what a search found, says how it went and opens the first new one.
+    pub fn import(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.admit(paths, window, cx, |added, window, cx| {
+            let (count, failed) = (added.repositories.len(), added.failed.len());
+            if failed > 0 {
+                let text = tr!("discovery.partialFailure", count = failed);
+                toast(Tone::Warning, text, window, cx);
+            } else {
+                let text = tr!("discovery.imported", count = count);
+                toast(Tone::Success, text, window, cx);
+            }
+        });
+    }
+
+    fn admit(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        report: impl FnOnce(&Added, &mut Window, &mut App) + 'static,
+    ) {
         let workspace = Services::get(cx).workspace.clone();
         cx.work(
             window,
             move || workspace.add(&paths),
             |this, added, window, cx| match added {
                 Ok(added) => {
-                    let failed = added.failed.len();
-                    this.entries = Services::get(cx).workspace.entries();
-                    match added.repositories.last() {
-                        Some(path) => {
-                            if added.repositories.len() > 1 {
-                                let count = added.repositories.len();
-                                toast(
-                                    Tone::Success,
-                                    tr!("discovery.imported", count = count),
-                                    window,
-                                    cx,
-                                );
-                            }
-                            let path = path.clone();
-                            this.open(&path, window, cx);
-                            this.refresh_sync(window, cx);
-                        }
-                        None if failed == 1 => {
-                            toast(Tone::Error, t("feedback.notRepo"), window, cx)
-                        }
-                        None => {}
-                    }
-                    if failed > 1 {
-                        let text = tr!("discovery.partialFailure", count = failed);
-                        toast(Tone::Warning, text, window, cx);
+                    this.entries = tabs(cx);
+                    // Adding them made one active.
+                    let active = Services::get(cx).workspace.active();
+                    report(&added, window, cx);
+                    if let Some(entry) = active.filter(|_| !added.repositories.is_empty()) {
+                        this.open(&entry.path, window, cx);
+                        this.refresh_sync(window, cx);
                     }
                     cx.notify();
                 }
@@ -349,7 +372,11 @@ impl Session {
         if let Err(error) = workspace.remove(path) {
             toast_error(&error, window, cx);
         }
-        self.entries = workspace.entries();
+        self.sync.remove(path);
+        if Preferences::get(cx).is_pinned(path) {
+            Preferences::update_repository(path, cx, |it| it.pinned = false);
+        }
+        self.entries = tabs(cx);
         if self.path() == Some(path) {
             match workspace.active().or_else(|| self.entries.first().cloned()) {
                 Some(entry) => self.open(&entry.path, window, cx),
@@ -359,12 +386,54 @@ impl Session {
         cx.notify();
     }
 
-    pub fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        let workspace = &Services::get(cx).workspace;
-        if let Err(error) = workspace.reorder(from, to) {
-            log::warn!("Could not reorder the repositories: {error}");
+    /// Opens the repository of a tab, or reads it again when it is open. One
+    /// from the menu takes the place of the last tab next to the others.
+    pub fn select_tab(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.path() == Some(path) {
+            self.refresh(None, window, cx);
+            return self.refresh_sync(window, cx);
         }
-        self.entries = workspace.entries();
+        let place = self.entries.iter().position(|entry| entry.path == path);
+        if place.is_some_and(|place| place >= VISIBLE_TABS) {
+            let last = self.entries[VISIBLE_TABS - 1].path.clone();
+            self.move_tab(path, &last, false, cx);
+        }
+        self.open(path, window, cx);
+    }
+
+    /// Puts a tab before or after another one. The pinned tabs and the others
+    /// stay apart.
+    pub fn move_tab(&mut self, path: &Path, target: &Path, after: bool, cx: &mut Context<Self>) {
+        let preferences = Preferences::get(cx);
+        if path == target || preferences.is_pinned(path) != preferences.is_pinned(target) {
+            return;
+        }
+        let place = |entries: &[RepositoryEntry], path: &Path| {
+            entries.iter().position(|entry| entry.path == path)
+        };
+        let Some(from) = place(&self.entries, path) else {
+            return;
+        };
+        let entry = self.entries.remove(from);
+        let to = place(&self.entries, target).map_or(from, |to| to + usize::from(after));
+        self.entries.insert(to, entry);
+        self.keep_tabs(cx);
+    }
+
+    pub fn pin_tab(&mut self, path: &Path, cx: &mut Context<Self>) {
+        Preferences::update_repository(path, cx, |it| it.pinned = !it.pinned);
+        let preferences = Preferences::get(cx);
+        self.entries
+            .sort_by_key(|entry| !preferences.is_pinned(&entry.path));
+        self.keep_tabs(cx);
+    }
+
+    /// The next start finds the tabs in this order.
+    fn keep_tabs(&mut self, cx: &mut Context<Self>) {
+        let order: Vec<_> = self.entries.iter().map(|it| it.path.clone()).collect();
+        if let Err(error) = Services::get(cx).workspace.arrange(&order) {
+            log::warn!("Could not keep the order of the tabs: {error}");
+        }
         cx.notify();
     }
 
@@ -489,6 +558,7 @@ impl Session {
 
     /// Ahead and behind of all tabs.
     pub fn refresh_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.synced = Some(Instant::now());
         let workspace = Services::get(cx).workspace.clone();
         let paths: Vec<PathBuf> = self
             .entries
@@ -837,6 +907,14 @@ pub fn operation_name(operation: &OperationState) -> &'static str {
         OperationKind::Rebase => "Rebase",
         OperationKind::CherryPick => "Cherry-pick",
     }
+}
+
+/// The repositories in the order of their tabs.
+fn tabs(cx: &App) -> Vec<RepositoryEntry> {
+    let mut entries = Services::get(cx).workspace.entries();
+    let preferences = Preferences::get(cx);
+    entries.sort_by_key(|entry| !preferences.is_pinned(&entry.path));
+    entries
 }
 
 fn sync_of(status: &Status) -> Sync {
