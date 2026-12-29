@@ -25,9 +25,9 @@ use crate::session::{Session, SessionEvent};
 use crate::theme::{ActivePalette, mono};
 use crate::tr;
 use crate::ui::{
-    MENU_REM, Question, Tone, WithRem, badge, caret, counter, danger_item, empty_state, eyebrow,
-    icon_button, list_row, menu_item, menu_open, note_menu, search_field, small_icon_button,
-    small_pill, title_block, toast, turning,
+    MENU_REM, Question, Tone, Translated, WithRem, badge, caret, counter, danger_item, empty_state,
+    eyebrow, icon_button, list_row, menu_item, menu_open, note_menu, search_field,
+    small_icon_button, small_pill, title_block, toast, turning,
 };
 
 /// With the gap under it.
@@ -76,7 +76,8 @@ impl Sidebar {
             }
         })
         .detach();
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("sidebar.filter")));
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).translated("sidebar.filter", window, cx));
         cx.subscribe(&filter, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 this.rebuild(cx);

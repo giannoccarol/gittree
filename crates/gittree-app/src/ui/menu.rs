@@ -90,6 +90,11 @@ pub fn menu_choice(label: impl Into<SharedString>, chosen: bool) -> PopupMenuIte
         .checked(chosen)
 }
 
+/// A value that cannot be chosen. It explains why under the pointer.
+pub fn blocked_choice(label: SharedString, reason: SharedString) -> PopupMenuItem {
+    entry(label, Some(reason), false).icon(placed(Icon::empty()))
+}
+
 /// Whether a menu opened with the right button is on the screen.
 struct MenuOpen(bool);
 

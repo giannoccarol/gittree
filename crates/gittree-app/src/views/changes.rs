@@ -24,8 +24,8 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Question, Tone, badge, checkbox, empty_state, eyebrow, list_row, notice,
-    panel, pill, primary, small_icon_button, small_pill, toast, toast_error, with_height,
+    Disableable, Form, Question, Tone, Translated, badge, checkbox, empty_state, eyebrow, list_row,
+    notice, panel, pill, primary, small_icon_button, small_pill, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -87,11 +87,12 @@ impl Changes {
         )
         .detach();
         let input = |key: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(t(key)))
+            cx.new(|cx| InputState::new(window, cx).translated(key, window, cx))
         };
         let summary = input("changes.summaryPlaceholder", window, cx);
-        let body =
-            cx.new(|cx| TextareaState::new(window, cx).placeholder(t("changes.bodyPlaceholder")));
+        let body = cx.new(|cx| {
+            TextareaState::new(window, cx).translated("changes.bodyPlaceholder", window, cx)
+        });
         cx.subscribe_in(
             &summary,
             window,

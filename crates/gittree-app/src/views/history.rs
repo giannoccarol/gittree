@@ -28,7 +28,7 @@ use crate::i18n::t;
 use crate::preferences::{ColumnWidths, HistoryFilters, HistorySort, Preferences, RefFilter};
 use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, mono};
-use crate::ui::{dropdown, empty_state, hint, icon_button, loading, search_field};
+use crate::ui::{Translated, dropdown, empty_state, hint, icon_button, loading, search_field};
 use crate::work::Work;
 
 const PAGE: usize = 500;
@@ -151,8 +151,9 @@ impl History {
             },
         )
         .detach();
-        let query =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t("history.filterPlaceholder")));
+        let query = cx.new(|cx| {
+            InputState::new(window, cx).translated("history.filterPlaceholder", window, cx)
+        });
         cx.subscribe_in(
             &query,
             window,
