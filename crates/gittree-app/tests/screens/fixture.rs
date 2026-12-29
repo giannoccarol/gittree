@@ -1,0 +1,336 @@
+//! A repository, a window and the way to photograph it.
+
+use crate::github::GitHub;
+use gittree_app::app;
+use gittree_app::assets::Assets;
+use gittree_app::preferences::Preferences;
+use gittree_app::services::{Folders, ServiceEvent, Services};
+use gittree_app::{i18n, theme, views::shell::Shell};
+use gittree_services::vault::KeyStore;
+use gpui::{
+    AnyWindowHandle, App, AppContext, HeadlessAppContext, InputEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollDelta, ScrollEvent,
+    Window, point, px, size,
+};
+use gpui_component::{Root, WindowExt};
+use image::RgbaImage;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+
+pub struct Stage {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    events: Receiver<ServiceEvent>,
+    folder: TempDir,
+    pub github: GitHub,
+    _turn: MutexGuard<'static, ()>,
+}
+
+#[derive(Default)]
+struct Keys(Mutex<Option<Vec<u8>>>);
+
+impl KeyStore for Keys {
+    fn load(&self) -> gittree_core::Result<Option<Vec<u8>>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn store(&self, key: &[u8]) -> gittree_core::Result<()> {
+        *self.0.lock().unwrap() = Some(key.to_vec());
+        Ok(())
+    }
+}
+
+pub fn git(directory: &Path, arguments: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(directory)
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=GitTree Tests",
+            "-c",
+            "user.email=tests@example.com",
+        ])
+        .args(arguments)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_AUTHOR_DATE", "2026-08-11T15:58:00Z")
+        .env("GIT_COMMITTER_DATE", "2026-08-11T15:58:00Z")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{arguments:?}: {output:?}");
+}
+
+/// A merge, two branches that change the same lines, a stash, and changes in
+/// and out of the index.
+fn repository(parent: &Path) -> PathBuf {
+    let path = parent.join("repo");
+    std::fs::create_dir_all(path.join("src")).unwrap();
+    std::fs::create_dir_all(path.join("docs")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(path.join(name), text).unwrap();
+    let commit = |message: &str| {
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-q", "-m", message]);
+    };
+    let theme = |primary: &str, accent: &str| {
+        let text = format!(
+            "export const colors = {{\n  primary: \"{primary}\",\n  accent: \"{accent}\",\n}};\n\n\
+             export function pick(name) {{\n  return colors[name];\n}}\n"
+        );
+        std::fs::write(path.join("src/theme.js"), text).unwrap();
+    };
+    git(&path, &["init", "-q", "-b", "main"]);
+    git(&path, &["config", "user.name", "GitTree Tests"]);
+    git(&path, &["config", "user.email", "tests@example.com"]);
+    git(&path, &["config", "commit.gpgsign", "false"]);
+    write("README.md", "# GitTree\n\nA focused Git client.\n");
+    theme("blue", "red");
+    commit("Initial fixture commit");
+    git(&path, &["tag", "v0.1.0"]);
+    git(&path, &["branch", "feature/known-branch"]);
+    git(&path, &["switch", "-q", "-c", "feature/fluid-workspace"]);
+    write("src/workspace.js", "module.exports = { fluid: true };\n");
+    commit("Make repository switching feel instant");
+    git(&path, &["switch", "-q", "main"]);
+    write(
+        "docs/PERFORMANCE.md",
+        "# Performance\n\nMeasure before optimizing.\n",
+    );
+    commit("Document performance budgets");
+    let message = "Merge fluid workspace improvements";
+    git(
+        &path,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            message,
+            "feature/fluid-workspace",
+        ],
+    );
+    git(&path, &["switch", "-q", "-c", "feature/palette"]);
+    theme("teal", "orange");
+    commit("Use the new palette");
+    git(&path, &["switch", "-q", "main"]);
+    theme("navy", "crimson");
+    write(
+        "src/history.js",
+        "module.exports = { virtualized: true };\n",
+    );
+    commit("Keep large histories responsive");
+    write("notes.txt", "note\n");
+    git(&path, &["add", "notes.txt"]);
+    git(&path, &["stash", "-q", "-m", "Notes for later"]);
+    write(
+        "README.md",
+        "# GitTree\n\nA focused and responsive Git client.\n\nFor large histories.\n",
+    );
+    write("dirty.txt", "known working tree change\n");
+    write("src/staged.js", "staged\n");
+    git(&path, &["add", "src/staged.js"]);
+    path
+}
+
+/// Stands for the program of an agent: writes and waits.
+#[cfg(unix)]
+fn agent(folder: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = folder.join("agent.sh");
+    let script = "#!/bin/sh\nprintf '\\033[1;32m✔\\033[0m Reading \\033[36msrc/theme.js\\033[0m\\r\\n'\n\
+                  printf '\\033[33m●\\033[0m Changing the colors \\033[7m 42%% \\033[0m\\r\\n> '\nexec cat\n";
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Languages and fonts belong to the process, so windows take turns.
+static TURN: Mutex<()> = Mutex::new(());
+
+impl Stage {
+    pub fn new() -> Self {
+        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = TempDir::new().unwrap();
+        let path = repository(folder.path());
+        let data = folder.path().join("data");
+        let folders = Folders {
+            cache: folder.path().join("cache"),
+            data,
+        };
+        let mut cx = HeadlessAppContext::with_platform(
+            gpui_platform::bench_text_system(),
+            Arc::new(Assets),
+            gpui_platform::current_headless_renderer,
+        );
+        cx.allow_parking();
+        let (sender, events) = channel();
+        let github = GitHub::default();
+        let provider = github.clone();
+        let program = agent(folder.path());
+        cx.update(|cx| {
+            let program = move |_| Some(program.clone());
+            let notify = move |event| drop(sender.send(event));
+            let http = Arc::new(github.clone());
+            let services = Services::new(folders.clone(), Keys::default(), http, program, notify);
+            services.workspace.add(&[path]).unwrap();
+            services.agents.set_enabled(true).unwrap();
+            cx.set_global(services);
+            let mut preferences = Preferences::load(folders.data.join("preferences.json"));
+            preferences.language = Some(gittree_app::preferences::LanguageCode::English);
+            cx.set_global(preferences);
+            app::prepare(cx);
+            // Without a display nothing asks for the frames of an animation.
+            cx.set_reduce_motion(true);
+        });
+        let window = cx.open_window(size(px(1440.), px(900.)), |window, cx| {
+            let shell = Shell::create(window, cx);
+            cx.new(|cx| Root::new(shell, window, cx))
+        });
+        let window = window.unwrap().into();
+        let mut stage = Self {
+            cx,
+            window,
+            events,
+            folder,
+            github: provider,
+            _turn: turn,
+        };
+        stage.settle();
+        stage
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.folder.path().join("repo")
+    }
+
+    /// Waits for the work on other threads: nothing new for a while.
+    pub fn settle(&mut self) {
+        let end = Instant::now() + Duration::from_millis(700);
+        while Instant::now() < end {
+            self.cx.run_until_parked();
+            while let Ok(event) = self.events.try_recv() {
+                let window = self.window;
+                let deliver =
+                    |_, window: &mut Window, cx: &mut App| app::service_event(event, window, cx);
+                self.cx.update_window(window, deliver).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.cx.advance_clock(Duration::from_millis(600));
+        self.cx.run_until_parked();
+    }
+
+    pub fn window<R>(&mut self, action: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let result = self
+            .cx
+            .update_window(self.window, |_, window, cx| action(window, cx));
+        self.settle();
+        result.unwrap()
+    }
+
+    pub fn preferences(&mut self, change: impl FnOnce(&mut Preferences)) {
+        self.window(|_, cx| {
+            Preferences::update(cx, change);
+            theme::apply(cx);
+            let language = Preferences::get(cx).language();
+            i18n::set_language(language, cx);
+            cx.refresh_windows();
+        });
+    }
+
+    /// Presses keys as the user would.
+    pub fn key(&mut self, keys: &'static str) {
+        let key = Keystroke::parse(keys).unwrap();
+        self.window(|window, cx| {
+            window.dispatch_keystroke(key.clone(), cx);
+            window.dispatch_event(KeyUpEvent { keystroke: key }.to_platform_input(), cx);
+        });
+    }
+
+    /// Writes in the field that has the focus.
+    pub fn write(&mut self, text: &'static str) {
+        self.window(|window, cx| {
+            for character in text.chars() {
+                let key = if character == ' ' {
+                    "space".to_owned()
+                } else {
+                    character.to_string()
+                };
+                let key_char = Some(character.to_string());
+                let key = Keystroke {
+                    modifiers: Modifiers::default(),
+                    key,
+                    key_char,
+                };
+                window.dispatch_keystroke(key, cx);
+            }
+        });
+    }
+
+    /// Turns the wheel down over a point.
+    pub fn wheel(&mut self, x: f32, y: f32, notches: f32) {
+        self.window(|window, cx| {
+            let event = ScrollEvent {
+                position: point(px(x), px(y)),
+                delta: ScrollDelta::Lines(point(0., -3. * notches)),
+                ..ScrollEvent::default()
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+    }
+
+    /// Clicks where a picture 1440 points wide shows something.
+    pub fn click(&mut self, x: f32, y: f32) {
+        let (button, position) = (MouseButton::Left, point(px(x), px(y)));
+        let modifiers = Modifiers::default();
+        self.window(|window, cx| {
+            let moved = MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers,
+            };
+            window.dispatch_event(moved.to_platform_input(), cx);
+            let (click_count, first_mouse) = (1, false);
+            let down = MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+                first_mouse,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            let up = MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+    }
+
+    pub fn close_dialogs(&mut self) {
+        self.window(|window, cx| window.close_all_dialogs(cx));
+    }
+
+    pub fn shot(&mut self, name: &str) -> RgbaImage {
+        self.settle();
+        let image = self.cx.capture_screenshot(self.window).unwrap();
+        // Something was drawn: more than a few colors.
+        let colors: std::collections::HashSet<_> = image.pixels().map(|pixel| pixel.0).collect();
+        assert!(
+            colors.len() > 40,
+            "{name} is empty: {} colors",
+            colors.len()
+        );
+        if let Some(folder) = std::env::var_os("GITTREE_SCREENSHOTS") {
+            std::fs::create_dir_all(&folder).unwrap();
+            image
+                .save(Path::new(&folder).join(format!("{name}.png")))
+                .unwrap();
+        }
+        image
+    }
+}

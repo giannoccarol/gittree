@@ -1,0 +1,1843 @@
+//! The conflict resolver: every file in conflict, both sides and the result.
+
+use gittree_core::git::conflict::{ConflictBlock, has_unresolved_markers, parse_conflict_blocks};
+use gittree_core::git::{ConflictFile, OperationKind, OperationState, Repository, Resolution};
+use gittree_services::ai::AiText;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight,
+    ListHorizontalSizingBehavior, Pixels, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window, div, point, px, uniform_list,
+};
+use gpui_component::input::{
+    Editor, EditorState, InputEvent, InputState, LineDecoration, LineDecorationProvider, Spacer,
+    SpacerProvider, Undo,
+};
+use gpui_component::menu::DropdownMenu;
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{Disableable, h_flex, v_flex};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use super::merge::{Step, push_remote, stepper};
+use super::shell::RestoreInspector;
+use super::{agents, menus};
+use crate::assets::icon;
+use crate::format::{error_text, file_name};
+use crate::i18n::{language, t};
+use crate::preferences::Preferences;
+use crate::services::Services;
+use crate::session::{Screen, Session, operation_name};
+use crate::theme::{ActivePalette, Palette, RADIUS, mono};
+use crate::tr;
+use crate::ui::{
+    Question, Tone, badge, caret, code, empty_state, eyebrow, heading, icon_button, list_row,
+    loading, menu_item, pill, primary, search_field, secondary_text, small_icon_button, small_pill,
+    toast, toast_error,
+};
+use crate::work::Work;
+
+/// Height of a line, in the panes and in the editor.
+const LINE: Pixels = px(21.);
+/// Empty lines above the active conflict, for its buttons.
+const BAR_ROWS: usize = 2;
+
+/// What to keep of a conflict.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Choice {
+    Current,
+    Incoming,
+    Both,
+    Smart,
+}
+
+impl Choice {
+    fn text(self, block: &ConflictBlock) -> Option<String> {
+        match self {
+            Self::Current => Some(block.current.clone()),
+            Self::Incoming => Some(block.incoming.clone()),
+            Self::Smart => block.smart_combination.clone(),
+            Self::Both => {
+                let mut text = block.current.clone();
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                Some(text + &block.incoming)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Part {
+    Marker,
+    Current,
+    Base,
+    Incoming,
+}
+
+/// The parts of a conflict, line by line, from its first marker.
+fn parts(block: &ConflictBlock) -> Vec<Part> {
+    let mut parts = vec![Part::Marker];
+    let mut add = |part, text: &str| parts.extend(text.lines().map(|_| part));
+    add(Part::Current, &block.current);
+    if let Some(base) = &block.base {
+        add(Part::Marker, "|");
+        add(Part::Base, base);
+    }
+    add(Part::Marker, "=");
+    add(Part::Incoming, &block.incoming);
+    add(Part::Marker, ">");
+    parts
+}
+
+/// Where each conflict is in one of the two versions. The conflicts come in
+/// order, so each one is searched after the one before.
+fn places(text: &str, sides: impl Iterator<Item = String>) -> Vec<Option<Range<usize>>> {
+    let mut from = 0;
+    let place = |side: String| {
+        if side.is_empty() {
+            return None;
+        }
+        let start = from + text[from..].find(&side)?;
+        from = start + side.len();
+        let line = text[..start].matches('\n').count();
+        Some(line..line + side.lines().count())
+    };
+    sides.map(place).collect()
+}
+
+/// What the editor shows on top of the text.
+#[derive(Default)]
+struct Marks {
+    rows: Vec<(usize, Part)>,
+    /// First line of the active conflict.
+    active: Option<usize>,
+}
+
+struct Decorations(Rc<RefCell<Marks>>);
+
+impl LineDecorationProvider for Decorations {
+    fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        let p = cx.palette();
+        let marks = self.0.borrow();
+        let shown = marks.rows.iter().filter(|(row, _)| rows.contains(row));
+        let decorate = |&(row, part): &(usize, Part)| {
+            LineDecoration::new(row).with_background(match part {
+                Part::Marker => p.surface_active,
+                Part::Current => p.conflict_current_line,
+                Part::Base => p.conflict_base_line,
+                Part::Incoming => p.conflict_incoming_line,
+            })
+        };
+        shown.map(decorate).collect()
+    }
+}
+
+impl SpacerProvider for Decorations {
+    fn spacers(&self, lines: Range<usize>, _: &App) -> Vec<Spacer> {
+        let active = self.0.borrow().active.filter(|line| lines.contains(line));
+        active
+            .map(|line| Spacer::above(line, BAR_ROWS))
+            .into_iter()
+            .collect()
+    }
+}
+
+/// One version of the file, ready to be drawn.
+struct Version {
+    lines: Rc<Vec<SharedString>>,
+    longest: usize,
+}
+
+impl Version {
+    fn new(text: Option<&str>) -> Self {
+        let lines: Vec<SharedString> = text
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.replace('\t', "    ").into())
+            .collect();
+        let longest = (0..lines.len())
+            .max_by_key(|index: &usize| lines[*index].chars().count())
+            .unwrap_or_default();
+        Self {
+            lines: Rc::new(lines),
+            longest,
+        }
+    }
+}
+
+struct Open {
+    file: ConflictFile,
+    /// The conflicts left in the result.
+    blocks: Vec<ConflictBlock>,
+    active: usize,
+    /// The version chosen for a binary file.
+    side: Option<Choice>,
+    base: Version,
+    current: Version,
+    incoming: Version,
+    current_places: Vec<Option<Range<usize>>>,
+    incoming_places: Vec<Option<Range<usize>>>,
+}
+
+pub struct Conflicts {
+    session: Entity<Session>,
+    focus: FocusHandle,
+    filter: Entity<InputState>,
+    editor: Entity<EditorState>,
+    marks: Rc<RefCell<Marks>>,
+    /// Every file that had conflicts since the window was opened.
+    files: Vec<String>,
+    /// Conflicts left in each file, and whether it is binary.
+    counts: HashMap<String, (usize, bool)>,
+    open: Option<Open>,
+    loading: Option<String>,
+    /// An operation of Git is running.
+    busy: bool,
+    show_base: bool,
+    explaining: bool,
+    explanation: Option<(String, AiText)>,
+    incoming_scroll: UniformListScrollHandle,
+    current_scroll: UniformListScrollHandle,
+    /// Last position of the two panes, to move them together.
+    scrolled: gpui::Point<Pixels>,
+    _keys: Subscription,
+}
+
+impl Focusable for Conflicts {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Conflicts {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let session = Session::global(cx);
+        cx.observe_in(&session, window, |this, _, window, cx| {
+            this.follow(window, cx)
+        })
+        .detach();
+        let filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("conflicts.filterFiles")));
+        cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
+        let marks = Rc::new(RefCell::new(Marks::default()));
+        let editor = cx.new(|cx| {
+            let mut editor = EditorState::new(window, cx).soft_wrap(false);
+            editor.create_line_decorations_collection(Rc::new(Decorations(marks.clone())), cx);
+            editor.set_spacer_provider(Some(Rc::new(Decorations(marks.clone()))), cx);
+            editor
+        });
+        // The buttons over the text follow it when it scrolls.
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &editor,
+            window,
+            |this: &mut Self, _, event, window, cx| match event {
+                InputEvent::Change => this.read_blocks(cx),
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => this.mark_resolved(window, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        let this = cx.weak_entity();
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            let taken = this.update(cx, |this, cx| {
+                this.focus.contains_focused(window, cx) && this.key(&event.keystroke, window, cx)
+            });
+            if taken.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        });
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let mut this = Self {
+            session,
+            focus,
+            filter,
+            editor,
+            marks,
+            files: Vec::new(),
+            counts: HashMap::new(),
+            open: None,
+            loading: None,
+            busy: false,
+            show_base: false,
+            explaining: false,
+            explanation: None,
+            incoming_scroll: UniformListScrollHandle::new(),
+            current_scroll: UniformListScrollHandle::new(),
+            scrolled: point(px(0.), px(0.)),
+            _keys: keys,
+        };
+        this.follow(window, cx);
+        this
+    }
+
+    /// Whether closing the window would lose work.
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            open.side.is_some()
+                || (!open.file.binary && *self.editor.read(cx).value() != open.file.result)
+        })
+    }
+
+    fn remaining(&self, cx: &App) -> Vec<String> {
+        let operation = self.session.read(cx).operation.as_ref();
+        operation
+            .map(|operation| operation.conflicts.clone())
+            .unwrap_or_default()
+    }
+
+    fn key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let modifiers = key.modifiers;
+        if modifiers.alt && !modifiers.secondary(cx) && matches!(key.key.as_str(), "up" | "down") {
+            let active = self.open.as_ref().map_or(0, |open| open.active);
+            let next = if key.key == "up" {
+                active.checked_sub(1)
+            } else {
+                Some(active + 1)
+            };
+            if let Some(next) = next {
+                self.jump(next, window, cx);
+            }
+            return true;
+        }
+        let writing = self.editor.focus_handle(cx).is_focused(window)
+            || self.filter.focus_handle(cx).is_focused(window);
+        if writing || modifiers.modified() {
+            return false;
+        }
+        let choice = match key.key.as_str() {
+            "c" => Choice::Current,
+            "i" => Choice::Incoming,
+            "b" => Choice::Both,
+            _ => return false,
+        };
+        self.choose(choice, window, cx);
+        true
+    }
+
+    // --- Files ---------------------------------------------------------------
+
+    /// Follows the state of the repository: files can also be solved in
+    /// another program.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let remaining = self.remaining(cx);
+        let new: Vec<_> = remaining
+            .iter()
+            .filter(|path| !self.files.contains(path))
+            .cloned()
+            .collect();
+        self.files.extend(new.iter().cloned());
+        if !new.is_empty() {
+            self.count(new, window, cx);
+        }
+        let shown = self
+            .loading
+            .as_ref()
+            .or(self.open.as_ref().map(|open| &open.file.path));
+        if !shown.is_some_and(|path| remaining.contains(path)) {
+            match remaining.first().cloned() {
+                Some(path) => self.load(path, window, cx),
+                None => {
+                    self.open = None;
+                    self.loading = None;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn count(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.session.read(cx).repository.clone() else {
+            return;
+        };
+        let job = move || {
+            let read = |path: String| {
+                let file = repository.read_conflict(&path).ok()?;
+                Some((path, (file.blocks.len(), file.binary)))
+            };
+            paths.into_iter().filter_map(read).collect::<Vec<_>>()
+        };
+        cx.work(window, job, |this, counts, _, cx| {
+            let open = this.open.as_ref().map(|open| open.file.path.clone());
+            // The open file may have been changed here in the meantime.
+            this.counts.extend(
+                counts
+                    .into_iter()
+                    .filter(|(path, _)| Some(path) != open.as_ref()),
+            );
+            cx.notify();
+        });
+    }
+
+    fn load(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.session.read(cx).repository.clone() else {
+            return;
+        };
+        self.loading = Some(path.clone());
+        self.open = None;
+        self.explanation = None;
+        cx.notify();
+        let wanted = path.clone();
+        cx.work(
+            window,
+            move || repository.read_conflict(&path),
+            move |this, file, window, cx| {
+                if this.loading.as_ref() != Some(&wanted) {
+                    return;
+                }
+                this.loading = None;
+                match file {
+                    Ok(file) => this.show(file, window, cx),
+                    Err(error) => toast_error(&error, window, cx),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn show(&mut self, file: ConflictFile, window: &mut Window, cx: &mut Context<Self>) {
+        let place = |text: &Option<String>, side: fn(&ConflictBlock) -> &String| {
+            places(
+                text.as_deref().unwrap_or_default(),
+                file.blocks.iter().map(|it| side(it).clone()),
+            )
+        };
+        self.counts
+            .insert(file.path.clone(), (file.blocks.len(), file.binary));
+        self.open = Some(Open {
+            active: 0,
+            side: None,
+            base: Version::new(file.base.as_deref()),
+            current: Version::new(file.current.as_deref()),
+            incoming: Version::new(file.incoming.as_deref()),
+            current_places: place(&file.current, |block| &block.current),
+            incoming_places: place(&file.incoming, |block| &block.incoming),
+            blocks: Vec::new(),
+            file,
+        });
+        let text = self
+            .open
+            .as_ref()
+            .map(|open| open.file.result.clone())
+            .unwrap_or_default();
+        self.editor
+            .update(cx, |editor, cx| editor.set_value(text, window, cx));
+        self.read_blocks(cx);
+        self.jump(0, window, cx);
+    }
+
+    /// The conflicts are always those written in the result.
+    fn read_blocks(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).value();
+        let Some(open) = &mut self.open else { return };
+        open.blocks = parse_conflict_blocks(&text);
+        open.active = open.active.min(open.blocks.len().saturating_sub(1));
+        self.counts.insert(
+            open.file.path.clone(),
+            (open.blocks.len(), open.file.binary),
+        );
+        self.mark(cx);
+        cx.notify();
+    }
+
+    fn mark(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let rows = open.blocks.iter().flat_map(|block| {
+            let first = block.start_line - 1;
+            parts(block)
+                .into_iter()
+                .enumerate()
+                .map(move |(index, part)| (first + index, part))
+        });
+        *self.marks.borrow_mut() = Marks {
+            rows: rows.collect(),
+            active: open
+                .blocks
+                .get(open.active)
+                .map(|block| block.start_line - 1),
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.refresh_spacers(cx));
+    }
+
+    /// Asks before it leaves a result that was not saved.
+    fn select(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.file.path == path)
+        {
+            return;
+        }
+        if !self.is_dirty(cx) {
+            return self.load(path, window, cx);
+        }
+        let this = cx.weak_entity();
+        discard_question().ask(window, cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.load(path, window, cx));
+        });
+    }
+
+    /// Reads everything again from the disk.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let again = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let path = this.open.as_ref().map(|open| open.file.path.clone());
+            this.count(this.remaining(cx), window, cx);
+            if let Some(path) = path {
+                this.load(path, window, cx);
+            }
+            this.session
+                .update(cx, |session, cx| session.refresh(None, window, cx));
+            toast(Tone::Success, t("conflicts.refreshed"), window, cx);
+        };
+        if !self.is_dirty(cx) {
+            return again(self, window, cx);
+        }
+        let this = cx.weak_entity();
+        discard_question().ask(window, cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| again(this, window, cx));
+        });
+    }
+
+    // --- Conflicts of a file -------------------------------------------------
+
+    fn jump(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        let Some(block) = open.blocks.get(index) else {
+            return;
+        };
+        open.active = index;
+        let line = block.start_line - 1;
+        let shown = shown_block(open);
+        let places = [
+            (
+                &self.current_scroll,
+                shown.and_then(|it| open.current_places[it].clone()),
+            ),
+            (
+                &self.incoming_scroll,
+                shown.and_then(|it| open.incoming_places[it].clone()),
+            ),
+        ];
+        for (scroll, place) in places {
+            if let Some(place) = place {
+                scroll.scroll_to_item(place.start.saturating_sub(3), ScrollStrategy::Top);
+            }
+        }
+        self.mark(cx);
+        let y = LINE * line.saturating_sub(2) as f32;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_scroll_offset(point(px(0.), -y), cx)
+        });
+        // The buttons are placed on what is drawn, so once more after that.
+        cx.on_next_frame(window, |_, _, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn edit(
+        &mut self,
+        edits: Vec<(Range<usize>, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor
+            .update(cx, |editor, cx| editor.replace_ranges(edits, window, cx));
+        self.read_blocks(cx);
+        let active = self.open.as_ref().map_or(0, |open| open.active);
+        self.jump(active, window, cx);
+    }
+
+    fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else { return };
+        if open.file.binary {
+            if matches!(choice, Choice::Current | Choice::Incoming) {
+                open.side = Some(choice);
+                cx.notify();
+            }
+            return;
+        }
+        let Some(block) = open.blocks.get(open.active) else {
+            return;
+        };
+        if let Some(text) = choice.text(block) {
+            let range = block.start_offset..block.end_offset;
+            self.edit(vec![(range, text)], window, cx);
+        }
+    }
+
+    fn choose_all(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let edit = |block: &ConflictBlock| {
+            Some((block.start_offset..block.end_offset, choice.text(block)?))
+        };
+        let edits = open.blocks.iter().filter_map(edit).collect();
+        self.edit(edits, window, cx);
+    }
+
+    fn use_file(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let side = if choice == Choice::Current {
+            &open.file.current
+        } else {
+            &open.file.incoming
+        };
+        let text = side.clone().unwrap_or_default();
+        let all = 0..self.editor.read(cx).value().len();
+        self.edit(vec![(all, text)], window, cx);
+    }
+
+    fn can_mark(&self, cx: &App) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| match open.file.binary {
+                true => open.side.is_some(),
+                false => {
+                    open.blocks.is_empty() && !has_unresolved_markers(&self.editor.read(cx).value())
+                }
+            })
+    }
+
+    fn mark_resolved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        if !self.can_mark(cx) {
+            return toast(Tone::Warning, t("conflicts.unresolvedWarning"), window, cx);
+        }
+        let this = cx.weak_entity();
+        Question {
+            title: t("conflicts.markResolved"),
+            message: t("conflicts.markResolvedConfirm"),
+            action: t("common.continue"),
+            danger: false,
+        }
+        .ask(window, cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.save(window, cx));
+        });
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.session.read(cx).repository.clone() else {
+            return;
+        };
+        let Some(open) = &self.open else { return };
+        let (path, snapshot, side) = (
+            open.file.path.clone(),
+            open.file.snapshot.clone(),
+            open.side,
+        );
+        let mut text = self.editor.read(cx).value().to_string();
+        // The two versions decide whether the file ends with a new line.
+        let ends = |side: &Option<String>| side.as_ref().is_some_and(|side| side.ends_with('\n'));
+        if !text.is_empty() && !text.ends_with('\n') && ends(&open.file.current) {
+            text.push_str(if open.file.crlf { "\r\n" } else { "\n" });
+        }
+        self.busy = true;
+        cx.notify();
+        let saved = path.clone();
+        let job = move || {
+            let resolution = match side {
+                Some(Choice::Current) => Resolution::Current,
+                Some(_) => Resolution::Incoming,
+                None => Resolution::Manual(&text),
+            };
+            repository.resolve_conflict(&path, &snapshot, resolution)
+        };
+        cx.work(window, job, move |this, state, window, cx| {
+            this.busy = false;
+            match state {
+                Ok(state) => {
+                    let left = state.as_ref().map_or(0, |state| state.conflicts.len());
+                    let text = match left {
+                        0 => t("conflicts.allFilesResolved"),
+                        _ => {
+                            let name = file_name(&saved);
+                            tr!("conflicts.fileResolvedToast", file = name, remaining = left)
+                        }
+                    };
+                    toast(Tone::Success, text, window, cx);
+                    this.counts.insert(saved, (0, false));
+                    this.take_state(state, window, cx);
+                }
+                Err(error) => {
+                    toast_error(&error, window, cx);
+                    this.session
+                        .update(cx, |session, cx| session.refresh(None, window, cx));
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    /// The new state of the operation, without waiting for the refresh.
+    fn take_state(
+        &mut self,
+        state: Option<OperationState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session.update(cx, |session, cx| {
+            session.operation = state;
+            session.refresh(None, window, cx);
+            cx.notify();
+        });
+    }
+
+    // --- The operation -------------------------------------------------------
+
+    fn finish(
+        &mut self,
+        job: fn(&Repository) -> gittree_core::Result<Option<OperationState>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.session.read(cx);
+        let Some(repository) = session.repository.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let branch = session.current_branch().to_owned();
+        let push = session
+            .push_after_merge
+            .then(|| (push_remote(session, &branch), branch));
+        self.busy = true;
+        cx.notify();
+        let run = move || {
+            let state = job(&repository);
+            let pushed = match (&state, push) {
+                (Ok(None), Some((remote, branch))) => {
+                    Some(repository.push(&remote, Some(&branch), true))
+                }
+                _ => None,
+            };
+            (state, pushed)
+        };
+        cx.work(window, run, |this, (state, pushed), window, cx| {
+            this.busy = false;
+            match state {
+                Ok(state) => {
+                    match (&state, pushed) {
+                        (Some(_), _) => {
+                            // The next commit of a rebase has its own files.
+                            this.files.clear();
+                            this.counts.clear();
+                        }
+                        (None, None) => {
+                            toast(Tone::Success, t("conflicts.completed"), window, cx);
+                        }
+                        (None, Some(Ok(()))) => {
+                            let text = t("mergeWorkspace.mergeAndPushCompleted");
+                            toast(Tone::Success, text, window, cx);
+                        }
+                        (None, Some(Err(error))) => {
+                            let text = tr!("mergeWorkspace.pushFailed", error = error_text(&error));
+                            toast(Tone::Error, text, window, cx);
+                        }
+                    }
+                    let done = state.is_none();
+                    this.take_state(state, window, cx);
+                    if done {
+                        this.session.update(cx, |session, cx| {
+                            session.push_after_merge = false;
+                            session.show_screen(Screen::Workspace, cx);
+                        });
+                    }
+                }
+                Err(error) => {
+                    toast_error(&error, window, cx);
+                    this.session
+                        .update(cx, |session, cx| session.refresh(None, window, cx));
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    fn skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        Question {
+            title: t("conflicts.skipTitle"),
+            message: t("conflicts.skipConfirm"),
+            action: t("conflicts.skip"),
+            danger: true,
+        }
+        .ask(window, cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.finish(Repository::skip_operation, window, cx);
+            });
+        });
+    }
+
+    /// Back to the workspace; the operation stays where it is.
+    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.session
+            .update(cx, |session, cx| session.show_screen(Screen::Workspace, cx));
+        toast(Tone::Info, t("conflicts.minimized"), window, cx);
+    }
+
+    // --- Help from AI and agents ----------------------------------------------
+
+    fn explain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.session.read(cx).repository.clone() else {
+            return;
+        };
+        let Some(open) = &self.open else { return };
+        let Some(block) = open.blocks.get(open.active) else {
+            return;
+        };
+        // The identifiers of the file on disk, where the text may have moved.
+        let same =
+            |it: &&ConflictBlock| (&it.current, &it.incoming) == (&block.current, &block.incoming);
+        let Some(original) = open.file.blocks.iter().find(same) else {
+            return toast(Tone::Warning, t("conflicts.manualMode"), window, cx);
+        };
+        let (path, id, shown) = (open.file.path.clone(), original.id.clone(), key_of(block));
+        let ai = Services::get(cx).ai.clone();
+        self.explaining = true;
+        cx.notify();
+        let job = move || ai.explain_conflict(&repository, &path, &id, language());
+        cx.work(window, job, move |this, text, window, cx| {
+            this.explaining = false;
+            match text {
+                Ok(text) => this.explanation = Some((shown, text)),
+                Err(error) => toast_error(&error, window, cx),
+            }
+            cx.notify();
+        });
+    }
+
+    fn delegate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let Some(block) = open.blocks.get(open.active) else {
+            return;
+        };
+        let operation = self
+            .session
+            .read(cx)
+            .operation
+            .as_ref()
+            .map_or("git", operation_name);
+        let or_empty = |text: &str| {
+            if text.is_empty() {
+                "(empty)".to_owned()
+            } else {
+                text.to_owned()
+            }
+        };
+        let prompt = format!(
+            "Resolve the merge conflict in {} (block {} of {}) of the {} operation.\n\
+             Analyze the three versions below and produce the merged content\n\
+             that keeps the intent of both sides.\n\
+             Return only the merged code or file content; do not run git commands.\n\
+             --- base version ---\n{}\n\
+             --- current version (ours) ---\n{}\n\
+             --- incoming version (theirs) ---\n{}",
+            open.file.path,
+            open.active + 1,
+            open.blocks.len(),
+            operation.to_lowercase(),
+            or_empty(block.base.as_deref().unwrap_or_default()),
+            or_empty(&block.current),
+            or_empty(&block.incoming),
+        );
+        agents::new_session(None, prompt, window, cx);
+    }
+
+    // --- Drawing ---------------------------------------------------------------
+
+    fn header(&self, left: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let session = self.session.read(cx);
+        let operation = session.operation.as_ref();
+        let name = operation.map_or("", operation_name);
+        let can_skip = operation.is_some_and(|operation| operation.kind != OperationKind::Merge);
+        let push = session.push_after_merge;
+        let total = self.files.len();
+        let progress = tr!(
+            "conflicts.filesResolved",
+            resolved = total - left.min(total),
+            total = total
+        );
+        let tone = if left > 0 { Tone::Error } else { Tone::Success };
+        h_flex()
+            .flex_none()
+            .h(px(52.))
+            .px(px(16.))
+            .gap(px(8.))
+            .child(eyebrow(
+                tr!("conflicts.operation", operation = name).to_uppercase(),
+                cx,
+            ))
+            .child(heading(t("conflicts.title")).ml(px(4.)))
+            .child(secondary_text(progress, cx).ml(px(4.)).text_size(px(11.)))
+            .child(div().flex_1())
+            .child(badge(
+                format!("{left} {}", t("conflicts.remaining")),
+                tone,
+                cx,
+            ))
+            .child(self.reload_button("conflicts-reload", cx))
+            .child(self.hide_button("conflicts-hide", "minus", cx))
+            .child(
+                pill("conflicts-abort", t("conflicts.abort"))
+                    .icon(icon("x-circle"))
+                    .disabled(self.busy)
+                    .on_click(|_, window, cx| menus::abort_operation(window, cx)),
+            )
+            .when(can_skip, |this| {
+                this.child(
+                    pill("conflicts-skip", t("conflicts.skip"))
+                        .icon(icon("skip-forward"))
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.skip(window, cx))),
+                )
+            })
+            .child(self.continue_button("conflicts-continue", left, push, cx))
+            .child(
+                icon_button("conflicts-close", "x", t("common.close"))
+                    .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx))),
+            )
+    }
+
+    fn reload_button(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        small_pill(id, t("conflicts.refresh"))
+            .h(px(28.))
+            .icon(icon("arrows-clockwise"))
+            .tooltip(t("conflicts.refreshTitle"))
+            .disabled(self.busy)
+            .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx)))
+    }
+
+    fn hide_button(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        small_pill(id, t("conflicts.minimize"))
+            .h(px(28.))
+            .icon(icon(name))
+            .tooltip(t("conflicts.minimizeTitle"))
+            .on_click(cx.listener(|this, _, window, cx| this.hide(window, cx)))
+    }
+
+    fn continue_button(
+        &self,
+        id: &'static str,
+        left: usize,
+        push: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let label = if push {
+            "conflicts.continueAndPush"
+        } else {
+            "common.continue"
+        };
+        primary(id, t(label))
+            .icon(icon("arrow-right"))
+            .loading(self.busy && left == 0)
+            .disabled(self.busy || left > 0)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.finish(Repository::continue_operation, window, cx);
+            }))
+    }
+
+    fn file_list(
+        &self,
+        remaining: &[String],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *cx.palette();
+        let needle = self.filter.read(cx).value().trim().to_lowercase();
+        let open = self
+            .open
+            .as_ref()
+            .map(|open| &open.file.path)
+            .or(self.loading.as_ref());
+        let dirty = self.is_dirty(cx);
+        let shown = self
+            .files
+            .iter()
+            .filter(|path| path.to_lowercase().contains(&needle));
+        let rows = shown.enumerate().map(|(index, path)| {
+            let solved = !remaining.contains(path);
+            let active = !solved && Some(path) == open;
+            let (count, binary) = self.counts.get(path).copied().unwrap_or_default();
+            let (name, color) = match solved {
+                true => ("check-circle", p.success),
+                false => ("warning-circle", p.error),
+            };
+            let selected = path.clone();
+            list_row(("conflict-file", index), active, cx)
+                .w_full()
+                .h(px(38.))
+                .px(px(12.))
+                .gap(px(8.))
+                .rounded_none()
+                .child(icon(name).size(px(14.)).text_color(color))
+                .child(
+                    code(path.clone(), cx)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(solved, |this| this.text_color(p.text_tertiary)),
+                )
+                .when(active && dirty, |this| {
+                    this.child(div().flex_none().size(px(6.)).rounded_full().bg(p.warning))
+                })
+                .when(!solved && count > 0, |this| {
+                    this.child(badge(count.to_string(), Tone::Error, cx))
+                })
+                .when(binary, |this| {
+                    this.child(badge(t("conflicts.binary"), Tone::Neutral, cx))
+                })
+                .when(!solved, |this| {
+                    this.on_click(cx.listener(move |this, _, window, cx| {
+                        this.select(selected.clone(), window, cx);
+                    }))
+                })
+                .into_any_element()
+        });
+        let rows: Vec<_> = rows.collect();
+        v_flex()
+            .flex_none()
+            .w(px(260.))
+            .h_full()
+            .border_r_1()
+            .border_color(p.border_subtle)
+            .child(
+                div()
+                    .flex_none()
+                    .p(px(8.))
+                    .border_b_1()
+                    .border_color(p.border_subtle)
+                    .child(search_field(&self.filter, "magnifying-glass", window, cx)),
+            )
+            .child(
+                v_flex()
+                    .id("conflict-files")
+                    .flex_1()
+                    .min_h_0()
+                    .when(rows.is_empty(), |this| {
+                        this.child(secondary_text(t("conflicts.noFilesMatch"), cx).p(px(12.)))
+                    })
+                    .children(rows)
+                    .overflow_y_scrollbar(),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(40.))
+                    .justify_center()
+                    .gap(px(6.))
+                    .rounded_none()
+                    .bg(p.warning_soft)
+                    .text_color(p.warning_text)
+                    .text_size(px(11.))
+                    .child(icon("info").size(px(12.)))
+                    .child(t("conflicts.externalHint")),
+            )
+            .into_any_element()
+    }
+
+    fn toolbar(&self, open: &Open, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let count = open.blocks.len();
+        let binary = open.file.binary;
+        let vertical = Preferences::get(cx).vertical_merge;
+        let this = cx.weak_entity();
+        let side = |choice: Choice, key: &str| {
+            pill(("binary", choice as usize), t(key))
+                .aria_selected(open.side == Some(choice))
+                .when(open.side == Some(choice), |this| {
+                    this.bg(p.primary_soft).border_color(p.border_strong)
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.choose(choice, window, cx);
+                }))
+        };
+        let whole = |choice: Choice, key: &str| {
+            pill(("whole", choice as usize), t(key)).on_click(cx.listener(
+                move |this, _: &ClickEvent, window, cx| this.use_file(choice, window, cx),
+            ))
+        };
+        let row = h_flex()
+            .flex_none()
+            .w_full()
+            .min_h(px(52.))
+            .flex_wrap()
+            .px(px(16.))
+            .py(px(8.))
+            .gap(px(8.))
+            .child(
+                code(open.file.path.clone(), cx)
+                    .font_weight(FontWeight::BOLD)
+                    .min_w_0()
+                    .truncate(),
+            )
+            .map(|this| match (binary, count) {
+                (true, _) => this.child(badge(t("conflicts.binary"), Tone::Neutral, cx)),
+                (_, 0) => this.child(badge(t("conflicts.noConflictsBadge"), Tone::Success, cx)),
+                _ => {
+                    let text = tr!("conflicts.blockCountTitle", count = count);
+                    this.child(badge(text, Tone::Error, cx))
+                }
+            })
+            .child(div().flex_1());
+        let row = match binary {
+            true => row
+                .child(side(Choice::Current, "conflicts.acceptCurrent"))
+                .child(side(Choice::Incoming, "conflicts.acceptIncoming")),
+            false => row
+                .child(
+                    pill("resolve-all", t("conflicts.resolveAll"))
+                        .dropdown_caret(true)
+                        .disabled(count == 0)
+                        .dropdown_menu(move |menu, _, _| {
+                            let entry = |choice: Choice, key: &str| {
+                                let this = this.clone();
+                                menu_item("check", t(key), None, move |window, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.choose_all(choice, window, cx);
+                                    });
+                                })
+                            };
+                            menu.item(entry(Choice::Current, "conflicts.resolveAllCurrent"))
+                                .item(entry(Choice::Incoming, "conflicts.resolveAllIncoming"))
+                                .item(entry(Choice::Both, "conflicts.resolveAllBoth"))
+                        }),
+                )
+                .child(whole(Choice::Current, "conflicts.useCurrentFile"))
+                .child(whole(Choice::Incoming, "conflicts.useIncomingFile"))
+                .child(
+                    pill(
+                        "merge-layout",
+                        match vertical {
+                            true => t("conflicts.horizontalLayout"),
+                            false => t("conflicts.verticalLayout"),
+                        },
+                    )
+                    .icon(icon("layout"))
+                    .on_click(|_, _, cx| {
+                        Preferences::update(cx, |preferences| {
+                            preferences.vertical_merge = !preferences.vertical_merge;
+                        });
+                        cx.refresh_windows();
+                    }),
+                )
+                .child(
+                    pill("conflict-undo", t("conflicts.undo"))
+                        .icon(icon("arrow-counter-clockwise"))
+                        .disabled(!self.is_dirty(cx))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.editor
+                                .focus_handle(cx)
+                                .dispatch_action(&Undo, window, cx);
+                        })),
+                ),
+        };
+        row.child(
+            primary("mark-resolved", t("conflicts.markResolved"))
+                .icon(icon("check-circle"))
+                .loading(self.busy)
+                .disabled(self.busy || !self.can_mark(cx))
+                .on_click(cx.listener(|this, _, window, cx| this.mark_resolved(window, cx))),
+        )
+    }
+
+    fn block_bar(&self, open: &Open, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let (count, active) = (open.blocks.len(), open.active);
+        let block = open.blocks.get(active);
+        let number = if count == 0 { 0 } else { active + 1 };
+        let hint = |key: &str| {
+            div()
+                .flex_none()
+                .text_size(px(11.))
+                .text_color(p.text_tertiary)
+                .child(t(key))
+        };
+        let step = |id: &'static str, name: &'static str, key: &str, to: Option<usize>| {
+            small_icon_button(id, name, t(key))
+                .disabled(!to.is_some_and(|to| to < count))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if let Some(to) = to {
+                        this.jump(to, window, cx);
+                    }
+                }))
+        };
+        h_flex()
+            .flex_none()
+            .w_full()
+            .min_h(px(44.))
+            .flex_wrap()
+            .px(px(16.))
+            .py(px(6.))
+            .gap(px(4.))
+            .border_t_1()
+            .border_b_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_secondary)
+            .child(step(
+                "conflict-up",
+                "arrow-up",
+                "conflicts.previous",
+                active.checked_sub(1),
+            ))
+            .child(step(
+                "conflict-down",
+                "arrow-down",
+                "conflicts.next",
+                Some(active + 1),
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .mx(px(4.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr!("conflicts.blockCount", current = number, total = count)),
+            )
+            .child(hint("conflicts.navigateHint"))
+            .child(div().flex_1())
+            .map(|this| match block {
+                None => this.child(hint("conflicts.noUnresolvedBlocks")),
+                Some(block) => this
+                    .child(hint("conflicts.acceptHint"))
+                    .children(self.choices("block", block, false, cx))
+                    .child(
+                        small_pill("block-ignore", t("conflicts.ignore"))
+                            .h(px(28.))
+                            .disabled(active + 1 >= count)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.jump(active + 1, window, cx);
+                            })),
+                    )
+                    .when(agents::enabled(cx), |this| {
+                        this.child(
+                            small_pill(
+                                "block-explain",
+                                match self.explaining {
+                                    true => t("conflicts.aiExplaining"),
+                                    false => t("conflicts.aiExplain"),
+                                },
+                            )
+                            .h(px(28.))
+                            .icon(icon("sparkle"))
+                            .loading(self.explaining)
+                            .disabled(self.explaining)
+                            .on_click(cx.listener(|this, _, window, cx| this.explain(window, cx))),
+                        )
+                        .child(
+                            small_pill("block-delegate", t("conflicts.aiDelegateToAgent"))
+                                .h(px(28.))
+                                .icon(icon("robot"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.delegate(window, cx);
+                                })),
+                        )
+                    }),
+            })
+    }
+
+    /// The buttons that settle a conflict.
+    fn choices(
+        &self,
+        name: &'static str,
+        block: &ConflictBlock,
+        accent: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let entries = [
+            (Choice::Current, "conflicts.acceptCurrent"),
+            (Choice::Incoming, "conflicts.acceptIncoming"),
+            (Choice::Both, "conflicts.acceptBoth"),
+            (Choice::Smart, "conflicts.smartCombination"),
+        ];
+        let button = |(choice, key): (Choice, &str)| {
+            let blocked = choice == Choice::Smart && block.smart_combination.is_none();
+            let id = SharedString::from(format!("{name}-{choice:?}"));
+            let button = match accent && choice == Choice::Current {
+                true => primary(id, t(key)).text_size(px(11.)),
+                false => small_pill(id, t(key)),
+            };
+            button
+                .h(px(28.))
+                .disabled(blocked)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.choose(choice, window, cx);
+                }))
+                .into_any_element()
+        };
+        entries.into_iter().map(button).collect()
+    }
+
+    fn explanation(&self, open: &Open, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let p = *cx.palette();
+        let (shown, text) = self.explanation.as_ref()?;
+        let block = open.blocks.get(open.active)?;
+        if key_of(block) != *shown {
+            return None;
+        }
+        Some(
+            v_flex()
+                .flex_none()
+                .max_h(px(180.))
+                .mx(px(16.))
+                .my(px(10.))
+                .p(px(12.))
+                .gap(px(6.))
+                .rounded(RADIUS)
+                .border_1()
+                .border_color(p.border_default)
+                .bg(p.info_soft)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(8.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon("sparkle").size(px(14.)).text_color(p.text_link))
+                        .child(div().flex_1().min_w_0().child(text.title.clone()))
+                        .child(
+                            small_icon_button(
+                                "explanation-close",
+                                "x",
+                                t("conflicts.aiExplainClose"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.explanation = None;
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("explanation")
+                        .min_h_0()
+                        .text_color(p.text_secondary)
+                        .child(text.body.clone())
+                        .overflow_y_scrollbar(),
+                ),
+        )
+    }
+
+    fn pane(
+        &self,
+        id: &'static str,
+        version: &Version,
+        places: Vec<Option<Range<usize>>>,
+        active: Option<usize>,
+        scroll: &UniformListScrollHandle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = *cx.palette();
+        let lines = version.lines.clone();
+        let digits = lines.len().to_string().len().max(2);
+        let gutter = px(22. + 7. * digits as f32);
+        let font = mono(cx);
+        let this = cx.weak_entity();
+        let list = uniform_list(id, lines.len(), move |range, _, _| {
+            let row = |index: usize| {
+                let hit = |place: &Option<Range<usize>>| {
+                    place.as_ref().is_some_and(|place| place.contains(&index))
+                };
+                let block = places.iter().position(hit);
+                let chosen = block.is_some() && block == active;
+                let this = this.clone();
+                h_flex()
+                    .id(index)
+                    .h(LINE)
+                    .min_w_full()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(gutter)
+                            .h_full()
+                            .pr(px(8.))
+                            .text_right()
+                            .border_r_1()
+                            .border_color(p.border_subtle)
+                            .bg(p.surface_secondary)
+                            .text_color(p.text_tertiary)
+                            .child((index + 1).to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .pl(px(9.))
+                            .pr(px(12.))
+                            .border_l_2()
+                            .border_color(if chosen {
+                                p.signal
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .whitespace_nowrap()
+                            .when(block.is_some(), |this| {
+                                this.bg(if chosen {
+                                    p.surface_active
+                                } else {
+                                    p.surface_hover
+                                })
+                            })
+                            .child(lines[index].clone()),
+                    )
+                    .when_some(block, |row, block| {
+                        row.cursor_pointer().on_click(move |_, window, cx| {
+                            let _ = this
+                                .update(cx, |this, cx| this.jump_to_original(block, window, cx));
+                        })
+                    })
+            };
+            range.map(row).collect::<Vec<_>>()
+        });
+        div()
+            .size_full()
+            .font_family(font)
+            .text_size(px(12.))
+            .line_height(LINE)
+            .child(
+                list.size_full()
+                    .py(px(8.))
+                    .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                    .with_width_from_item(Some(version.longest))
+                    .track_scroll(scroll),
+            )
+            .vertical_scrollbar(scroll)
+            .into_any_element()
+    }
+
+    /// Goes to a conflict of the file on disk, if it is still in the result.
+    fn jump_to_original(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let Some(original) = open.file.blocks.get(index) else {
+            return;
+        };
+        let same = |it: &ConflictBlock| {
+            (&it.current, &it.incoming) == (&original.current, &original.incoming)
+        };
+        if let Some(index) = open.blocks.iter().position(same) {
+            self.jump(index, window, cx);
+        }
+    }
+
+    /// When one of the two versions scrolls, the other goes with it.
+    fn scroll_together(&mut self) {
+        let handle = |scroll: &UniformListScrollHandle| scroll.0.borrow().base_handle.clone();
+        let (one, two) = (handle(&self.incoming_scroll), handle(&self.current_scroll));
+        let moved = match (one.offset() != self.scrolled, two.offset() != self.scrolled) {
+            (true, false) => one.offset(),
+            (false, true) => two.offset(),
+            // After a jump each one is where its conflict is.
+            _ => {
+                self.scrolled = one.offset();
+                return;
+            }
+        };
+        one.set_offset(moved);
+        two.set_offset(moved);
+        self.scrolled = moved;
+    }
+
+    fn result(&self, open: &Open, cx: &mut Context<Self>) -> AnyElement {
+        let p = *cx.palette();
+        let editor = self.editor.read(cx);
+        let place = open.blocks.get(open.active).and_then(|block| {
+            let row = editor.row_bounds(block.start_line - 1)?;
+            let frame = editor.input_bounds();
+            let top = row.bottom() - frame.top() - LINE * (BAR_ROWS as f32 + 1.);
+            (top >= -LINE && top < frame.size.height).then_some((block, top))
+        });
+        let bar = place.map(|(block, top)| {
+            h_flex()
+                .absolute()
+                .top(top + px(2.))
+                .left(px(56.))
+                .h(px(36.))
+                .px(px(6.))
+                .gap(px(4.))
+                .rounded_full()
+                .border_1()
+                .border_color(p.border_default)
+                .bg(p.surface_primary)
+                .shadow_md()
+                .occlude()
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .px(px(6.))
+                        .gap(px(5.))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.warning_text)
+                        .child(icon("warning-circle").size(px(12.)))
+                        .child(tr!(
+                            "conflicts.blockCount",
+                            current = open.active + 1,
+                            total = open.blocks.len()
+                        )),
+                )
+                .children(self.choices("bar", block, true, cx))
+        });
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(
+                Editor::new(&self.editor)
+                    .appearance(false)
+                    .bordered(false)
+                    .aria_label(t("conflicts.result"))
+                    .font_family(mono(cx))
+                    .text_size(px(12.))
+                    .line_height(LINE)
+                    .h_full(),
+            )
+            .children(bar)
+            .into_any_element()
+    }
+
+    fn versions(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.scroll_together();
+        let p = *cx.palette();
+        let vertical = Preferences::get(cx).vertical_merge;
+        let Some(open) = &self.open else {
+            return div().into_any_element();
+        };
+        let active = shown_block(open);
+        let title = |text: SharedString, color| {
+            h_flex()
+                .flex_none()
+                .h(px(32.))
+                .px(px(12.))
+                .border_b_1()
+                .border_color(p.border_subtle)
+                .bg(p.surface_secondary)
+                .text_size(px(10.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(color)
+                .child(text.to_uppercase())
+        };
+        let part = |title: gpui::Div, body: AnyElement| {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h(px(if vertical { 150. } else { 0. }))
+                .child(title)
+                .child(div().flex_1().min_h_0().child(body))
+        };
+        let incoming = self.pane(
+            "incoming-version",
+            &open.incoming,
+            open.incoming_places.clone(),
+            active,
+            &self.incoming_scroll,
+            cx,
+        );
+        let current = self.pane(
+            "current-version",
+            &open.current,
+            open.current_places.clone(),
+            active,
+            &self.current_scroll,
+            cx,
+        );
+        let incoming = part(
+            title(t("conflicts.incoming"), p.conflict_incoming_text),
+            incoming,
+        );
+        let current = part(
+            title(t("conflicts.current"), p.conflict_current_text),
+            current,
+        );
+        let sides = match vertical {
+            true => v_flex()
+                .flex_grow(2.)
+                .child(incoming)
+                .child(current.border_t_1().border_color(p.border_subtle)),
+            false => h_flex()
+                .flex_1()
+                .items_stretch()
+                .child(incoming)
+                .child(current.border_l_1().border_color(p.border_subtle)),
+        };
+        let result = part(
+            title(t("conflicts.result"), p.warning_text),
+            self.result(open, cx),
+        );
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(sides.min_h_0().flex_basis(px(0.)))
+            .child(
+                result
+                    .flex_basis(px(0.))
+                    .border_t_1()
+                    .border_color(p.border_default),
+            )
+            .into_any_element()
+    }
+
+    fn body(&mut self, left: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = *cx.palette();
+        let push = self.session.read(cx).push_after_merge;
+        let Some(open) = &self.open else {
+            if left > 0 {
+                return loading(t("common.loading"), cx).flex_1().into_any_element();
+            }
+            return empty_state("check-circle", t("conflicts.readyContinue"), cx)
+                .flex_1()
+                .child(self.continue_button("conflicts-ready", 0, push, cx))
+                .into_any_element();
+        };
+        let main = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(self.toolbar(open, cx));
+        if open.file.binary {
+            let note = match open.side {
+                Some(_) => t("conflicts.selectionPending"),
+                None => t("conflicts.chooseVersion"),
+            };
+            return main
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .border_t_1()
+                        .border_color(p.border_subtle)
+                        .child(icon("file-lock").size(px(32.)).text_color(p.text_tertiary))
+                        .child(heading(t("conflicts.binaryTitle")))
+                        .child(secondary_text(t("conflicts.binaryHelp"), cx))
+                        .child(secondary_text(note, cx)),
+                )
+                .into_any_element();
+        }
+        let base = open.file.base.is_some().then(|| {
+            let shown = self.show_base;
+            let height = (LINE * (open.base.lines.len() as f32) + px(16.)).min(px(200.));
+            v_flex()
+                .flex_none()
+                .border_b_1()
+                .border_color(p.border_subtle)
+                .bg(p.surface_secondary)
+                .child(
+                    h_flex()
+                        .id("common-base")
+                        .h(px(32.))
+                        .px(px(16.))
+                        .gap(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(p.text_secondary)
+                        .child(caret(shown))
+                        .child(t("conflicts.base"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_base = !this.show_base;
+                            cx.notify();
+                        })),
+                )
+                .when(shown, |this| {
+                    let scroll = UniformListScrollHandle::new();
+                    this.child(div().h(height).bg(p.surface_primary).child(self.pane(
+                        "base-version",
+                        &open.base,
+                        Vec::new(),
+                        None,
+                        &scroll,
+                        cx,
+                    )))
+                })
+        });
+        let bar = self.block_bar(open, cx).into_any_element();
+        let explanation = self
+            .explanation(open, cx)
+            .map(IntoElement::into_any_element);
+        main.child(bar)
+            .children(explanation)
+            .children(base)
+            .child(self.versions(cx))
+            .into_any_element()
+    }
+
+    fn footer(&self, left: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let total = self.files.len();
+        let push = self.session.read(cx).push_after_merge;
+        h_flex()
+            .flex_none()
+            .h(px(56.))
+            .px(px(16.))
+            .gap(px(8.))
+            .border_t_1()
+            .border_color(p.border_subtle)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap(px(8.))
+                    .text_size(px(11.))
+                    .text_color(p.text_secondary)
+                    .child(icon("git-merge").size(px(13.)))
+                    .child(tr!(
+                        "conflicts.wizardStep",
+                        resolved = total - left.min(total),
+                        total = total
+                    ))
+                    .when(push, |this| {
+                        this.child(badge(t("mergeWorkspace.mergeAndPush"), Tone::Info, cx))
+                    }),
+            )
+            .child(self.reload_button("footer-reload", cx))
+            .child(self.hide_button("footer-hide", "eye-slash", cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        pill("footer-abort", t("conflicts.abort"))
+                            .disabled(self.busy)
+                            .on_click(|_, window, cx| menus::abort_operation(window, cx)),
+                    )
+                    .child(self.continue_button("footer-continue", left, push, cx)),
+            )
+    }
+}
+
+fn discard_question() -> Question {
+    Question {
+        title: t("conflicts.discardTitle"),
+        message: t("conflicts.discardConfirm"),
+        action: t("common.continue"),
+        danger: true,
+    }
+}
+
+/// Names a conflict by its text, which stays the same when others go away.
+fn key_of(block: &ConflictBlock) -> String {
+    format!("{}\u{0}{}", block.current, block.incoming)
+}
+
+/// The place of the active conflict among those of the file on disk.
+fn shown_block(open: &Open) -> Option<usize> {
+    let active = open.blocks.get(open.active)?;
+    open.file
+        .blocks
+        .iter()
+        .position(|it| key_of(it) == key_of(active))
+}
+
+impl Render for Conflicts {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p: Palette = *cx.palette();
+        let remaining = self.remaining(cx);
+        let left = remaining.len();
+        let total = self.files.len();
+        let session = self.session.read(cx);
+        let push = match session.push_after_merge {
+            true => format!(
+                "{} • {}",
+                t("mergeWorkspace.stepPush"),
+                session.current_branch()
+            )
+            .into(),
+            false => t("mergeWorkspace.stepPush"),
+        };
+        let progress = format!(
+            "{} • {}/{total}",
+            t("conflicts.title"),
+            total - left.min(total)
+        );
+        let body = self.body(left, cx);
+        v_flex()
+            .track_focus(&self.focus)
+            .occlude()
+            .on_action(cx.listener(|this, _: &RestoreInspector, window, cx| this.hide(window, cx)))
+            .size_full()
+            .rounded(px(20.))
+            .bg(p.surface_primary)
+            .shadow_xl()
+            .child(self.header(left, cx))
+            .child(stepper(
+                vec![
+                    (t("mergeWorkspace.stepPreview"), Step::Done),
+                    (
+                        progress.into(),
+                        if left > 0 { Step::Active } else { Step::Done },
+                    ),
+                    (push, if left > 0 { Step::Next } else { Step::Active }),
+                ],
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(self.file_list(&remaining, window, cx))
+                    .child(body),
+            )
+            .child(self.footer(left, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str =
+        "one\n<<<<<<< ours\na\nb\n||||||| base\nz\n=======\nc\n>>>>>>> theirs\ntwo\n";
+
+    #[test]
+    fn every_line_of_a_conflict_has_its_part() {
+        let blocks = parse_conflict_blocks(TEXT);
+        use Part::{Base, Current, Incoming, Marker};
+        let expected = [
+            Marker, Current, Current, Marker, Base, Marker, Incoming, Marker,
+        ];
+        assert_eq!(parts(&blocks[0]), expected);
+        assert_eq!(
+            blocks[0].end_line + 1 - blocks[0].start_line,
+            expected.len()
+        );
+    }
+
+    #[test]
+    fn choices_replace_the_whole_conflict() {
+        let blocks = parse_conflict_blocks(TEXT);
+        let block = &blocks[0];
+        let apply = |choice: Choice| {
+            let mut text = TEXT.to_owned();
+            text.replace_range(
+                block.start_offset..block.end_offset,
+                &choice.text(block).unwrap(),
+            );
+            text
+        };
+        assert_eq!(apply(Choice::Current), "one\na\nb\ntwo\n");
+        assert_eq!(apply(Choice::Incoming), "one\nc\ntwo\n");
+        assert_eq!(apply(Choice::Both), "one\na\nb\nc\ntwo\n");
+        assert_eq!(Choice::Smart.text(block), None);
+    }
+
+    #[test]
+    fn equal_conflicts_have_different_places() {
+        let sides = ["x\n", "", "x\n"].map(str::to_owned);
+        let found = places("a\nx\nb\nx\n", sides.into_iter());
+        assert_eq!(found, [Some(1..2), None, Some(3..4)]);
+    }
+}

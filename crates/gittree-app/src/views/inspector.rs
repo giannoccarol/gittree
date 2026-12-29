@@ -1,0 +1,825 @@
+//! Details of a commit or of a changed file.
+
+use gittree_core::git::{CommitDetail, Side, WorkingFileDiff};
+use gpui::prelude::*;
+use gpui::{
+    ClipboardItem, Context, Entity, FontWeight, SharedString, UniformListScrollHandle, Window, div,
+    px, relative, uniform_list,
+};
+use gpui_component::menu::DropdownMenu;
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{Disableable, Sizable, h_flex, v_flex};
+
+use super::diff_view::{DiffEvent, DiffView, line_counts, state_icon};
+use super::history::History;
+use super::menus;
+use super::pull_request::PullRequestView;
+use super::shell::Shell;
+use super::sidebar::ref_badge;
+use crate::assets::icon;
+use crate::diff::DiffFile;
+use crate::format::{date_time, error_text, file_name, short_hash};
+use crate::i18n::t;
+use crate::preferences::Preferences;
+use crate::session::{Session, SessionEvent, Target};
+use crate::theme::{ActivePalette, RADIUS_PANEL, mono};
+use crate::tr;
+use crate::ui::{
+    Segment, Tone, badge, eyebrow, icon_button, list_row, segmented, small_pill, toast,
+};
+use crate::work::Work;
+
+pub struct Inspector {
+    session: Entity<Session>,
+    history: Entity<History>,
+    diff: Entity<DiffView>,
+    target: Target,
+    commit: Option<CommitDetail>,
+    pull_request: Option<Entity<PullRequestView>>,
+    expanded_body: bool,
+    show_files: bool,
+    strip: UniformListScrollHandle,
+    /// Drops answers of earlier requests.
+    request: u64,
+    /// It has a window of its own.
+    detached: bool,
+    pub maximized: bool,
+}
+
+impl Inspector {
+    pub fn new(history: Entity<History>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let session = Session::global(cx);
+        cx.subscribe_in(
+            &session,
+            window,
+            |this: &mut Self, _, event, window, cx| match event {
+                SessionEvent::Inspect(target) => this.show(target.clone(), window, cx),
+                SessionEvent::Opened => this.show(Target::Nothing, window, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        cx.observe(&history, |this: &mut Self, history, cx| {
+            if let Some(place) = history.read(cx).current_row() {
+                this.strip
+                    .scroll_to_item(place, gpui::ScrollStrategy::Nearest);
+            }
+            cx.notify();
+        })
+        .detach();
+        let diff = cx.new(DiffView::new);
+        cx.subscribe_in(
+            &diff,
+            window,
+            |this: &mut Self, _, event, window, cx| match event {
+                DiffEvent::Hunk(id) => this.move_hunk(id.clone(), window, cx),
+                DiffEvent::Explain(path) => {
+                    if let Target::Commit(hash) = &this.target {
+                        menus::explain_file(path.clone(), hash.clone(), window, cx);
+                    }
+                }
+                DiffEvent::Comment { .. } => {}
+            },
+        )
+        .detach();
+        Self {
+            session,
+            history,
+            diff,
+            target: Target::Nothing,
+            commit: None,
+            pull_request: None,
+            expanded_body: false,
+            show_files: true,
+            strip: UniformListScrollHandle::new(),
+            request: 0,
+            detached: false,
+            maximized: false,
+        }
+    }
+
+    pub fn detached(mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        self.detached = true;
+        self.maximized = true;
+        self.show(target, window, cx);
+        self
+    }
+
+    pub fn show(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        // Reading the same commit again would lose the scroll position.
+        if matches!(target, Target::Commit(_)) && target == self.target && self.commit.is_some() {
+            return;
+        }
+        let same = target == self.target;
+        self.target = target.clone();
+        self.request += 1;
+        self.pull_request = None;
+        if !same {
+            self.commit = None;
+            self.expanded_body = false;
+        }
+        let Some(repository) = self.session.read(cx).repository.clone() else {
+            self.target = Target::Nothing;
+            self.diff.update(cx, |diff, cx| {
+                diff.show_message("cursor-click", t("details.placeholder"), cx);
+            });
+            return cx.notify();
+        };
+        let request = self.request;
+        let agents = crate::services::Services::get(cx)
+            .agents
+            .settings()
+            .agents_enabled;
+        self.diff.update(cx, |diff, cx| {
+            diff.explain = agents && matches!(target, Target::Commit(_));
+            diff.headers = !matches!(target, Target::WorkingFile { .. });
+            diff.hunk_action = match &target {
+                Target::WorkingFile { staged: true, .. } => Some(t("changes.unstageHunk")),
+                Target::WorkingFile { staged: false, .. } => Some(t("changes.stageHunk")),
+                _ => None,
+            };
+            match target {
+                Target::Nothing => diff.show_message("cursor-click", t("details.placeholder"), cx),
+                Target::PullRequest(..) => {}
+                _ if !same => diff.show_loading(cx),
+                _ => {}
+            }
+        });
+        cx.notify();
+        match target {
+            Target::Nothing => {}
+            Target::PullRequest(hosted, pull) => {
+                let view = cx.new(|cx| PullRequestView::new(*hosted, *pull, window, cx));
+                // Its title is the title of the panel.
+                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                self.pull_request = Some(view);
+            }
+            Target::Commit(hash) => cx.work(
+                window,
+                move || repository.commit_detail(&hash),
+                move |this, detail, _, cx| {
+                    if this.request != request {
+                        return;
+                    }
+                    let error = detail.as_ref().err().map(error_text);
+                    this.diff.update(cx, |diff, cx| match &detail {
+                        Ok(detail) => diff.show_patch(&detail.diff.text, cx),
+                        Err(_) => {
+                            diff.show_message("warning", error.unwrap_or_default().into(), cx)
+                        }
+                    });
+                    this.commit = detail.ok();
+                    cx.notify();
+                },
+            ),
+            Target::WorkingFile { path, staged } => {
+                let side = if staged { Side::Staged } else { Side::Unstaged };
+                cx.work(
+                    window,
+                    move || repository.working_diff(&path, side),
+                    move |this, patch, _, cx| {
+                        if this.request != request {
+                            return;
+                        }
+                        this.diff.update(cx, |diff, cx| match patch {
+                            Ok(WorkingFileDiff::Patch(patch)) if patch.binary => {
+                                diff.show_message("file", t("changes.binaryWholeFile"), cx);
+                            }
+                            Ok(WorkingFileDiff::Patch(patch)) if patch.hunks.is_empty() => {
+                                diff.show_message("file", t("changes.noTextDiff"), cx);
+                            }
+                            Ok(WorkingFileDiff::Patch(patch)) => {
+                                diff.show_files(vec![DiffFile::of_patch(&patch)], cx);
+                            }
+                            Ok(WorkingFileDiff::MatchesIndex) => {
+                                diff.show_message("check-circle", t("changes.noUnstagedDiff"), cx);
+                            }
+                            Err(error) => {
+                                diff.show_message("warning", error_text(&error).into(), cx);
+                            }
+                        });
+                    },
+                );
+            }
+        }
+    }
+
+    fn move_hunk(&mut self, hunk: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Target::WorkingFile { path, staged } = self.target.clone() else {
+            return;
+        };
+        self.session.update(cx, |session, cx| {
+            let Some(snapshot) = session.worktree.as_ref().map(|tree| tree.snapshot.clone()) else {
+                return;
+            };
+            let file = path.clone();
+            let job = move |repository: &gittree_core::git::Repository| {
+                if staged {
+                    repository.unstage_hunks(&snapshot, &file, &[hunk])
+                } else {
+                    repository.stage_hunks(&snapshot, &file, &[hunk])
+                }
+            };
+            session.git(window, cx, job, move |session, tree, window, cx| {
+                let file = tree.files.iter().find(|file| file.path == path);
+                // Stay on this side while it has more to move.
+                let target = match file {
+                    Some(file)
+                        if if staged {
+                            file.staged()
+                        } else {
+                            file.unstaged()
+                        } =>
+                    {
+                        Target::WorkingFile { path, staged }
+                    }
+                    Some(_) => Target::WorkingFile {
+                        path,
+                        staged: !staged,
+                    },
+                    None => Target::Nothing,
+                };
+                session.set_worktree(tree, window, cx);
+                session.inspect(target, cx);
+            });
+        });
+    }
+
+    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let wide = self.maximized;
+        let title: SharedString = match (&self.target, &self.commit) {
+            (Target::Commit(_), Some(commit)) if !commit.subject.is_empty() => {
+                commit.subject.clone().into()
+            }
+            (Target::Commit(hash), _) => tr!("details.changesIn", hash = short_hash(hash)),
+            (Target::WorkingFile { path, .. }, _) => file_name(path).to_owned().into(),
+            (Target::PullRequest(_, pull), _) => match &self.pull_request {
+                Some(view) => view.read(cx).title(),
+                None => pull.title.clone().into(),
+            },
+            (Target::Nothing, _) => t("details.title"),
+        };
+        let buttons = h_flex()
+            .flex_none()
+            .gap(px(4.))
+            .when(!self.detached, |this| {
+                let popped = self.target.clone();
+                let name = if wide {
+                    "arrows-in-simple"
+                } else {
+                    "arrows-out-simple"
+                };
+                let label = if wide {
+                    "details.restore"
+                } else {
+                    "details.maximize"
+                };
+                this.child(
+                    icon_button("pop-out", "arrow-square-out", t("details.popout"))
+                        .disabled(popped == Target::Nothing)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            menus::open_inspector_window(this.history.clone(), popped.clone(), cx);
+                        })),
+                )
+                .child(icon_button("maximize", name, t(label)).on_click(
+                    cx.listener(|this, _, _, cx| this.set_maximized(!this.maximized, cx)),
+                ))
+                .child(
+                    icon_button("close-inspector", "x", t("details.close"))
+                        .on_click(|_, _, cx| Shell::set_inspector(false, cx)),
+                )
+            });
+        let title = div()
+            .text_size(px(if wide { 20. } else { 13. }))
+            .line_height(relative(1.45))
+            .font_weight(FontWeight::SEMIBOLD)
+            .line_clamp(2)
+            .child(title);
+        v_flex()
+            .flex_none()
+            .px(px(if wide { 24. } else { 16. }))
+            .pt(px(16.))
+            .pb(px(12.))
+            .gap(px(8.))
+            .min_h(px(77.))
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(px(12.))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(3.))
+                            .child(eyebrow(t("details.eyebrow").to_uppercase(), cx))
+                            .child(title)
+                            .children(self.commit_meta(cx)),
+                    )
+                    .child(buttons),
+            )
+            .children(self.commit_summary(cx))
+            .border_b_1()
+            .border_color(p.border_subtle)
+    }
+
+    pub fn maximized(&self) -> bool {
+        self.maximized
+    }
+
+    pub fn set_maximized(&mut self, maximized: bool, cx: &mut Context<Self>) {
+        if self.maximized != maximized {
+            self.maximized = maximized;
+            self.diff
+                .update(cx, |diff, cx| diff.set_wide(maximized, cx));
+            cx.emit(ToggleMaximized);
+            cx.notify();
+        }
+    }
+
+    /// Hash, author, date and number of files.
+    fn commit_meta(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        let p = *cx.palette();
+        let commit = self.commit.as_ref()?;
+        let files = self.diff.read(cx).files.len();
+        let dot = || div().child("·");
+        Some(
+            h_flex()
+                .flex_wrap()
+                .gap_x(px(8.))
+                .gap_y(px(4.))
+                .pt(px(4.))
+                .text_size(px(11.))
+                .text_color(p.text_tertiary)
+                .child(
+                    div()
+                        .font_family(mono(cx))
+                        .text_color(p.text_secondary)
+                        .child(short_hash(&commit.hash).to_owned()),
+                )
+                .child(dot())
+                .child(commit.author_name.clone())
+                .child(dot())
+                .child(date_time(commit.date))
+                .when(files > 0, |this| {
+                    this.child(badge(tr!("details.files", count = files), Tone::Info, cx))
+                }),
+        )
+    }
+
+    fn commit_summary(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let p = *cx.palette();
+        let wide = self.maximized;
+        let commit = self.commit.as_ref()?;
+        let hash = commit.hash.clone();
+        let history = self.history.read(cx);
+        let refs: Vec<_> = history
+            .refs_of(&hash)
+            .iter()
+            .map(|it| (it.name.clone(), it.kind))
+            .collect();
+        let (newer, older) = history.neighbors(&hash);
+        let body = reflow(&commit.body);
+        let long = body.lines().count() > 2 || body.chars().count() > 140;
+        let badges: Vec<_> = refs
+            .iter()
+            .map(|(name, kind)| ref_badge(name, *kind, cx))
+            .collect();
+        let parents = commit.parents.iter().enumerate().map(|(index, parent)| {
+            let target = parent.clone();
+            small_pill(("parent", index), short_hash(parent).to_owned())
+                .h(px(20.))
+                .px(px(8.))
+                .border_color(p.border_subtle)
+                .bg(p.surface_secondary)
+                .text_color(p.text_link)
+                .font_family(mono(cx))
+                .tooltip(tr!("details.openParent", hash = short_hash(parent)))
+                .on_click(move |_, window, cx| menus::show_commit(target.clone(), window, cx))
+        });
+        let parents: Vec<_> = parents.collect();
+        let label = if parents.len() == 1 {
+            "details.parent"
+        } else {
+            "details.parents"
+        };
+        let (copied, branch, menu) = (hash.clone(), hash.clone(), hash);
+        // Only the icons fit in the narrow panel.
+        let action = |id: &'static str, name: &'static str, key: &str| {
+            if wide {
+                return small_pill(id, t(key)).icon(icon(name));
+            }
+            icon_button(id, name, t(key))
+                .with_size(px(18.7))
+                .h(px(28.))
+                .w(px(34.))
+                .bg(p.surface_primary)
+                .border_color(p.border_default)
+        };
+        let step = |id: &'static str, name: &'static str, key: &str| icon_button(id, name, t(key));
+        Some(
+            v_flex()
+                .gap(px(8.))
+                .when(!badges.is_empty() || !parents.is_empty(), |this| {
+                    this.child(h_flex().flex_wrap().gap(px(4.)).children(badges).when(
+                        !parents.is_empty(),
+                        |this| {
+                            this.child(
+                                div()
+                                    .px(px(4.))
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(t(label)),
+                            )
+                            .children(parents)
+                        },
+                    ))
+                })
+                .when(!body.is_empty(), |this| {
+                    let text = div()
+                        .text_size(px(12.))
+                        .line_height(relative(1.5))
+                        .text_color(p.text_secondary)
+                        .child(body.clone());
+                    this.child(match long && !self.expanded_body {
+                        true => text.line_clamp(2).into_any_element(),
+                        false => div()
+                            .id("commit-body")
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .child(text)
+                            .into_any_element(),
+                    })
+                    .when(long, |this| {
+                        let label = if self.expanded_body {
+                            "details.showLess"
+                        } else {
+                            "details.showMore"
+                        };
+                        this.child(
+                            div().flex().child(
+                                small_pill("more-body", t(label))
+                                    .h(px(22.))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.expanded_body = !this.expanded_body;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    })
+                })
+                .child(
+                    h_flex()
+                        .gap(px(4.))
+                        .child(action("copy-hash", "copy", "details.copyHash").on_click(
+                            move |_, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                                toast(Tone::Success, t("details.hashCopied"), window, cx);
+                            },
+                        ))
+                        .child(
+                            action("branch-here", "git-branch", "details.createBranch").on_click(
+                                move |_, window, cx| {
+                                    menus::branch_at_commit(branch.clone(), window, cx);
+                                },
+                            ),
+                        )
+                        .child(
+                            icon_button("commit-more", "dots-three", t("details.moreActions"))
+                                .with_size(px(18.7))
+                                .h(px(28.))
+                                .w(px(34.))
+                                .bg(p.surface_primary)
+                                .border_color(p.border_default)
+                                .dropdown_menu(move |popup, _, cx| {
+                                    menus::commit_menu(popup, vec![menu.clone()], cx)
+                                }),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            step("newer", "arrow-up", "details.newerCommit")
+                                .disabled(!newer)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.step(false, window, cx)),
+                                ),
+                        )
+                        .child(
+                            step("older", "arrow-down", "details.olderCommit")
+                                .disabled(!older)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.step(true, window, cx)),
+                                ),
+                        ),
+                ),
+        )
+    }
+
+    /// Layout of the diff and marks on the changed words.
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let preferences = Preferences::get(cx);
+        let (split, words) = (self.diff.read(cx).is_split(), preferences.word_diff);
+        let diff = self.diff.clone();
+        let modes = segmented(
+            "diff-mode",
+            26.,
+            [
+                Segment::new(false, t("details.unified")),
+                Segment::new(true, t("details.split")),
+            ],
+            split,
+            move |split, _, cx| {
+                Preferences::update(cx, |preferences| preferences.split_diff = split);
+                diff.update(cx, |diff, cx| diff.set_wide(false, cx));
+            },
+            cx,
+        );
+        h_flex()
+            .flex_none()
+            .px(px(if self.maximized { 24. } else { 12. }))
+            .py(px(8.))
+            .gap(px(12.))
+            .when(!self.maximized, |this| this.justify_between())
+            .border_b_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_secondary)
+            .child(modes)
+            .child(
+                small_pill("diff-words", t("details.wordDiffShort"))
+                    .icon(icon("text-t"))
+                    .tooltip(t("details.wordDiff"))
+                    .aria_selected(words)
+                    .when(!words, |this| {
+                        this.bg(p.surface_secondary).text_color(p.text_tertiary)
+                    })
+                    .on_click(|_, _, cx| {
+                        Preferences::update(cx, |preferences| {
+                            preferences.word_diff = !preferences.word_diff;
+                        });
+                        cx.refresh_windows();
+                    }),
+            )
+    }
+
+    fn step(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.history
+            .update(cx, |history, cx| history.step(older, window, cx));
+    }
+
+    /// Next to the diff when there is room for it, over the diff otherwise.
+    fn file_list(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let (open, wide) = (self.show_files, self.maximized);
+        let key = if open {
+            "details.filesClose"
+        } else {
+            "details.filesOpen"
+        };
+        let arrow = match (wide, open) {
+            (true, true) => "caret-right",
+            (true, false) => "caret-left",
+            (false, true) => "caret-down",
+            (false, false) => "caret-up",
+        };
+        let toggle =
+            icon_button("toggle-files", arrow, t(key)).on_click(cx.listener(|this, _, _, cx| {
+                this.show_files = !this.show_files;
+                cx.notify();
+            }));
+        let files = &self.diff.read(cx).files;
+        let count = files.len();
+        let rows = files.iter().enumerate().map(|(index, file)| {
+            let path = file.path.clone();
+            let tooltip = path.clone();
+            let folder = path
+                .rsplit_once('/')
+                .map(|(folder, _)| format!("{folder}/"));
+            list_row(("changed-file", index), false, cx)
+                .h(px(39.))
+                .px(px(12.))
+                .gap(px(8.))
+                .rounded_none()
+                .border_b_1()
+                .border_color(p.border_subtle)
+                .child(state_icon(file.state, cx))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .font_family(mono(cx))
+                        .text_size(px(11.))
+                        .children(folder.map(|folder| {
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(p.text_tertiary)
+                                .child(folder)
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(file_name(&file.path).to_owned()),
+                        ),
+                )
+                .child(line_counts(file.additions, file.deletions, cx))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.diff
+                        .update(cx, |diff, cx| diff.scroll_to_file(&path, cx));
+                }))
+        });
+        let rows: Vec<_> = rows.collect();
+        let header = h_flex()
+            .flex_none()
+            .h(px(if wide { 49. } else { 43. }))
+            .px(px(12.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(p.border_subtle)
+            .when(open || !wide, |this| {
+                this.child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(t("details.fileListTitle")),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(p.text_tertiary)
+                                .child(tr!("details.files", count = count)),
+                        ),
+                )
+            })
+            .child(toggle);
+        v_flex()
+            .flex_none()
+            .bg(p.surface_primary)
+            .border_color(p.border_subtle)
+            .when(wide, |this| {
+                this.h_full()
+                    .w(px(if open { 270. } else { 58. }))
+                    .border_l_1()
+            })
+            .child(header)
+            .when(open, |this| {
+                let rows = v_flex()
+                    .id("changed-files")
+                    .overflow_y_scroll()
+                    .children(rows);
+                this.child(if wide {
+                    rows.flex_1().min_h_0()
+                } else {
+                    rows.max_h(px(156.))
+                })
+            })
+    }
+
+    /// The history next to a maximized diff.
+    fn strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let history = self.history.clone();
+        let count = history.read(cx).count();
+        let rows = uniform_list("strip", count, move |range, _, cx| {
+            let state = history.read(cx);
+            range
+                .filter_map(|place| state.compact_row(place, &history, cx))
+                .collect::<Vec<_>>()
+        });
+        v_flex()
+            .flex_none()
+            .w(px(260.))
+            .h_full()
+            .border_r_1()
+            .border_color(p.border_subtle)
+            .child(
+                v_flex()
+                    .flex_none()
+                    .justify_center()
+                    .h(px(49.))
+                    .px(px(12.))
+                    .border_b_1()
+                    .border_color(p.border_subtle)
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(t("details.graphTitle")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(p.text_tertiary)
+                            .child(t("details.graphHint")),
+                    ),
+            )
+            .child(
+                div()
+                    .id("strip-area")
+                    .flex_1()
+                    .min_h_0()
+                    .child(rows.track_scroll(&self.strip).size_full())
+                    .vertical_scrollbar(&self.strip),
+            )
+    }
+}
+
+/// The inspector wants all the room, or gives it back.
+pub struct ToggleMaximized;
+
+impl gpui::EventEmitter<ToggleMaximized> for Inspector {}
+
+/// Joins the lines of a paragraph, which are cut at 72 columns in most
+/// messages, but keeps lists and indented lines.
+fn reflow(body: &str) -> String {
+    let body = body.replace("\r\n", "\n");
+    let is_item = |line: &str| {
+        let number = line.trim_start_matches(|character: char| character.is_ascii_digit());
+        let numbered =
+            number.len() < line.len() && (number.starts_with(". ") || number.starts_with(") "));
+        numbered || line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ")
+    };
+    let paragraphs = body
+        .trim()
+        .split("\n\n")
+        .filter(|text| !text.trim().is_empty());
+    let join = |paragraph: &str| {
+        let mut text = String::new();
+        for line in paragraph.trim_matches('\n').lines() {
+            if !text.is_empty() {
+                let keeps = line.starts_with([' ', '\t']) || is_item(line);
+                text.push(if keeps { '\n' } else { ' ' });
+            }
+            text.push_str(line);
+        }
+        text
+    };
+    paragraphs.map(join).collect::<Vec<_>>().join("\n\n")
+}
+
+impl Render for Inspector {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *cx.palette();
+        let wide = self.maximized;
+        let files = self.commit.is_some() && !self.diff.read(cx).files.is_empty();
+        let diff = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(p.surface_secondary)
+            .child(self.diff.clone());
+        let commit = matches!(self.target, Target::Commit(_));
+        if let Some(view) = &self.pull_request {
+            let view = div().flex_1().min_h_0().child(view.clone());
+            let frame = v_flex()
+                .size_full()
+                .rounded(RADIUS_PANEL)
+                .bg(p.surface_primary);
+            return frame.child(self.header(cx)).child(view);
+        }
+        v_flex()
+            .size_full()
+            .rounded(RADIUS_PANEL)
+            .bg(p.surface_primary)
+            .child(self.header(cx))
+            .when(commit, |this| this.child(self.toolbar(cx)))
+            .map(|this| {
+                if !wide {
+                    return this
+                        .when(files, |this| this.child(self.file_list(cx)))
+                        .child(diff);
+                }
+                this.child(
+                    h_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .items_stretch()
+                        .when(commit && !self.detached, |this| this.child(self.strip(cx)))
+                        .child(diff.h_full())
+                        .when(files, |this| this.child(self.file_list(cx))),
+                )
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_lines_are_joined() {
+        let body = "First line\nof a paragraph.\n\n- one\n- two\n  more\n\n\n1. a\n2. b\n";
+        assert_eq!(
+            reflow(body),
+            "First line of a paragraph.\n\n- one\n- two\n  more\n\n1. a\n2. b"
+        );
+    }
+}

@@ -1,0 +1,1665 @@
+//! Settings: a page for each topic.
+
+use gittree_core::git::version::{MINIMUM_GIT_VERSION, installed_git_version};
+use gittree_core::git::{IdentityScope, Repository};
+use gittree_services::agents::{AgentInfo, AgentKind, detect_agents};
+use gittree_services::ai::{AiProvider, LanguageChoice};
+use gittree_services::updates::UpdateStatus;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, px, relative,
+};
+use gpui_component::input::{Input, InputState};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{Disableable, WindowExt, h_flex, v_flex};
+use std::path::Path;
+
+use super::menus::{choose_folder, continue_update};
+use super::shell::{key_hint, shortcut};
+use crate::assets::icon;
+use crate::i18n::t;
+use crate::preferences::{Appearance, GitProfile, Preferences};
+use crate::services::Services;
+use crate::session::{Session, SessionEvent};
+use crate::theme::{self, ActivePalette, RADIUS, mono};
+use crate::tr;
+use crate::ui::{
+    Form, Question, Tone, badge, dropdown, eyebrow, heading, icon_button, primary, small_pill,
+    switch, toast, toast_error, with_height,
+};
+use crate::work::Work;
+
+/// A page with its icon and title.
+type PageEntry = (Page, &'static str, &'static str);
+
+const PAGES: [(&str, &[PageEntry]); 4] = [
+    (
+        "settings.personalizationGroup",
+        &[
+            (Page::Appearance, "palette", "settings.appearanceTitle"),
+            (Page::Toolbar, "toolbox", "settings.toolbarTitle"),
+            (Page::Shortcuts, "keyboard", "settings.shortcutsTitle"),
+        ],
+    ),
+    (
+        "settings.repositoryGroup",
+        &[
+            (
+                Page::AutoFetch,
+                "arrows-clockwise",
+                "settings.autoFetchTitle",
+            ),
+            (Page::Remotes, "cloud", "settings.remotesTitle"),
+            (Page::Accounts, "users-three", "settings.accountsTitle"),
+        ],
+    ),
+    (
+        "settings.automationGroup",
+        &[
+            (Page::Agents, "robot", "agents.settingsTitle"),
+            (Page::Ai, "sparkle", "ai.settingsTitle"),
+        ],
+    ),
+    (
+        "settings.systemGroup",
+        &[(Page::About, "info", "settings.aboutTitle")],
+    ),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Appearance,
+    Toolbar,
+    Shortcuts,
+    AutoFetch,
+    Remotes,
+    Accounts,
+    Agents,
+    Ai,
+    About,
+}
+
+/// Author of the commits in the open repository.
+#[derive(Clone, PartialEq)]
+struct Author {
+    name: String,
+    email: String,
+    local: bool,
+}
+
+struct Settings {
+    session: Entity<Session>,
+    page: Page,
+    author: Option<Author>,
+    agents: Option<Vec<AgentInfo>>,
+    git_warning: Option<SharedString>,
+    provider: AiProvider,
+    language: LanguageChoice,
+    base_url: Entity<InputState>,
+    model: Entity<InputState>,
+    key: Entity<InputState>,
+    has_key: bool,
+    /// Result of the last connection test.
+    test: Option<SharedString>,
+    testing: bool,
+    remote: [Entity<InputState>; 2],
+    profile: [Entity<InputState>; 3],
+    diagnostics: Option<SharedString>,
+}
+
+/// Opens the settings, on the page with the given name.
+pub fn open(page: Option<&'static str>, window: &mut Window, cx: &mut App) {
+    let page = match page {
+        Some("auto-fetch") => Page::AutoFetch,
+        Some("remotes") => Page::Remotes,
+        Some("accounts") => Page::Accounts,
+        Some("agents") => Page::Agents,
+        Some("ai") => Page::Ai,
+        Some("about") => Page::About,
+        Some("shortcuts") => Page::Shortcuts,
+        Some("toolbar") => Page::Toolbar,
+        _ => Page::Appearance,
+    };
+    let view = cx.new(|cx| Settings::new(page, window, cx));
+    window.open_dialog(cx, move |dialog, window, _| {
+        let height = (window.viewport_size().height - px(48.)).min(px(720.));
+        dialog
+            .w(px(980.))
+            .h(height)
+            .p_0()
+            .centered()
+            .rounded(px(20.))
+            .close_button(false)
+            .child(view.clone())
+    });
+}
+
+impl Settings {
+    fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let session = Session::global(cx);
+        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        let ai = Services::get(cx).ai.clone();
+        let settings = ai.settings();
+        let mut input = |text: &str, placeholder: SharedString| {
+            let text = text.to_owned();
+            cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(placeholder)
+                    .default_value(text)
+            })
+        };
+        let base_url = input(&settings.base_url, "https://api.deepseek.com/v1".into());
+        let model = input(&settings.model, "deepseek-chat".into());
+        let remote =
+            [t("settings.remoteName"), t("settings.remoteUrl")].map(|hint| input("", hint));
+        let profile = [
+            t("settings.profileLabel"),
+            t("settings.gitName"),
+            t("settings.gitEmail"),
+        ]
+        .map(|hint| input("", hint));
+        let key = cx.new(|cx| InputState::new(window, cx).placeholder("sk-…").masked(true));
+        cx.work(window, detect_agents, |this, found, _, cx| {
+            this.agents = Some(found);
+            cx.notify();
+        });
+        // The keyring may ask the user, and it answers when it wants.
+        cx.work(
+            window,
+            move || ai.has_key().unwrap_or(false),
+            |this, has_key, _, cx| {
+                this.has_key = has_key;
+                cx.notify();
+            },
+        );
+        cx.work(window, installed_git_version, |this, version, _, cx| {
+            if !version.is_some_and(|version| version.is_supported()) {
+                let version = version.map_or_else(|| "—".to_owned(), |version| version.to_string());
+                let minimum = MINIMUM_GIT_VERSION;
+                let text = tr!(
+                    "settings.gitVersionWarning",
+                    version = version,
+                    minimum = minimum
+                );
+                this.git_warning = Some(text);
+                cx.notify();
+            }
+        });
+        let mut this = Self {
+            session,
+            page,
+            author: None,
+            agents: None,
+            git_warning: None,
+            provider: settings.provider,
+            language: settings.language,
+            base_url,
+            model,
+            key,
+            has_key: false,
+            test: None,
+            testing: false,
+            remote,
+            profile,
+            diagnostics: None,
+        };
+        this.read_author(window, cx);
+        this
+    }
+
+    fn read_author(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.session.read(cx).repository.clone() else {
+            return;
+        };
+        cx.work(
+            window,
+            move || repository.identity(),
+            |this, identity, _, cx| {
+                this.author = identity.ok().and_then(|identity| {
+                    let ((name, scope), (email, _)) = (identity.name?, identity.email?);
+                    Some(Author {
+                        name,
+                        email,
+                        local: scope == IdentityScope::Local,
+                    })
+                });
+                cx.notify();
+            },
+        );
+    }
+
+    fn navigation(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let groups = PAGES.iter().enumerate().map(|(index, (title, pages))| {
+            let pages = pages.iter().map(|&(page, name, label)| {
+                let selected = page == self.page;
+                h_flex()
+                    .id(label)
+                    .h(px(40.))
+                    .px(px(12.))
+                    .gap(px(12.))
+                    .rounded(RADIUS)
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if selected {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    })
+                    .when(selected, |this| this.bg(p.surface_primary).shadow_xs())
+                    .when(!selected, |this| {
+                        this.hover(move |style| style.bg(p.surface_hover))
+                    })
+                    .child(icon(name).size(px(17.)).text_color(if selected {
+                        p.text_link
+                    } else {
+                        p.text_tertiary
+                    }))
+                    .child(div().truncate().child(t(label)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.page = page;
+                        cx.notify();
+                    }))
+            });
+            v_flex()
+                .gap(px(4.))
+                .when(index == PAGES.len() - 1, |this| this.mt_auto())
+                .child(
+                    eyebrow(t(title).to_uppercase(), cx)
+                        .text_size(px(9.5))
+                        .px(px(12.))
+                        .py(px(4.)),
+                )
+                .children(pages.collect::<Vec<_>>())
+        });
+        let groups: Vec<_> = groups.collect();
+        v_flex()
+            .flex_none()
+            .w(px(225.))
+            .h_full()
+            .p(px(12.))
+            .gap(px(16.))
+            .rounded_bl(px(19.))
+            .bg(p.surface_secondary)
+            .border_r_1()
+            .border_color(p.border_subtle)
+            .children(groups)
+    }
+
+    // --- Personalization -----------------------------------------------------
+
+    fn appearance(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *cx.palette();
+        let current = Preferences::get(cx).appearance;
+        let themes = [
+            (Appearance::Light, "settings.themeLight"),
+            (Appearance::Dark, "settings.themeDark"),
+        ];
+        let themes = themes.map(|(appearance, label)| {
+            let selected = appearance == current;
+            let sample = theme::Palette::new(appearance, Preferences::get(cx).tone(appearance));
+            v_flex()
+                .id(label)
+                .flex_1()
+                .p(px(12.))
+                .gap(px(8.))
+                .items_center()
+                .rounded(px(16.))
+                .border_1()
+                .border_color(if selected {
+                    p.border_focus
+                } else {
+                    p.border_default
+                })
+                .when(selected, |this| this.bg(p.surface_primary).shadow_xs())
+                .cursor_pointer()
+                .hover(move |style| style.border_color(p.border_focus))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .h(px(88.))
+                        .p(px(6.))
+                        .gap(px(6.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(sample.border_default)
+                        .bg(sample.surface_primary)
+                        .child(
+                            div()
+                                .w(px(26.))
+                                .h_full()
+                                .rounded(px(6.))
+                                .bg(sample.surface_tertiary),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .h_full()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(sample.border_subtle)
+                                .bg(sample.surface_secondary),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(t(label)),
+                )
+                .on_click(move |_, _, cx| {
+                    Preferences::update(cx, |preferences| preferences.appearance = appearance);
+                    theme::apply(cx);
+                })
+        });
+        let tones = [
+            (Appearance::Light, "settings.tonesLight"),
+            (Appearance::Dark, "settings.tonesDark"),
+        ];
+        let tones = tones.map(|(appearance, label)| {
+            let chosen = Preferences::get(cx).tone(appearance).to_owned();
+            let swatches = theme::tones(appearance).map(|(name, colors)| {
+                let selected = name == chosen;
+                let mut shown = name.to_owned();
+                shown[..1].make_ascii_uppercase();
+                let samples = colors.map(|color| {
+                    div()
+                        .flex_1()
+                        .h(px(26.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(p.border_subtle)
+                        .bg(color)
+                });
+                v_flex()
+                    .id(name)
+                    .w(px(86.))
+                    .p(px(8.))
+                    .gap(px(6.))
+                    .items_center()
+                    .rounded(RADIUS)
+                    .border_1()
+                    .border_color(if selected {
+                        p.border_focus
+                    } else {
+                        p.border_default
+                    })
+                    .cursor_pointer()
+                    .hover(move |style| style.border_color(p.border_focus))
+                    .child(h_flex().w_full().gap(px(3.)).children(samples))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(if selected {
+                                p.text_primary
+                            } else {
+                                p.text_tertiary
+                            })
+                            .child(shown),
+                    )
+                    .on_click(move |_, _, cx| {
+                        Preferences::update(cx, |preferences| {
+                            preferences.appearance = appearance;
+                            match appearance {
+                                Appearance::Light => name.clone_into(&mut preferences.light_tone),
+                                Appearance::Dark => name.clone_into(&mut preferences.dark_tone),
+                            }
+                        });
+                        theme::apply(cx);
+                    })
+            });
+            v_flex()
+                .gap(px(8.))
+                .child(eyebrow(t(label).to_uppercase(), cx).font_weight(FontWeight::MEDIUM))
+                .child(h_flex().gap(px(12.)).children(swatches.collect::<Vec<_>>()))
+        });
+        v_flex()
+            .gap(px(20.))
+            .child(h_flex().gap(px(16.)).children(themes))
+            .children(tones)
+            .into_any_element()
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let shown = Preferences::get(cx).toolbar.clone();
+        let rows = [
+            (
+                "settings.toolbarGitflow",
+                "settings.toolbarGitflowDetail",
+                shown.gitflow,
+            ),
+            (
+                "settings.toolbarTerminal",
+                "settings.toolbarTerminalDetail",
+                shown.terminal,
+            ),
+            (
+                "settings.toolbarExplorer",
+                "settings.toolbarExplorerDetail",
+                shown.explorer,
+            ),
+        ];
+        let rows = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, detail, on))| {
+                let toggle = switch(label, on, t(label), cx).on_click(move |_, _, cx| {
+                    Preferences::update(cx, |preferences| {
+                        let shown = &mut preferences.toolbar;
+                        let value = [&mut shown.gitflow, &mut shown.terminal, &mut shown.explorer]
+                            .into_iter()
+                            .nth(index);
+                        if let Some(value) = value {
+                            *value = !on;
+                        }
+                    });
+                    cx.refresh_windows();
+                });
+                setting(t(label), t(detail), toggle, cx).into_any_element()
+            });
+        group(rows.collect(), cx)
+    }
+
+    fn shortcuts(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *cx.palette();
+        let repository: &[(&str, &str, &str)] = &[
+            ("actions.fetch", "settings.fetchShortcutHelp", "shift-f"),
+            ("actions.pull", "settings.pullShortcutHelp", "shift-l"),
+            ("actions.push", "settings.pushShortcutHelp", "shift-p"),
+            (
+                "sidebar.newBranch",
+                "settings.branchShortcutHelp",
+                "shift-b",
+            ),
+        ];
+        let navigation: &[(&str, &str, &str)] = &[
+            ("welcome.open", "settings.openShortcutHelp", "o"),
+            ("search.trigger", "settings.searchShortcutHelp", "p"),
+        ];
+        let column = |name: &'static str, title: &str, rows: &[(&str, &str, &str)]| {
+            let rows = rows.iter().map(|&(label, help, keys)| {
+                h_flex()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .gap(px(12.))
+                    .border_t_1()
+                    .border_color(p.border_subtle)
+                    .child(copy(t(label), t(help), cx))
+                    .child(key_hint(shortcut(keys), cx))
+            });
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .rounded(px(16.))
+                .border_1()
+                .border_color(p.border_subtle)
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .h(px(44.))
+                        .px(px(16.))
+                        .gap(px(8.))
+                        .bg(p.surface_secondary)
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon(name).size(px(15.)).text_color(p.text_link))
+                        .child(t(title)),
+                )
+                .children(rows.collect::<Vec<_>>())
+        };
+        h_flex()
+            .items_start()
+            .gap(px(16.))
+            .child(column(
+                "git-branch",
+                "settings.repositoryShortcuts",
+                repository,
+            ))
+            .child(column(
+                "navigation-arrow",
+                "settings.navigationShortcuts",
+                navigation,
+            ))
+            .into_any_element()
+    }
+
+    // --- Repository ----------------------------------------------------------
+
+    fn auto_fetch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let session = self.session.read(cx);
+        let Some(path) = session.path().map(Path::to_path_buf) else {
+            return nothing(t("settings.openRepositoryFirst"), cx);
+        };
+        let p = *cx.palette();
+        let remotes: Vec<String> = session
+            .branches
+            .remotes
+            .iter()
+            .map(|remote| remote.name.clone())
+            .collect();
+        let saved = Preferences::get(cx).repository(&path);
+        let on = saved.auto_fetch.is_some();
+        let every = saved.auto_fetch.or(saved.auto_fetch_interval).unwrap_or(15);
+        let remote = saved
+            .auto_fetch_remote
+            .or_else(|| session.default_remote())
+            .unwrap_or_default();
+        let choices = [1, 5, 10, 15, 30, 60];
+        let choices = choices
+            .map(|minutes| (minutes, tr!("settings.minutes", count = minutes)))
+            .to_vec();
+        let options = remotes
+            .iter()
+            .map(|name| (name.clone(), name.clone().into()))
+            .collect();
+        let (for_switch, for_time) = (path.clone(), path.clone());
+        let label = |key: &str| {
+            div()
+                .flex_none()
+                .text_size(px(11.))
+                .text_color(p.text_tertiary)
+                .child(t(key))
+        };
+        h_flex()
+            .p(px(16.))
+            .gap(px(12.))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_secondary)
+            .child(
+                switch("auto-fetch", on, t("settings.projectFetch"), cx).on_click(
+                    move |_, _, cx| {
+                        Preferences::update_repository(&for_switch, cx, |repository| {
+                            repository.auto_fetch_interval = Some(every);
+                            repository.auto_fetch = (!on).then_some(every);
+                        });
+                        cx.refresh_windows();
+                    },
+                ),
+            )
+            .child(copy(
+                t("settings.projectFetch"),
+                t("settings.projectFetchDetail"),
+                cx,
+            ))
+            .child(label("settings.every"))
+            .child(div().w(px(124.)).child(dropdown(
+                "fetch-every",
+                choices,
+                &every,
+                move |minutes, _, cx| {
+                    Preferences::update_repository(&for_time, cx, |repository| {
+                        repository.auto_fetch_interval = Some(minutes);
+                        if repository.auto_fetch.is_some() {
+                            repository.auto_fetch = Some(minutes);
+                        }
+                    });
+                    cx.refresh_windows();
+                },
+            )))
+            .when(!remotes.is_empty(), |this| {
+                this.child(label("settings.remote"))
+                    .child(div().w(px(110.)).child(dropdown(
+                        "fetch-remote",
+                        options,
+                        &remote,
+                        move |remote, _, cx| {
+                            Preferences::update_repository(&path, cx, |repository| {
+                                repository.auto_fetch_remote = Some(remote);
+                            });
+                            cx.refresh_windows();
+                        },
+                    )))
+            })
+            .into_any_element()
+    }
+
+    /// Runs a change of the remotes, then says what happened.
+    fn change_remotes(
+        &self,
+        done: SharedString,
+        window: &mut Window,
+        cx: &mut App,
+        job: impl FnOnce(&Repository) -> gittree_core::Result<()> + Send + 'static,
+    ) {
+        self.session
+            .update(cx, |session, cx| session.git_done(done, window, cx, job));
+    }
+
+    fn add_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let [name, url] = [0, 1].map(|index| self.remote[index].read(cx).value().trim().to_owned());
+        for (index, text) in [&name, &url].into_iter().enumerate() {
+            if text.is_empty() {
+                return self.remote[index].update(cx, |input, cx| input.focus(window, cx));
+            }
+        }
+        let done = tr!("settings.remoteAdded", remote = name);
+        let inputs = self.remote.clone();
+        self.session.update(cx, |session, cx| {
+            let job = move |repository: &Repository| repository.add_remote(&name, &url);
+            session.git(window, cx, job, move |session, (), window, cx| {
+                toast(Tone::Success, done, window, cx);
+                for input in &inputs {
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                session.refresh(None, window, cx);
+            });
+        });
+    }
+
+    fn remotes(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *cx.palette();
+        let session = self.session.read(cx);
+        if session.repository.is_none() {
+            return nothing(t("settings.openRepositoryFirst"), cx);
+        }
+        let remotes = session.branches.remotes.clone();
+        let rows = remotes.into_iter().enumerate().map(|(index, remote)| {
+            let url = if remote.push_url.is_empty() {
+                &remote.fetch_url
+            } else {
+                &remote.push_url
+            };
+            let (url, name) = (url.clone(), remote.name);
+            let (renamed, moved, removed) = (name.clone(), name.clone(), name.clone());
+            let shown = SharedString::from(url.clone());
+            h_flex()
+                .px(px(16.))
+                .py(px(12.))
+                .gap(px(12.))
+                .child(icon("cloud").size(px(18.)).text_color(p.text_tertiary))
+                .child(copy(name.into(), shown, cx))
+                .child(
+                    icon_button(
+                        ("rename-remote", index),
+                        "pencil-simple",
+                        t("settings.renameRemote"),
+                    )
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        let (this, old) = (cx.weak_entity(), renamed.clone());
+                        Form::new(t("settings.renameRemote"))
+                            .text("name", t("settings.remoteName"), old.clone())
+                            .code()
+                            .open(window, cx, move |values, window, cx| {
+                                let name = values.text("name");
+                                let done = tr!("settings.remoteRenamed", remote = name);
+                                let _ = this.update(cx, |this, cx| {
+                                    this.change_remotes(done, window, cx, move |repository| {
+                                        repository.rename_remote(&old, &name)
+                                    });
+                                });
+                            });
+                    })),
+                )
+                .child(
+                    icon_button(
+                        ("move-remote", index),
+                        "link",
+                        t("settings.changeRemoteUrl"),
+                    )
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        let (this, name) = (cx.weak_entity(), moved.clone());
+                        Form::new(t("settings.changeRemoteUrl"))
+                            .eyebrow(name.clone())
+                            .text("url", t("settings.remoteUrl"), url.clone())
+                            .code()
+                            .open(window, cx, move |values, window, cx| {
+                                let done = tr!("settings.remoteUrlChanged", remote = name);
+                                let _ = this.update(cx, |this, cx| {
+                                    this.change_remotes(done, window, cx, move |repository| {
+                                        repository.set_remote_url(&name, &values.text("url"))
+                                    });
+                                });
+                            });
+                    })),
+                )
+                .child(
+                    icon_button(
+                        ("remove-remote", index),
+                        "trash",
+                        t("settings.removeRemote"),
+                    )
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        let (this, name) = (cx.weak_entity(), removed.clone());
+                        Question {
+                            title: t("settings.removeRemoteTitle"),
+                            message: tr!("settings.removeRemoteConfirm", remote = name),
+                            action: t("settings.removeRemote"),
+                            danger: true,
+                        }
+                        .ask(window, cx, move |window, cx| {
+                            let done = tr!("settings.remoteRemoved", remote = name);
+                            let _ = this.update(cx, |this, cx| {
+                                this.change_remotes(done, window, cx, move |repository| {
+                                    repository.remove_remote(&name)
+                                });
+                            });
+                        });
+                    })),
+                )
+                .into_any_element()
+        });
+        let rows: Vec<_> = rows.collect();
+        let list = if rows.is_empty() {
+            nothing(t("settings.noRemotes"), cx)
+        } else {
+            group(rows, cx)
+        };
+        v_flex()
+            .gap(px(20.))
+            .child(list)
+            .child(
+                footer(cx).child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(168.))
+                                .child(entry(&self.remote[0], cx)),
+                        )
+                        .child(div().flex_1().child(entry(&self.remote[1], cx)))
+                        .child(
+                            primary("add-remote", t("settings.addRemote"))
+                                .icon(icon("plus"))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.add_remote(window, cx)),
+                                ),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn add_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let values = [0, 1, 2].map(|index| self.profile[index].read(cx).value().trim().to_owned());
+        let wrong = values
+            .iter()
+            .enumerate()
+            .position(|(index, value)| value.is_empty() || (index == 2 && !value.contains('@')));
+        if let Some(index) = wrong {
+            return self.profile[index].update(cx, |input, cx| input.focus(window, cx));
+        }
+        let [label, name, email] = values;
+        Preferences::update(cx, |preferences| {
+            preferences.profiles.push(GitProfile { label, name, email });
+        });
+        for input in &self.profile {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn use_profile(&mut self, profile: GitProfile, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        self.session.update(cx, |session, cx| {
+            let job = move |repository: &Repository| {
+                repository.set_identity(&profile.name, &profile.email, IdentityScope::Local)
+            };
+            session.git(window, cx, job, move |_, _, window, cx| {
+                toast(Tone::Success, t("settings.profileApplied"), window, cx);
+                cx.emit(SessionEvent::Identity);
+                let _ = this.update(cx, |this, cx| this.read_author(window, cx));
+            });
+        });
+    }
+
+    fn accounts(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *cx.palette();
+        let author = self.author.clone();
+        let is_author = |profile: &GitProfile| {
+            author
+                .as_ref()
+                .is_some_and(|it| it.name == profile.name && it.email == profile.email)
+        };
+        let saved = Preferences::get(cx).profiles.clone();
+        let mut profiles: Vec<(Option<usize>, GitProfile)> = Vec::new();
+        // The author Git already uses is listed even if nobody saved it.
+        if let Some(author) = author.as_ref().filter(|_| !saved.iter().any(is_author)) {
+            let label = if author.local {
+                "Repository Git config"
+            } else {
+                "Global Git config"
+            };
+            let (name, email) = (author.name.clone(), author.email.clone());
+            profiles.push((
+                None,
+                GitProfile {
+                    label: label.to_owned(),
+                    name,
+                    email,
+                },
+            ));
+        }
+        profiles.extend(
+            saved
+                .into_iter()
+                .enumerate()
+                .map(|(index, profile)| (Some(index), profile)),
+        );
+        let open = self.session.read(cx).repository.is_some();
+        let rows = profiles
+            .into_iter()
+            .enumerate()
+            .map(|(place, (index, profile))| {
+                let assigned = is_author(&profile);
+                let letter = profile
+                    .label
+                    .chars()
+                    .next()
+                    .unwrap_or('?')
+                    .to_uppercase()
+                    .to_string();
+                let applied = profile.clone();
+                h_flex()
+                    .p(px(16.))
+                    .gap(px(12.))
+                    .rounded(px(16.))
+                    .border_1()
+                    .border_color(p.border_subtle)
+                    .bg(p.surface_secondary)
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .size(px(34.))
+                            .justify_center()
+                            .rounded_full()
+                            .bg(p.primary_soft)
+                            .text_color(p.text_link)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(letter),
+                    )
+                    .child(copy(
+                        profile.label.into(),
+                        format!("{} · {}", profile.name, profile.email).into(),
+                        cx,
+                    ))
+                    .when(index.is_none(), |this| {
+                        this.child(badge(t("settings.detected"), Tone::Info, cx))
+                    })
+                    .map(|this| match assigned {
+                        true => this.child(badge(t("settings.assigned"), Tone::Success, cx)),
+                        false => this.child(
+                            small_pill(("use-profile", place), t("settings.useForRepository"))
+                                .disabled(!open)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.use_profile(applied.clone(), window, cx);
+                                })),
+                        ),
+                    })
+                    .when_some(index, |this, index| {
+                        this.child(
+                            icon_button(
+                                ("delete-profile", place),
+                                "trash",
+                                t("settings.deleteProfile"),
+                            )
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    Preferences::update(cx, |preferences| {
+                                        if index < preferences.profiles.len() {
+                                            preferences.profiles.remove(index);
+                                        }
+                                    });
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
+                    .into_any_element()
+            });
+        let rows: Vec<_> = rows.collect();
+        let inputs = self
+            .profile
+            .iter()
+            .map(|input| div().flex_1().child(entry(input, cx)));
+        v_flex()
+            .gap(px(12.))
+            .map(|this| match rows.is_empty() {
+                true => this.child(nothing(t("settings.noProfiles"), cx)),
+                false => this.children(rows),
+            })
+            .child(
+                footer(cx)
+                    .gap(px(16.))
+                    .child(
+                        h_flex().gap(px(8.)).children(inputs).child(
+                            primary("add-profile", t("settings.addProfile"))
+                                .icon(icon("plus"))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.add_profile(window, cx)),
+                                ),
+                        ),
+                    )
+                    .child(
+                        h_flex()
+                            .pt(px(16.))
+                            .gap(px(12.))
+                            .border_t_1()
+                            .border_color(p.border_subtle)
+                            .child(copy(
+                                t("settings.credentialsTitle"),
+                                t("settings.credentialsHelp"),
+                                cx,
+                            ))
+                            .child(
+                                small_pill("reset-vault", t("settings.resetVault"))
+                                    .h(px(32.))
+                                    .icon(icon("key"))
+                                    .on_click(|_, window, cx| reset_credentials(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    // --- Automation ----------------------------------------------------------
+
+    fn agents(&self, cx: &mut Context<Self>) -> AnyElement {
+        let service = Services::get(cx).agents.clone();
+        let settings = service.settings();
+        let on = settings.agents_enabled;
+        let toggled = service.clone();
+        let enable = switch("agents-on", on, t("agents.featureEnabled"), cx).on_click(cx.listener(
+            move |this, _, window, cx| {
+                if let Err(error) = toggled.set_enabled(!on) {
+                    toast_error(&error, window, cx);
+                }
+                this.session.update(cx, |_, cx| cx.notify());
+            },
+        ));
+        let root = match settings.worktree_root.as_os_str().is_empty() {
+            true => t("agents.notConfigured"),
+            false => settings.worktree_root.display().to_string().into(),
+        };
+        let chosen = service.clone();
+        let choose = small_pill("agent-root", t("agents.choose")).on_click(cx.listener(
+            move |_, _, window, cx| {
+                let (this, service) = (cx.weak_entity(), chosen.clone());
+                choose_folder(window, cx, move |root, window, cx| {
+                    if let Err(error) = service.set_worktree_root(&root) {
+                        toast_error(&error, window, cx);
+                    }
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                });
+            },
+        ));
+        let limit = settings.max_concurrent;
+        let step = |id: &'static str, name: &'static str, next: usize| {
+            let service = service.clone();
+            icon_button(id, name, t("agents.concurrency"))
+                .disabled(!(1..=32).contains(&next))
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    if let Err(error) = service.set_concurrency(next) {
+                        toast_error(&error, window, cx);
+                    }
+                    cx.notify();
+                }))
+        };
+        let concurrency = h_flex()
+            .flex_none()
+            .gap(px(8.))
+            .child(step("agents-less", "minus", limit.saturating_sub(1)))
+            .child(div().w(px(22.)).text_center().child(limit.to_string()))
+            .child(step("agents-more", "plus", limit + 1));
+        let mut rows = vec![
+            setting(
+                t("agents.featureEnabled"),
+                t("agents.featureEnabledHelp"),
+                enable,
+                cx,
+            )
+            .into_any_element(),
+            setting(t("agents.worktreeRoot"), root, choose, cx).into_any_element(),
+            setting(
+                t("agents.concurrency"),
+                t("agents.concurrencyHelp"),
+                concurrency,
+                cx,
+            )
+            .into_any_element(),
+        ];
+        let Some(found) = &self.agents else {
+            rows.push(
+                crate::ui::loading(t("common.loading"), cx)
+                    .h(px(64.))
+                    .into_any_element(),
+            );
+            return group(rows, cx);
+        };
+        rows.extend(found.iter().map(|agent| {
+            let kind = agent.kind;
+            let on = settings.enabled_adapters.contains(&kind);
+            let service = service.clone();
+            let detail = match (agent.available, agent.version.is_empty()) {
+                (false, _) => t("agents.cliNotFound"),
+                (true, true) => t("agents.detected"),
+                (true, false) => agent.version.clone().into(),
+            };
+            let (state, tone) = match agent.available {
+                true => (t("agents.detected"), Tone::Success),
+                false => (t("agents.unavailable"), Tone::Neutral),
+            };
+            let toggle = switch(kind.label(), on, kind.label().into(), cx).on_click(cx.listener(
+                move |_, _, _, cx| {
+                    let enabled = service.settings().enabled_adapters;
+                    let wanted = |it: &AgentKind| enabled.contains(it) != (*it == kind);
+                    service.set_agents(
+                        &AgentKind::ALL
+                            .into_iter()
+                            .filter(wanted)
+                            .collect::<Vec<_>>(),
+                    );
+                    cx.notify();
+                },
+            ));
+            let control = h_flex()
+                .flex_none()
+                .gap(px(16.))
+                .child(badge(state, tone, cx))
+                .child(toggle);
+            setting(kind.label().into(), detail, control, cx).into_any_element()
+        }));
+        group(rows, cx)
+    }
+
+    fn save_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut settings = Services::get(cx).ai.settings();
+        settings.provider = self.provider;
+        settings.language = self.language;
+        settings.model = self.model.read(cx).value().trim().to_owned();
+        settings.base_url = self.base_url.read(cx).value().trim().to_owned();
+        match Services::get(cx).ai.set_settings(settings) {
+            Ok(()) => true,
+            Err(error) => {
+                toast_error(&error, window, cx);
+                false
+            }
+        }
+    }
+
+    fn change_key(&mut self, key: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let service = Services::get(cx).ai.clone();
+        let saved = key.is_some();
+        let job = move || match key {
+            Some(key) => service.set_key(&key),
+            None => service.remove_key(),
+        };
+        cx.work(window, job, move |this, result, window, cx| match result {
+            Ok(()) => {
+                this.has_key = saved;
+                this.key
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                let text = if saved {
+                    "ai.keySaved"
+                } else {
+                    "ai.keyRemoved"
+                };
+                toast(Tone::Success, t(text), window, cx);
+                cx.notify();
+            }
+            Err(error) => toast_error(&error, window, cx),
+        });
+    }
+
+    /// Tries what is on the screen, so it is saved first.
+    fn test_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.save_ai(window, cx) {
+            return;
+        }
+        self.testing = true;
+        self.test = Some(t("ai.testing"));
+        cx.notify();
+        let service = Services::get(cx).ai.clone();
+        cx.work(
+            window,
+            move || service.test_connection(),
+            |this, result, _, cx| {
+                this.testing = false;
+                this.test = Some(match result {
+                    Ok(_) => t("ai.testOk"),
+                    Err(error) => format!(
+                        "{}: {}",
+                        t("ai.testFailed"),
+                        crate::format::error_text(&error)
+                    )
+                    .into(),
+                });
+                cx.notify();
+            },
+        );
+    }
+
+    fn ai(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *cx.palette();
+        let provider = self.provider;
+        let status = match (provider, &self.agents) {
+            (AiProvider::OpenCode, Some(agents)) => {
+                match agents
+                    .iter()
+                    .find(|agent| agent.kind == AgentKind::OpenCode && agent.available)
+                {
+                    Some(agent) => tr!("ai.opencodeDetected", version = agent.version),
+                    None => t("ai.opencodeMissing"),
+                }
+            }
+            (AiProvider::OpenCode, None) => t("ai.opencodeHelp"),
+            _ => SharedString::default(),
+        };
+        let providers = vec![
+            (AiProvider::OpenCode, t("ai.providerOpencode")),
+            (AiProvider::OpenAi, t("ai.providerOpenai")),
+            (AiProvider::Anthropic, t("ai.providerAnthropic")),
+        ];
+        let languages = vec![
+            (LanguageChoice::Auto, t("ai.languageAuto")),
+            (LanguageChoice::En, t("ai.languageEn")),
+            (LanguageChoice::It, t("ai.languageIt")),
+        ];
+        let (for_provider, for_language) = (cx.weak_entity(), cx.weak_entity());
+        let wide = |control: AnyElement| div().flex_none().w(px(340.)).child(control);
+        let provider_choice = dropdown(
+            "ai-provider",
+            providers,
+            &provider,
+            move |provider, _, cx| {
+                let _ = for_provider.update(cx, |this, cx| {
+                    this.provider = provider;
+                    this.test = None;
+                    cx.notify();
+                });
+            },
+        );
+        let language_choice = dropdown(
+            "ai-language",
+            languages,
+            &self.language,
+            move |language, _, cx| {
+                let _ = for_language.update(cx, |this, cx| {
+                    this.language = language;
+                    cx.notify();
+                });
+            },
+        );
+        let model_help = match provider {
+            AiProvider::OpenCode => t("ai.modelOpencodeHelp"),
+            _ => t("ai.modelHelp"),
+        };
+        let mut rows = vec![
+            setting(
+                t("ai.provider"),
+                status,
+                wide(provider_choice.into_any_element()),
+                cx,
+            )
+            .into_any_element(),
+        ];
+        if provider == AiProvider::OpenAi {
+            let input = wide(entry(&self.base_url, cx).into_any_element());
+            rows.push(setting(t("ai.baseUrl"), t("ai.baseUrlHelp"), input, cx).into_any_element());
+        }
+        let input = wide(entry(&self.model, cx).into_any_element());
+        rows.push(setting(t("ai.model"), model_help, input, cx).into_any_element());
+        if provider != AiProvider::OpenCode {
+            let state = if self.has_key {
+                "ai.apiKeySaved"
+            } else {
+                "ai.apiKeyMissing"
+            };
+            let controls = h_flex()
+                .flex_none()
+                .gap(px(8.))
+                .child(div().w(px(200.)).child(entry(&self.key, cx)))
+                .child(
+                    small_pill("save-key", t("ai.apiKeySave")).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            let key = this.key.read(cx).value().to_string();
+                            this.change_key(Some(key), window, cx);
+                        },
+                    )),
+                )
+                .child(
+                    small_pill("remove-key", t("ai.apiKeyRemove"))
+                        .disabled(!self.has_key)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.change_key(None, window, cx)),
+                        ),
+                );
+            rows.push(setting(t("ai.apiKey"), t(state), controls, cx).into_any_element());
+        }
+        let language = wide(language_choice.into_any_element());
+        let none = SharedString::default();
+        rows.push(setting(t("ai.language"), none, language, cx).into_any_element());
+        if provider != AiProvider::OpenCode {
+            let button = small_pill("test-ai", t("ai.testConnection"))
+                .loading(self.testing)
+                .disabled(self.testing)
+                .on_click(cx.listener(|this, _, window, cx| this.test_ai(window, cx)));
+            let result = self.test.clone().unwrap_or_default();
+            rows.push(setting(t("ai.testConnection"), result, button, cx).into_any_element());
+        }
+        v_flex()
+            .gap(px(20.))
+            .child(group(rows, cx))
+            .child(
+                footer(cx).child(
+                    h_flex()
+                        .gap(px(12.))
+                        .child(
+                            primary("save-ai", t("ai.save"))
+                                .icon(icon("floppy-disk"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.save_ai(window, cx) {
+                                        toast(Tone::Success, t("ai.saved"), window, cx);
+                                    }
+                                })),
+                        )
+                        .when(provider != AiProvider::OpenCode, |this| {
+                            this.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(t("ai.apiKeyHelp")),
+                            )
+                        }),
+                ),
+            )
+            .into_any_element()
+    }
+
+    // --- System --------------------------------------------------------------
+
+    fn export_diagnostics(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let services = Services::get(cx);
+        let (logs, workspace) = (services.folders.logs(), services.workspace.clone());
+        let update = services.updates.state();
+        let folder = dirs::document_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir);
+        let chosen = cx.prompt_for_new_path(&folder, Some("gittree-diagnostics.zip"));
+        cx.spawn_in(window, async move |this, cx| {
+            let target = match chosen.await {
+                Ok(Ok(Some(target))) => target,
+                _ => return,
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.diagnostics = Some(t("settings.exportingDiagnostics"));
+                cx.notify();
+                let job = move || {
+                    let git = installed_git_version()
+                        .map(|it| it.to_string())
+                        .unwrap_or_default();
+                    let paths: Vec<_> = workspace.entries().into_iter().map(|it| it.path).collect();
+                    gittree_services::diagnostics::export(&target, &logs, &git, &update, &paths)
+                };
+                cx.work(window, job, |this, result, window, cx| {
+                    let (tone, text) = match result {
+                        Ok(()) => (Tone::Success, t("settings.diagnosticsExported")),
+                        Err(error) => (Tone::Error, crate::format::error_text(&error).into()),
+                    };
+                    this.diagnostics = Some(text.clone());
+                    toast(tone, text, window, cx);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn about(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *cx.palette();
+        let state = &self.session.read(cx).update;
+        let failed = state
+            .error
+            .as_ref()
+            .map(|error| tr!("updates.failed", error = error));
+        let available = state
+            .available
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let (name, label, text) = match &state.status {
+            UpdateStatus::Disabled => (
+                "arrows-clockwise",
+                t("settings.checkUpdate"),
+                t("settings.updateUnavailable"),
+            ),
+            UpdateStatus::Idle => (
+                "arrows-clockwise",
+                t("settings.checkUpdate"),
+                t("settings.upToDate"),
+            ),
+            UpdateStatus::Checking => (
+                "arrows-clockwise",
+                t("settings.checkUpdate"),
+                t("settings.checking"),
+            ),
+            UpdateStatus::Available => (
+                "download-simple",
+                t("settings.downloadUpdate"),
+                format!("{} ({available})", t("settings.updateAvailable")).into(),
+            ),
+            UpdateStatus::Downloading(progress) => (
+                "download-simple",
+                t("settings.downloadUpdate"),
+                tr!("updates.downloading", progress = progress),
+            ),
+            UpdateStatus::Downloaded => (
+                "package",
+                t("settings.installUpdate"),
+                t("settings.updateReady"),
+            ),
+            UpdateStatus::Installing => (
+                "package",
+                t("settings.installUpdate"),
+                t("updates.installing"),
+            ),
+        };
+        let busy = matches!(
+            state.status,
+            UpdateStatus::Checking | UpdateStatus::Downloading(_) | UpdateStatus::Installing
+        );
+        let next = matches!(
+            state.status,
+            UpdateStatus::Available | UpdateStatus::Downloaded
+        );
+        let blocked = busy || state.status == UpdateStatus::Disabled;
+        let update = small_pill("check-update", label)
+            .icon(icon(name))
+            .loading(busy)
+            .disabled(blocked)
+            .on_click(cx.listener(move |_, _, window, cx| {
+                if next {
+                    return continue_update(window, cx);
+                }
+                let updates = Services::get(cx).updates.clone();
+                cx.work(
+                    window,
+                    move || updates.check(),
+                    |_, checked, window, cx| {
+                        if let Err(error) = checked {
+                            toast_error(&error, window, cx);
+                        }
+                    },
+                );
+            }));
+        let note = |text: SharedString| {
+            div()
+                .min_w_0()
+                .text_size(px(12.))
+                .text_color(p.text_secondary)
+                .child(text)
+        };
+        v_flex()
+            .gap(px(14.))
+            .text_size(px(12.))
+            .text_color(p.text_secondary)
+            .when_some(self.git_warning.clone(), |this, text| {
+                this.child(div().text_color(p.warning_text).child(text))
+            })
+            .child(t("settings.aboutDescription"))
+            .child(
+                h_flex()
+                    .gap(px(4.))
+                    .child(t("settings.aboutCreatedBy"))
+                    .child(
+                        div()
+                            .text_color(p.text_primary)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Lorenzo Giannoccaro"),
+                    )
+                    .child("<lorenzo.giannoccaro998@gmail.com>"),
+            )
+            .child(
+                div()
+                    .id("repository-link")
+                    .text_color(p.text_link)
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .child("github.com/giannoccarol/gittree")
+                    .on_click(|_, _, cx| cx.open_url("https://github.com/giannoccarol/gittree")),
+            )
+            .child(
+                h_flex()
+                    .mt(px(12.))
+                    .gap(px(12.))
+                    .child(update)
+                    .child(note(failed.unwrap_or(text))),
+            )
+            .child(
+                h_flex()
+                    .mt(px(12.))
+                    .gap(px(12.))
+                    .child(
+                        small_pill("export-diagnostics", t("settings.exportDiagnostics"))
+                            .icon(icon("file-zip"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.export_diagnostics(window, cx);
+                            })),
+                    )
+                    .children(self.diagnostics.clone().map(note)),
+            )
+            .child(
+                div()
+                    .text_color(p.text_tertiary)
+                    .child(t("settings.exportDiagnosticsHelp")),
+            )
+            .into_any_element()
+    }
+}
+
+fn reset_credentials(window: &mut Window, cx: &mut App) {
+    Question {
+        title: t("settings.vaultResetTitle"),
+        message: t("settings.vaultResetConfirm"),
+        action: t("settings.vaultResetAction"),
+        danger: true,
+    }
+    .ask(window, cx, |window, cx| {
+        let hosting = Services::get(cx).hosting.clone();
+        Session::global(cx).update(cx, |_, cx| {
+            cx.work(
+                window,
+                move || hosting.reset(),
+                |_, result, window, cx| match result {
+                    Ok(()) => {
+                        toast(Tone::Success, t("settings.vaultResetDone"), window, cx);
+                        cx.emit(SessionEvent::Accounts);
+                    }
+                    Err(error) => toast_error(&error, window, cx),
+                },
+            );
+        });
+    });
+}
+
+/// Name and explanation of a setting.
+fn copy(title: SharedString, detail: SharedString, cx: &App) -> Div {
+    let p = cx.palette();
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .when(!detail.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(relative(1.45))
+                    .text_color(p.text_tertiary)
+                    .child(detail),
+            )
+        })
+}
+
+fn setting(title: SharedString, detail: SharedString, control: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .min_h(px(64.))
+        .px(px(20.))
+        .py(px(12.))
+        .gap(px(16.))
+        .child(copy(title, detail, cx))
+        .child(control)
+}
+
+/// Rows with a line between them.
+fn group(rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+    let p = *cx.palette();
+    let rows = rows.into_iter().enumerate().map(|(index, row)| {
+        div()
+            .when(index > 0, |this| {
+                this.border_t_1().border_color(p.border_subtle)
+            })
+            .child(row)
+    });
+    v_flex()
+        .rounded(px(16.))
+        .border_1()
+        .border_color(p.border_subtle)
+        .children(rows)
+        .into_any_element()
+}
+
+fn footer(cx: &App) -> Div {
+    let p = cx.palette();
+    v_flex()
+        .p(px(16.))
+        .rounded(px(16.))
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_secondary)
+}
+
+fn nothing(text: SharedString, cx: &App) -> AnyElement {
+    h_flex()
+        .h(px(80.))
+        .justify_center()
+        .text_color(cx.palette().text_tertiary)
+        .child(text)
+        .into_any_element()
+}
+
+fn entry(state: &Entity<InputState>, cx: &App) -> Input {
+    with_height(Input::new(state), 34.)
+        .rounded(RADIUS)
+        .bg(cx.palette().surface_input)
+}
+
+impl Render for Settings {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *cx.palette();
+        let pages = PAGES.iter().flat_map(|(_, pages)| pages.iter());
+        let (_, name, title) = pages
+            .clone()
+            .find(|page| page.0 == self.page)
+            .copied()
+            .unwrap_or(PAGES[0].1[0]);
+        let help = match self.page {
+            Page::Appearance => t("settings.appearanceHelp"),
+            Page::Toolbar => t("settings.toolbarHelp"),
+            Page::Shortcuts => t("settings.shortcutsHelp"),
+            Page::AutoFetch => t("settings.autoFetchHelp"),
+            Page::Remotes => t("settings.remotesHelp"),
+            Page::Accounts => t("settings.accountsHelp"),
+            Page::Agents => t("agents.settingsHelp"),
+            Page::Ai => t("ai.settingsHelp"),
+            Page::About => format!(
+                "GitTree {} — Beta",
+                Services::get(cx).updates.state().current
+            )
+            .into(),
+        };
+        let body = match self.page {
+            Page::Appearance => self.appearance(cx),
+            Page::Toolbar => self.toolbar(cx),
+            Page::Shortcuts => self.shortcuts(cx),
+            Page::AutoFetch => self.auto_fetch(cx),
+            Page::Remotes => self.remotes(cx),
+            Page::Accounts => self.accounts(cx),
+            Page::Agents => self.agents(cx),
+            Page::Ai => self.ai(cx),
+            Page::About => self.about(cx),
+        };
+        let about = self.page == Page::About;
+        v_flex()
+            .size_full()
+            .rounded(px(20.))
+            .overflow_hidden()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(80.))
+                    .px(px(24.))
+                    .border_b_1()
+                    .border_color(p.border_subtle)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(eyebrow(t("settings.eyebrow").to_uppercase(), cx))
+                            .child(
+                                heading(t("settings.title"))
+                                    .text_size(px(20.))
+                                    .line_height(px(28.)),
+                            ),
+                    )
+                    .child(
+                        icon_button("settings-close", "x", t("common.close"))
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(self.navigation(cx))
+                    .child(
+                        div().flex_1().min_w_0().h_full().child(
+                            v_flex()
+                                .id("settings-page")
+                                .size_full()
+                                .px(px(36.))
+                                .py(px(32.))
+                                .gap(px(20.))
+                                .child(
+                                    h_flex()
+                                        .flex_none()
+                                        .pb(px(20.))
+                                        .gap(px(12.))
+                                        .border_b_1()
+                                        .border_color(p.border_subtle)
+                                        .child(
+                                            h_flex()
+                                                .flex_none()
+                                                .size(px(40.))
+                                                .justify_center()
+                                                .rounded(RADIUS)
+                                                .bg(p.primary_soft)
+                                                .text_color(p.text_link)
+                                                .child(icon(name).size(px(20.))),
+                                        )
+                                        .child(
+                                            v_flex().min_w_0().child(heading(t(title))).child(
+                                                div()
+                                                    .text_size(px(12.))
+                                                    .text_color(p.text_secondary)
+                                                    .when(about, |this| this.font_family(mono(cx)))
+                                                    .child(help),
+                                            ),
+                                        ),
+                                )
+                                .child(body)
+                                .overflow_y_scrollbar(),
+                        ),
+                    ),
+            )
+    }
+}

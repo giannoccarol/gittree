@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/gittree-core", "crates/gittree-services", "crates/gittree-app"]
+
+[workspace.package]
+# The version of GitTree is in package.json, where releases write it.
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/giannoccarol/gittree"
+
+[workspace.dependencies]
+gittree-core = { path = "crates/gittree-core" }
+gittree-services = { path = "crates/gittree-services" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+regex = "1"
+url = "2"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Drawing without optimizations is too slow to be judged, and the
+# dependencies are compiled only once.
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

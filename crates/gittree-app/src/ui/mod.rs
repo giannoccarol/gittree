@@ -1,0 +1,709 @@
+//! Building blocks shared by the views.
+
+mod form;
+mod picker;
+mod scroll;
+
+pub use form::{Form, Values};
+pub use picker::{Picker, branch_picker, picker_value};
+pub use scroll::SmoothScroll;
+
+use gpui::prelude::*;
+use gpui::{
+    Anchor, AnyElement, App, Div, ElementId, Entity, Focusable, FontWeight, Hsla, SharedString,
+    Stateful, Window, div, px, relative,
+};
+use gpui_component::button::{Button, ButtonRounded, ButtonVariant, ButtonVariants};
+use gpui_component::dialog::Dialog;
+use gpui_component::input::{Input, InputState};
+use gpui_component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_component::notification::{Notification, NotificationType};
+use gpui_component::{Icon, Sizable, Size, WindowExt, h_flex, v_flex};
+
+use crate::assets::icon;
+use crate::i18n::t;
+use crate::theme::{ActivePalette, RADIUS, RADIUS_PANEL, mono};
+
+const PILL: ButtonRounded = ButtonRounded::Size(px(999.));
+
+/// Icons take three quarters of the size of their button.
+const fn icon_size(size: f32) -> Size {
+    Size::Size(px(size / 0.75))
+}
+
+fn labeled(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    text: f32,
+    weight: FontWeight,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .rounded(PILL)
+        .accessibility_label(label.clone())
+        .child(div().text_size(px(text)).font_weight(weight).child(label))
+}
+
+/// The usual button.
+pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    labeled(id, label, 12., FontWeight::SEMIBOLD)
+        .secondary()
+        .with_size(icon_size(16.))
+        .h(px(32.))
+        .px(px(12.))
+        .border_1()
+}
+
+/// The main action of a view.
+pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    pill(id, label).primary().h(px(34.)).px(px(16.))
+}
+
+pub fn danger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    primary(id, label).danger()
+}
+
+/// Lower button for rows and panel headers.
+pub fn small_pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    labeled(id, label, 11., FontWeight::MEDIUM)
+        .with_size(icon_size(14.))
+        .h(px(28.))
+        .px(px(12.))
+}
+
+/// Round button with an icon. The label is its tooltip and its spoken name.
+pub fn icon_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .icon(icon(name))
+        .secondary()
+        .border_1()
+        .rounded(PILL)
+        .with_size(icon_size(17.))
+        .size(px(34.))
+        .accessibility_label(label.clone())
+        .tooltip(label)
+}
+
+pub fn small_icon_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+) -> Button {
+    icon_button(id, name, label)
+        .with_size(icon_size(14.))
+        .size(px(26.))
+}
+
+/// Button that opens a menu with one choice for each option.
+pub fn dropdown<T: Clone + PartialEq + 'static>(
+    id: impl Into<ElementId>,
+    options: Vec<(T, SharedString)>,
+    selected: &T,
+    on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+) -> impl IntoElement {
+    let selected = selected.clone();
+    let label = options.iter().find(|(value, _)| *value == selected);
+    let label = label.map(|(_, label)| label.clone()).unwrap_or_default();
+    Button::new(id)
+        .secondary()
+        .rounded(PILL)
+        .h(px(34.))
+        .w_full()
+        .px(px(12.))
+        .border_1()
+        .accessibility_label(label.clone())
+        .child(
+            h_flex()
+                .w_full()
+                .justify_between()
+                .gap(px(6.))
+                .text_size(px(11.))
+                .child(div().min_w_0().truncate().child(label))
+                .child(icon("caret-down").size(px(12.)).flex_none()),
+        )
+        .dropdown_menu(move |menu, _, _| {
+            let menu = menu.scrollable(true).max_h(px(320.));
+            options.iter().fold(menu, |menu, (value, label)| {
+                let (on_change, chosen) = (on_change.clone(), value.clone());
+                menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .checked(*value == selected)
+                        .on_click(move |_, window, cx| on_change(chosen.clone(), window, cx)),
+                )
+            })
+        })
+}
+
+/// One button of a [`segmented`] row.
+pub struct Segment<T> {
+    value: T,
+    label: SharedString,
+    icon: Option<&'static str>,
+    count: usize,
+}
+
+impl<T> Segment<T> {
+    pub fn new(value: T, label: impl Into<SharedString>) -> Self {
+        Self {
+            value,
+            label: label.into(),
+            icon: None,
+            count: 0,
+        }
+    }
+
+    pub fn icon(mut self, name: &'static str) -> Self {
+        self.icon = Some(name);
+        self
+    }
+
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = count;
+        self
+    }
+}
+
+/// Row of buttons where one is active. `height` is the one of the buttons.
+pub fn segmented<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    height: f32,
+    options: impl IntoIterator<Item = Segment<T>>,
+    active: T,
+    on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = cx.palette();
+    let small = options_are_small(height);
+    let buttons = options.into_iter().enumerate().map(|(index, option)| {
+        let on_change = on_change.clone();
+        let value = option.value;
+        let selected = value == active;
+        Button::new((id, index))
+            .ghost()
+            // Shares the room when the control is as wide as its parent.
+            .flex_grow(1.)
+            .rounded(PILL)
+            .h(px(height))
+            .px(px(if small { 12. } else { 16. }))
+            .when(selected, |this| this.bg(p.surface_primary).shadow_xs())
+            .aria_selected(selected)
+            .accessibility_label(option.label.clone())
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .text_size(px(if small { 11. } else { 12. }))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if selected {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    })
+                    .children(option.icon.map(|name| icon(name).size(px(16.))))
+                    .child(option.label)
+                    .when(option.count > 0, |this| {
+                        this.child(counter(option.count, cx))
+                    }),
+            )
+            .on_click(move |_, window, cx| on_change(value, window, cx))
+    });
+    h_flex()
+        .id(id)
+        .flex_none()
+        .gap(px(2.))
+        .p(px(3.))
+        .rounded_full()
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_secondary)
+        .children(buttons)
+}
+
+fn options_are_small(height: f32) -> bool {
+    height <= 24.
+}
+
+pub fn counter(count: usize, cx: &App) -> impl IntoElement + use<> {
+    let p = cx.palette();
+    h_flex()
+        .flex_none()
+        .justify_center()
+        .h(px(18.))
+        .min_w(px(18.))
+        .px(px(5.))
+        .rounded_full()
+        .bg(p.primary_soft)
+        .text_color(p.text_link)
+        .text_size(px(10.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(count.to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Neutral,
+    Success,
+    Warning,
+    Error,
+    Info,
+    /// References and the like.
+    Branch,
+    Signal,
+}
+
+impl Tone {
+    /// Background and text.
+    pub fn colors(self, cx: &App) -> (Hsla, Hsla) {
+        let p = cx.palette();
+        match self {
+            Self::Neutral => (p.surface_tertiary, p.text_secondary),
+            Self::Success => (p.success_soft, p.success_text),
+            Self::Warning => (p.warning_soft, p.warning_text),
+            Self::Error => (p.error_soft, p.error_text),
+            Self::Info => (p.info_soft, p.info),
+            Self::Branch => (p.primary_soft, p.text_link),
+            Self::Signal => (p.signal_soft, p.signal_text),
+        }
+    }
+}
+
+pub fn badge(text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
+    let (background, color) = tone.colors(cx);
+    div()
+        .flex_none()
+        .max_w(px(180.))
+        .px(px(8.))
+        .rounded_full()
+        .bg(background)
+        .text_color(color)
+        .text_size(px(10.))
+        .line_height(px(20.))
+        .font_weight(FontWeight::MEDIUM)
+        .truncate()
+        .child(text.into())
+}
+
+/// A rounded area of the window.
+pub fn panel(cx: &App) -> Div {
+    let p = cx.palette();
+    v_flex()
+        .min_w_0()
+        .min_h_0()
+        .overflow_hidden()
+        .rounded(RADIUS_PANEL)
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_primary)
+}
+
+/// A group inside a panel.
+pub fn card(cx: &App) -> Div {
+    let p = cx.palette();
+    v_flex()
+        .p(px(16.))
+        .gap(px(12.))
+        .rounded(RADIUS)
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_primary)
+}
+
+/// Small caption over a title.
+pub fn eyebrow(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(px(10.))
+        .line_height(px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.palette().text_tertiary)
+        .child(text.into())
+}
+
+pub fn heading(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(16.))
+        .line_height(px(23.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.into())
+}
+
+pub fn title_block(
+    caption: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    v_flex()
+        .min_w_0()
+        .child(eyebrow(caption, cx))
+        .child(heading(title).truncate())
+}
+
+pub fn secondary_text(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_color(cx.palette().text_secondary)
+        .line_height(relative(1.45))
+        .child(text.into())
+}
+
+/// Code, hashes, branches and paths.
+pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .font_family(mono(cx))
+        .text_size(px(12.))
+        .child(text.into())
+}
+
+/// Shown where there is nothing to list.
+pub fn empty_state(name: &'static str, text: impl Into<SharedString>, cx: &App) -> Div {
+    let p = cx.palette();
+    v_flex()
+        .size_full()
+        .min_h(px(90.))
+        .items_center()
+        .justify_center()
+        .gap(px(10.))
+        .p(px(20.))
+        .text_color(p.text_tertiary)
+        .child(icon(name).size(px(26.)))
+        .child(div().max_w(px(380.)).text_center().child(text.into()))
+}
+
+pub fn spinner(cx: &App) -> impl IntoElement + use<> {
+    gpui_component::spinner::Spinner::new()
+        .icon(icon("circle-notch"))
+        .color(cx.palette().text_tertiary)
+}
+
+/// Text next to a turning icon, for a running operation.
+pub fn loading(text: impl Into<SharedString>, cx: &App) -> Div {
+    h_flex()
+        .size_full()
+        .justify_center()
+        .gap(px(8.))
+        .p(px(20.))
+        .text_color(cx.palette().text_tertiary)
+        .child(spinner(cx))
+        .child(text.into())
+}
+
+/// Round field to filter or search, with an icon in front.
+pub fn search_field(
+    state: &Entity<InputState>,
+    name: &'static str,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let p = cx.palette();
+    let focused = state.focus_handle(cx).contains_focused(window, cx);
+    h_flex()
+        .h(px(34.))
+        .min_w_0()
+        .pl(px(12.))
+        .pr(px(4.))
+        .rounded_full()
+        .border_1()
+        .border_color(if focused {
+            p.border_focus
+        } else {
+            p.border_default
+        })
+        .bg(p.surface_input)
+        .child(
+            icon(name)
+                .size(px(14.))
+                .flex_none()
+                .text_color(p.text_tertiary),
+        )
+        .child(
+            Input::new(state)
+                .appearance(false)
+                .small()
+                .text_size(px(11.))
+                .cleanable(true),
+        )
+}
+
+/// A switch that is on or off.
+pub fn switch(id: impl Into<ElementId>, on: bool, label: SharedString, cx: &App) -> Stateful<Div> {
+    let p = *cx.palette();
+    h_flex()
+        .id(id)
+        .role(gpui::Role::Switch)
+        .aria_label(label)
+        .aria_toggled(if on {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .flex_none()
+        .w(px(40.))
+        .h(px(24.))
+        .px(px(3.))
+        .rounded_full()
+        .border_1()
+        .border_color(p.border_default)
+        .bg(if on {
+            p.primary_soft
+        } else {
+            p.surface_tertiary
+        })
+        .when(on, |this| this.justify_end())
+        .cursor_pointer()
+        .hover(move |style| style.border_color(p.border_strong))
+        .child(
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .bg(if on { p.primary } else { p.text_tertiary }),
+        )
+}
+
+/// The height of an input: its own `h` is only for the ones with many lines.
+pub fn with_height(input: Input, height: f32) -> Input {
+    Styled::h(input, px(height))
+}
+
+/// A message inside a view, with optional buttons.
+pub fn notice(
+    tone: Tone,
+    name: &'static str,
+    title: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let (background, color) = tone.colors(cx);
+    let text = text.into();
+    h_flex()
+        .flex_none()
+        .items_start()
+        .gap(px(10.))
+        .px(px(14.))
+        .py(px(10.))
+        .rounded(RADIUS)
+        .bg(background)
+        .child(icon(name).size(px(18.)).text_color(color))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(title.into()),
+                )
+                .when(!text.is_empty(), |this| {
+                    this.child(div().line_height(relative(1.45)).child(text))
+                }),
+        )
+}
+
+/// A row of a list that reacts to the pointer.
+pub fn list_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    let p = *cx.palette();
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .rounded(px(8.))
+        .cursor_pointer()
+        .when(selected, |this| this.bg(p.primary_soft))
+        .when(!selected, |this| {
+            this.hover(move |style| style.bg(p.surface_hover))
+        })
+}
+
+/// Labeled field of a form.
+pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
+    v_flex()
+        .w_full()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(cx.palette().text_secondary)
+                .child(label.into()),
+        )
+        .child(control)
+}
+
+pub fn toast(kind: Tone, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    struct Toast;
+    let text: SharedString = text.into();
+    if text.is_empty() {
+        return;
+    }
+    let (kind, seconds) = match kind {
+        Tone::Success => (NotificationType::Success, 3),
+        Tone::Warning => (NotificationType::Warning, 6),
+        Tone::Error => (NotificationType::Error, 8),
+        _ => (NotificationType::Info, 3),
+    };
+    let toast = Notification::new()
+        .id1::<Toast>(text.clone())
+        .message(text)
+        .with_type(kind)
+        .placement(Anchor::TopCenter)
+        .timeout(Some(std::time::Duration::from_secs(seconds)));
+    window.push_notification(toast, cx);
+}
+
+pub fn toast_error(error: &gittree_core::Error, window: &mut Window, cx: &mut App) {
+    log::warn!("{error}");
+    toast(Tone::Error, crate::format::error_text(error), window, cx);
+}
+
+/// Asks before an operation.
+pub struct Question {
+    pub title: SharedString,
+    pub message: SharedString,
+    pub action: SharedString,
+    pub danger: bool,
+}
+
+impl Question {
+    pub fn ask(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        on_yes: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        let on_yes = std::rc::Rc::new(std::cell::Cell::new(Some(on_yes)));
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let on_yes = on_yes.clone();
+            let variant = if self.danger {
+                ButtonVariant::Danger
+            } else {
+                ButtonVariant::Primary
+            };
+            dialog
+                .confirm()
+                .centered()
+                .width(px(440.))
+                .title(heading(self.title.clone()))
+                .description(
+                    div()
+                        .line_height(relative(1.45))
+                        .child(self.message.clone()),
+                )
+                .ok_text(self.action.clone())
+                .ok_variant(variant)
+                .cancel_text(t("common.cancel"))
+                .on_ok(move |_, window, cx| {
+                    if let Some(on_yes) = on_yes.take() {
+                        window.defer(cx, on_yes);
+                    }
+                    true
+                })
+        });
+    }
+}
+
+/// An entry of a menu. A disabled one explains why.
+pub fn menu_item(
+    name: &'static str,
+    label: impl Into<SharedString>,
+    blocked: Option<SharedString>,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
+    let label = label.into();
+    let Some(reason) = blocked else {
+        return PopupMenuItem::new(label)
+            .icon(icon(name))
+            .on_click(move |_, window, cx| on_click(window, cx));
+    };
+    let spoken = format!("{label}: {reason}");
+    PopupMenuItem::element(move |_, cx: &mut App| {
+        let p = cx.palette();
+        h_flex()
+            .py(px(3.))
+            .gap(px(8.))
+            .items_start()
+            .text_color(p.text_tertiary)
+            .child(icon(name).size(px(14.)).mt(px(2.)))
+            .child(
+                v_flex().child(label.clone()).child(
+                    div()
+                        .max_w(px(260.))
+                        .text_size(px(11.))
+                        .child(reason.clone()),
+                ),
+            )
+    })
+    .accessibility_label(spoken)
+    .disabled(true)
+}
+
+/// Dialog with free content and a close button.
+pub fn show_dialog(
+    caption: Option<SharedString>,
+    title: impl Into<SharedString>,
+    width: f32,
+    window: &mut Window,
+    cx: &mut App,
+    content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+) {
+    let title = title.into();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        framed(dialog, width, caption.clone(), title.clone(), cx).child(content(window, cx))
+    });
+}
+
+/// The frame of every dialog: caption, title and a button to close it.
+pub fn framed(
+    dialog: Dialog,
+    width: f32,
+    caption: Option<SharedString>,
+    title: SharedString,
+    cx: &App,
+) -> Dialog {
+    dialog
+        .w(px(width))
+        .centered()
+        .p(px(24.))
+        .gap(px(16.))
+        .rounded(px(20.))
+        .close_button(false)
+        .title(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(12.))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .children(caption.map(|text| eyebrow(text.to_uppercase(), cx)))
+                        .child(heading(title)),
+                )
+                .child(
+                    icon_button("dialog-close", "x", t("common.close"))
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+        )
+}
+
+/// Dialog around a view that keeps its own state.
+pub fn show_view<V: Render>(
+    caption: Option<SharedString>,
+    title: impl Into<SharedString>,
+    width: f32,
+    view: Entity<V>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    show_dialog(caption, title, width, window, cx, move |_, _| {
+        view.clone().into_any_element()
+    });
+}
+
+pub fn caret(open: bool) -> Icon {
+    icon(if open { "caret-down" } else { "caret-right" }).size(px(12.))
+}
+
+pub type Menu = PopupMenu;

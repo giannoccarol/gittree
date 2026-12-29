@@ -1,0 +1,251 @@
+//! Start of the program.
+
+use gittree_services::http::SystemHttpClient;
+use gittree_services::logging::FileLogger;
+use gittree_services::single_instance::{Message, claim};
+use gittree_services::vault::SystemKeyring;
+use gpui::prelude::*;
+use gpui::{
+    App, AsyncApp, Bounds, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, point, px,
+    size,
+};
+use gpui_component::{Root, TitleBar};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::assets::{Assets, load_fonts};
+use crate::preferences::Preferences;
+use crate::services::{Folders, ServiceEvent, Services};
+use crate::session::{Session, SessionEvent};
+use crate::views::shell::{self, Shell};
+use crate::{frame, i18n, theme};
+
+/// Linux desktops look for `gittree.desktop`, where the icon is.
+pub const APP_ID: &str = if cfg!(target_os = "linux") {
+    "gittree"
+} else {
+    "com.lorenzogit.gittree"
+};
+
+/// What reaches the interface from other threads.
+enum External {
+    Service(ServiceEvent),
+    Instance(Message),
+    Link(String),
+}
+
+pub fn run() {
+    let folders = Folders::system();
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let level = arguments
+        .iter()
+        .find_map(|argument| argument.strip_prefix("--log-level="));
+    let level = level
+        .and_then(|level| level.parse().ok())
+        .unwrap_or(log::LevelFilter::Info);
+    match FileLogger::new(&folders.logs()) {
+        Ok(logger) => logger.install(level),
+        Err(error) => eprintln!("Could not open the log: {error}"),
+    }
+    let link = arguments
+        .into_iter()
+        .find(|argument| argument.starts_with("gittree://"));
+    let (sender, receiver) = async_channel::unbounded();
+    let from_instance = sender.clone();
+    let version = gittree_services::VERSION;
+    let instance = claim(&folders.data, version, link.clone(), move |message| {
+        let _ = from_instance.send_blocking(External::Instance(message));
+    });
+    let _instance = match instance {
+        Ok(Some(instance)) => Some(instance),
+        Ok(None) => return,
+        Err(error) => {
+            log::warn!("Could not look for a running GitTree: {error}");
+            None
+        }
+    };
+
+    let app = gpui_platform::application().with_assets(Assets);
+    let from_system = sender.clone();
+    app.on_open_urls(move |links| {
+        for link in links {
+            let _ = from_system.send_blocking(External::Link(link));
+        }
+    });
+    app.run(move |cx: &mut App| {
+        let services = Services::new(
+            folders.clone(),
+            SystemKeyring,
+            Arc::new(SystemHttpClient::default()),
+            |kind| kind.program(),
+            move |event| drop(sender.send_blocking(External::Service(event))),
+        );
+        cx.set_global(services);
+        cx.set_global(Preferences::load(folders.data.join("preferences.json")));
+        prepare(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.on_app_quit(|cx| {
+            let agents = Services::get(cx).agents.clone();
+            blocking::unblock(move || agents.shutdown(Duration::from_secs(3)))
+        })
+        .detach();
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            let opened = cx.update(open_window).await;
+            match opened {
+                Ok(window) => {
+                    if let Some(link) = link {
+                        deliver(External::Link(link), &window, cx);
+                    }
+                    start_updates(cx);
+                    while let Ok(external) = receiver.recv().await {
+                        deliver(external, &window, cx);
+                    }
+                }
+                Err(error) => {
+                    log::error!("Could not open the window: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
+
+/// Everything the views need from the application.
+pub fn prepare(cx: &mut App) {
+    gpui_component::init(cx);
+    load_fonts(cx);
+    theme::apply(cx);
+    let language = Preferences::get(cx).language();
+    i18n::set_language(language, cx);
+    shell::bind_keys(cx);
+}
+
+fn open_window(cx: &mut App) -> gpui::Task<gpui::Result<WindowHandle<Root>>> {
+    let preferences = Preferences::get(cx);
+    let bounds = match preferences.window {
+        Some([x, y, width, height]) => Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(width), px(height)),
+        },
+        None => {
+            // On Linux the window includes its own shadow.
+            let shadow = if cfg!(target_os = "linux") {
+                px(40.)
+            } else {
+                px(0.)
+            };
+            Bounds::centered(None, size(px(1280.) + shadow, px(820.) + shadow), cx)
+        }
+    };
+    let bounds = match preferences.maximized {
+        true => WindowBounds::Maximized(bounds),
+        false => WindowBounds::Windowed(bounds),
+    };
+    let options = WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(size(px(900.), px(600.))),
+        app_id: Some(APP_ID.to_owned()),
+        // The header carries the window buttons, on every desktop.
+        window_decorations: Some(WindowDecorations::Client),
+        ..TitleBar::window_options()
+    };
+    cx.open_window(options, |window, cx| {
+        window.set_window_title("GitTree");
+        frame::hide_title_bar(window);
+        let shell = Shell::create(window, cx);
+        cx.new(|cx| Root::new(shell, window, cx))
+    })
+}
+
+fn deliver(external: External, window: &WindowHandle<Root>, cx: &mut AsyncApp) {
+    let delivered = window.update(cx, |_, window, cx| {
+        let session = Session::global(cx);
+        match external {
+            External::Service(event) => service_event(event, window, cx),
+            External::Link(link) => {
+                window.activate_window();
+                session.update(cx, |session, cx| session.open_link(&link, window, cx));
+            }
+            External::Instance(Message::Open(link)) => {
+                window.activate_window();
+                if let Some(link) = link {
+                    session.update(cx, |session, cx| session.open_link(&link, window, cx));
+                }
+            }
+            // Another version takes over.
+            External::Instance(Message::Leave) => cx.quit(),
+        }
+    });
+    if delivered.is_err() {
+        log::debug!("The window is closed");
+    }
+}
+
+/// Brings what a service reports to the views.
+pub fn service_event(event: ServiceEvent, window: &mut gpui::Window, cx: &mut App) {
+    Session::global(cx).update(cx, |session, cx| match event {
+        ServiceEvent::Update(state) => {
+            session.update = state;
+            cx.notify();
+        }
+        ServiceEvent::Agent(event) => session.agent_event(event, window, cx),
+    });
+}
+
+/// Looks for updates shortly after the start and then every six hours.
+fn start_updates(cx: &mut AsyncApp) {
+    let updates = cx.update(|cx| Services::get(cx).updates.clone());
+    let timer = cx.background_executor().clone();
+    cx.background_executor()
+        .spawn(async move {
+            timer.timer(Duration::from_secs(15)).await;
+            loop {
+                let updates = updates.clone();
+                if let Err(error) = blocking::unblock(move || updates.check()).await {
+                    log::warn!("Could not look for updates: {error}");
+                }
+                timer.timer(Duration::from_secs(6 * 60 * 60)).await;
+            }
+        })
+        .detach();
+}
+
+impl Session {
+    fn agent_event(
+        &mut self,
+        event: gittree_services::agents::AgentEvent,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use gittree_services::agents::AgentEvent;
+        match event {
+            AgentEvent::Output(id) => cx.emit(SessionEvent::AgentOutput(id)),
+            AgentEvent::Attention(id) => {
+                let task = Services::get(cx).agents.task(&id);
+                let title = task.map(|task| task.title).unwrap_or_default();
+                if !window.is_window_active() {
+                    window.request_attention();
+                }
+                crate::ui::toast(
+                    crate::ui::Tone::Warning,
+                    format!("{}: {}", title, i18n::t("agents.attention")),
+                    window,
+                    cx,
+                );
+                cx.emit(SessionEvent::Agents);
+            }
+            AgentEvent::Task(_) => {
+                self.refresh_worktrees(window, cx);
+                cx.emit(SessionEvent::Agents);
+            }
+        }
+        cx.notify();
+    }
+}

@@ -1,0 +1,795 @@
+//! The open repository and what the views show of it.
+
+use gittree_core::git::{
+    BranchKind, BranchList, OperationState, Repository, StashEntry, Tag, WorkingTree, Worktree,
+    status::Status,
+};
+use gittree_core::{Error, Result};
+use gittree_services::hosting::PullRequest;
+use gittree_services::registry::RepositoryEntry;
+use gittree_services::updates::UpdateState;
+use gpui::prelude::*;
+use gpui::{App, Context, Entity, EventEmitter, Global, SharedString, Window};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::format::split_remote;
+use crate::i18n::t;
+use crate::preferences::{Preferences, WorkspaceMode};
+use crate::services::Services;
+use crate::tr;
+use crate::ui::{Tone, toast, toast_error};
+use crate::views::pull_requests::Hosted;
+use crate::work::Work;
+
+/// What fills the window under the toolbar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Screen {
+    Workspace,
+    Merge { source: String, target: String },
+    Conflicts,
+    CompareBranches { source: String, target: String },
+    CompareMatrix(Vec<String>),
+    CompareCommits(String, String),
+    Reflog,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    Nothing,
+    Commit(String),
+    WorkingFile { path: String, staged: bool },
+    PullRequest(Box<Hosted>, Box<PullRequest>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteAction {
+    Fetch,
+    Pull,
+    Push,
+}
+
+#[derive(Debug, Clone)]
+pub enum SessionEvent {
+    /// Another repository is open, or none.
+    Opened,
+    /// Commits or references may have changed. The commit gets selected.
+    History {
+        select: Option<String>,
+    },
+    /// Go to a commit in the history.
+    ShowCommit(String),
+    /// Show something in the inspector.
+    Inspect(Target),
+    /// The agent sessions changed.
+    Agents,
+    /// The author of the commits changed.
+    Identity,
+    /// The accounts of the hosting providers changed.
+    Accounts,
+    PullRequestCreated(Hosted),
+    /// An agent wrote to its terminal.
+    AgentOutput(String),
+}
+
+/// Commits ahead and behind, for the tabs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sync {
+    pub branch: String,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+pub struct Session {
+    pub entries: Vec<RepositoryEntry>,
+    pub repository: Option<Arc<Repository>>,
+    pub branches: BranchList,
+    pub status: Option<Status>,
+    pub tags: Vec<Tag>,
+    pub stashes: Vec<StashEntry>,
+    pub operation: Option<OperationState>,
+    pub worktree: Option<WorkingTree>,
+    /// The main one comes first.
+    pub worktrees: Vec<Worktree>,
+    /// The sidebar shows the agents instead of the branches.
+    pub show_agents: bool,
+    /// Id of the agent session under the main view.
+    pub drawer: Option<String>,
+    pub sync: HashMap<PathBuf, Sync>,
+    pub loaded: bool,
+    pub running: Option<(PathBuf, RemoteAction)>,
+    pub mode: WorkspaceMode,
+    pub screen: Screen,
+    pub update: UpdateState,
+    /// The next merge is also pushed.
+    pub push_after_merge: bool,
+    /// Changes with the open repository, to drop late results.
+    epoch: u64,
+    last_poll_error: Option<String>,
+    polling: bool,
+}
+
+impl EventEmitter<SessionEvent> for Session {}
+
+struct Current(Entity<Session>);
+
+impl Global for Current {}
+
+/// Everything about a repository that is read after each operation.
+struct Snapshot {
+    branches: BranchList,
+    status: Status,
+    tags: Vec<Tag>,
+    stashes: Vec<StashEntry>,
+    operation: Option<OperationState>,
+    worktree: Option<WorkingTree>,
+}
+
+impl Snapshot {
+    fn read(repository: &Repository) -> Result<Self> {
+        Ok(Self {
+            branches: repository.branches()?,
+            status: repository.status()?,
+            tags: repository.tags()?,
+            stashes: repository.stashes()?,
+            operation: repository.operation_state()?,
+            // It fails while the index is broken; the rest is still useful.
+            worktree: repository.working_tree().ok(),
+        })
+    }
+}
+
+impl Session {
+    pub fn global(cx: &App) -> Entity<Self> {
+        cx.global::<Current>().0.clone()
+    }
+
+    pub fn create(window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let session = cx.new(|cx| {
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                if window.is_window_active() && this.repository.is_some() {
+                    this.refresh(None, window, cx);
+                }
+            })
+            .detach();
+            Self::watch(window, cx);
+            let services = Services::get(cx);
+            Self {
+                entries: services.workspace.entries(),
+                repository: None,
+                branches: empty_branches(),
+                status: None,
+                tags: Vec::new(),
+                stashes: Vec::new(),
+                operation: None,
+                worktree: None,
+                worktrees: Vec::new(),
+                show_agents: false,
+                drawer: None,
+                sync: HashMap::new(),
+                loaded: false,
+                running: None,
+                mode: WorkspaceMode::History,
+                screen: Screen::Workspace,
+                update: services.updates.state(),
+                push_after_merge: false,
+                epoch: 0,
+                last_poll_error: None,
+                polling: false,
+            }
+        });
+        cx.set_global(Current(session.clone()));
+        session
+    }
+
+    /// Reads the changes while they are on screen and runs the scheduled
+    /// fetches.
+    fn watch(window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut ticks: u32 = 0;
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                ticks = ticks.wrapping_add(1);
+                let alive = this.update_in(cx, |this, window, cx| {
+                    let visible = window.is_window_active() && this.screen == Screen::Workspace;
+                    if visible && this.mode == WorkspaceMode::Changes {
+                        this.poll_changes(window, cx);
+                    }
+                    if ticks.is_multiple_of(30) {
+                        if window.is_window_active() {
+                            this.refresh_sync(window, cx);
+                        }
+                        this.scheduled_fetch(ticks / 30, window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.repository.as_ref().map(|repository| repository.path())
+    }
+
+    pub fn current_branch(&self) -> &str {
+        self.branches.current.as_deref().unwrap_or_default()
+    }
+
+    /// Repositories with linked branches count too: their folder has another
+    /// path, but the same history.
+    pub fn has_changes(&self) -> bool {
+        self.status
+            .as_ref()
+            .is_some_and(|status| !status.is_clean())
+    }
+
+    /// Opens the last used repository of the previous run.
+    pub fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = Services::get(cx).workspace.active();
+        if let Some(entry) = active.or_else(|| self.entries.first().cloned()) {
+            self.open(&entry.path, window, cx);
+        }
+        self.refresh_sync(window, cx);
+    }
+
+    pub fn open(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.path() == Some(path) {
+            return;
+        }
+        let workspace = Services::get(cx).workspace.clone();
+        let opened = workspace
+            .activate(path)
+            .and_then(|()| workspace.repository(path));
+        self.entries = workspace.entries();
+        match opened {
+            Ok(repository) => self.show(Some(repository), window, cx),
+            Err(error) => toast_error(&error, window, cx),
+        }
+    }
+
+    fn show(
+        &mut self,
+        repository: Option<Arc<Repository>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.epoch += 1;
+        self.branches = empty_branches();
+        self.status = None;
+        self.tags.clear();
+        self.stashes.clear();
+        self.operation = None;
+        self.worktree = None;
+        self.worktrees.clear();
+        self.loaded = false;
+        self.last_poll_error = None;
+        self.push_after_merge = false;
+        self.screen = Screen::Workspace;
+        self.mode = match &repository {
+            Some(repository) => Preferences::get(cx).repository(repository.path()).mode,
+            None => WorkspaceMode::History,
+        };
+        self.repository = repository;
+        let agents = &Services::get(cx).agents;
+        let tasks = self
+            .path()
+            .map(|path| agents.tasks(Some(path)))
+            .unwrap_or_default();
+        self.drawer = self
+            .drawer
+            .take()
+            .filter(|id| tasks.iter().any(|task| task.id == *id));
+        cx.emit(SessionEvent::Opened);
+        cx.notify();
+        if self.repository.is_some() {
+            if !Preferences::get(cx).onboarding.opened {
+                Preferences::update(cx, |preferences| preferences.onboarding.opened = true);
+            }
+            self.refresh(None, window, cx);
+        }
+    }
+
+    /// Adds repositories to the workspace and opens the last one.
+    pub fn add(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = Services::get(cx).workspace.clone();
+        cx.work(
+            window,
+            move || workspace.add(&paths),
+            |this, added, window, cx| match added {
+                Ok(added) => {
+                    let failed = added.failed.len();
+                    this.entries = Services::get(cx).workspace.entries();
+                    match added.repositories.last() {
+                        Some(path) => {
+                            if added.repositories.len() > 1 {
+                                let count = added.repositories.len();
+                                toast(
+                                    Tone::Success,
+                                    tr!("discovery.imported", count = count),
+                                    window,
+                                    cx,
+                                );
+                            }
+                            let path = path.clone();
+                            this.open(&path, window, cx);
+                            this.refresh_sync(window, cx);
+                        }
+                        None if failed == 1 => {
+                            toast(Tone::Error, t("feedback.notRepo"), window, cx)
+                        }
+                        None => {}
+                    }
+                    if failed > 1 {
+                        let text = tr!("discovery.partialFailure", count = failed);
+                        toast(Tone::Warning, text, window, cx);
+                    }
+                    cx.notify();
+                }
+                Err(error) => toast_error(&error, window, cx),
+            },
+        );
+    }
+
+    pub fn close_repository(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = Services::get(cx).workspace.clone();
+        if let Err(error) = workspace.remove(path) {
+            toast_error(&error, window, cx);
+        }
+        self.entries = workspace.entries();
+        if self.path() == Some(path) {
+            match workspace.active().or_else(|| self.entries.first().cloned()) {
+                Some(entry) => self.open(&entry.path, window, cx),
+                None => self.show(None, window, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let workspace = &Services::get(cx).workspace;
+        if let Err(error) = workspace.reorder(from, to) {
+            log::warn!("Could not reorder the repositories: {error}");
+        }
+        self.entries = workspace.entries();
+        cx.notify();
+    }
+
+    pub fn set_mode(&mut self, mode: WorkspaceMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Screen::Workspace;
+        self.mode = mode;
+        if let Some(path) = self.path().map(Path::to_path_buf) {
+            Preferences::update_repository(&path, cx, |repository| repository.mode = mode);
+        }
+        if mode == WorkspaceMode::Changes {
+            self.poll_changes(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn show_screen(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        self.screen = screen;
+        cx.notify();
+    }
+
+    pub fn inspect(&mut self, target: Target, cx: &mut Context<Self>) {
+        cx.emit(SessionEvent::Inspect(target));
+    }
+
+    /// Reads the repository again. The commit is selected in the history.
+    pub fn refresh(&mut self, select: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.clone() else {
+            return;
+        };
+        let epoch = self.epoch;
+        cx.emit(SessionEvent::History { select });
+        cx.work(
+            window,
+            move || Snapshot::read(&repository),
+            move |this, read, window, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                match read {
+                    Ok(snapshot) => this.apply(snapshot, cx),
+                    Err(error) => toast_error(&error, window, cx),
+                }
+                this.loaded = true;
+                cx.notify();
+            },
+        );
+        self.refresh_worktrees(window, cx);
+    }
+
+    /// Each worktree has its own status, so this takes longer than the rest.
+    pub fn refresh_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.clone() else {
+            return;
+        };
+        let epoch = self.epoch;
+        cx.work(
+            window,
+            move || repository.worktrees(),
+            move |this, read, _, cx| match read {
+                Ok(worktrees) if this.epoch == epoch => {
+                    this.worktrees = worktrees;
+                    cx.notify();
+                }
+                Ok(_) => {}
+                Err(error) => log::warn!("Could not read the worktrees: {error}"),
+            },
+        );
+    }
+
+    /// Shows an agent session under the main view, or hides it.
+    pub fn show_agent(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.drawer = id;
+        cx.notify();
+    }
+
+    fn apply(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        let conflicts = |operation: &Option<OperationState>| {
+            operation
+                .as_ref()
+                .is_some_and(|operation| !operation.conflicts.is_empty())
+        };
+        let new_conflicts = !conflicts(&self.operation) && conflicts(&snapshot.operation);
+        if new_conflicts {
+            self.screen = Screen::Conflicts;
+        } else if snapshot.operation.is_none() && self.screen == Screen::Conflicts {
+            self.screen = Screen::Workspace;
+        }
+        if let Some(path) = self.path().map(Path::to_path_buf) {
+            self.sync.insert(path, sync_of(&snapshot.status));
+        }
+        self.branches = snapshot.branches;
+        self.status = Some(snapshot.status);
+        self.tags = snapshot.tags;
+        self.stashes = snapshot.stashes;
+        self.operation = snapshot.operation;
+        if snapshot.worktree.is_some() {
+            self.worktree = snapshot.worktree;
+        }
+        cx.notify();
+    }
+
+    /// Ahead and behind of all tabs.
+    pub fn refresh_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = Services::get(cx).workspace.clone();
+        let paths: Vec<PathBuf> = self
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        let read = move || {
+            let status = |path: PathBuf| {
+                let status = workspace.repository(&path).ok()?.status().ok()?;
+                Some((path, sync_of(&status)))
+            };
+            paths.into_iter().filter_map(status).collect::<Vec<_>>()
+        };
+        cx.work(window, read, |this, found, _, cx| {
+            this.sync.extend(found);
+            cx.notify();
+        });
+    }
+
+    fn poll_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.clone().filter(|_| !self.polling) else {
+            return;
+        };
+        self.polling = true;
+        let epoch = self.epoch;
+        cx.work(
+            window,
+            move || repository.working_tree(),
+            move |this, read, window, cx| {
+                this.polling = false;
+                if this.epoch != epoch {
+                    return;
+                }
+                match read {
+                    Ok(tree) => {
+                        this.last_poll_error = None;
+                        this.set_worktree(tree, window, cx);
+                    }
+                    // A lasting problem is reported once, not every two seconds.
+                    Err(error) => {
+                        let text = error.to_string();
+                        if this.last_poll_error.as_ref() != Some(&text) {
+                            this.last_poll_error = Some(text);
+                            toast_error(&error, window, cx);
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn set_worktree(&mut self, tree: WorkingTree, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self
+            .worktree
+            .as_ref()
+            .is_none_or(|old| old.snapshot != tree.snapshot);
+        self.worktree = Some(tree);
+        if changed {
+            cx.notify();
+            self.refresh_status(window, cx);
+        }
+    }
+
+    fn refresh_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.clone() else {
+            return;
+        };
+        let epoch = self.epoch;
+        cx.work(
+            window,
+            move || repository.status(),
+            move |this, status, _, cx| {
+                if let (Ok(status), true) = (status, this.epoch == epoch) {
+                    this.status = Some(status);
+                    cx.notify();
+                }
+            },
+        );
+    }
+
+    /// Runs an operation on the open repository. Errors are shown, and in any
+    /// case the repository is read again, since it may have stopped halfway.
+    pub fn git<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&Repository) -> Result<T> + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let Some(repository) = self.repository.clone() else {
+            return;
+        };
+        let epoch = self.epoch;
+        cx.work(
+            window,
+            move || job(&repository),
+            move |this, result, window, cx| match result {
+                Ok(value) if this.epoch == epoch => then(this, value, window, cx),
+                Ok(_) => {}
+                Err(error) => {
+                    toast_error(&error, window, cx);
+                    if this.epoch == epoch {
+                        this.refresh(None, window, cx);
+                    }
+                }
+            },
+        );
+    }
+
+    /// An operation that ends with a message and a refresh.
+    pub fn git_done(
+        &mut self,
+        done: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&Repository) -> Result<()> + Send + 'static,
+    ) {
+        let done = done.into();
+        self.git(window, cx, job, move |this, (), window, cx| {
+            toast(Tone::Success, done, window, cx);
+            this.refresh(None, window, cx);
+        });
+    }
+
+    pub fn checkout(
+        &mut self,
+        kind: BranchKind,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let job = move |repository: &Repository| match kind {
+            BranchKind::Local => repository.checkout_branch(&name),
+            BranchKind::Remote => repository.checkout_tracking_branch(&name).map(drop),
+        };
+        self.git(window, cx, job, |this, (), window, cx| {
+            Preferences::update(cx, |preferences| preferences.onboarding.branch = true);
+            toast(Tone::Success, t("branchMenu.operationComplete"), window, cx);
+            this.refresh(None, window, cx);
+        });
+    }
+
+    /// The remote of the current branch, or the most likely one.
+    pub fn default_remote(&self) -> Option<String> {
+        let upstream = self
+            .status
+            .as_ref()
+            .and_then(|status| status.upstream.as_deref());
+        let remotes = &self.branches.remotes;
+        let known = |name: &str| remotes.iter().any(|remote| remote.name == name);
+        let tracked = upstream
+            .map(|upstream| split_remote(upstream).0)
+            .filter(|name| known(name));
+        let name = tracked.or_else(|| known("origin").then_some("origin"));
+        name.map(str::to_owned)
+            .or_else(|| remotes.first().map(|remote| remote.name.clone()))
+    }
+
+    pub fn is_running(&self, action: RemoteAction) -> bool {
+        let running = self.running.as_ref();
+        running.is_some_and(|(path, now)| *now == action && Some(path.as_path()) == self.path())
+    }
+
+    /// Fetch, pull or push of the current branch. One at a time.
+    pub fn remote(&mut self, action: RemoteAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.clone() else {
+            return;
+        };
+        if self.running.is_some() {
+            return;
+        }
+        let Some(remote) = self.default_remote() else {
+            return toast(Tone::Warning, t("branchMenu.noRemotes"), window, cx);
+        };
+        let path = repository.path().to_path_buf();
+        self.running = Some((path.clone(), action));
+        cx.notify();
+        let (start, done) = match action {
+            RemoteAction::Fetch => ("feedback.fetching", "feedback.fetchComplete"),
+            RemoteAction::Pull => ("feedback.pulling", "feedback.pullComplete"),
+            RemoteAction::Push => ("feedback.pushing", "feedback.pushComplete"),
+        };
+        toast(Tone::Info, t(start), window, cx);
+        let current = self.branches.current.clone();
+        let upstream = self
+            .status
+            .as_ref()
+            .and_then(|status| status.upstream.clone());
+        let job = move || match action {
+            RemoteAction::Fetch => repository.fetch(&remote),
+            RemoteAction::Pull => repository.pull(&remote, None),
+            RemoteAction::Push => match current {
+                Some(branch) => repository.push(&remote, Some(&branch), upstream.is_none()),
+                None => repository.push(&remote, None, false),
+            },
+        };
+        cx.work(window, job, move |this, result, window, cx| {
+            this.running = None;
+            cx.notify();
+            match result {
+                Ok(()) => toast(Tone::Success, t(done), window, cx),
+                Err(error) => toast_error(&error, window, cx),
+            }
+            if this.path() == Some(path.as_path()) {
+                this.refresh(None, window, cx);
+            } else {
+                this.refresh_sync(window, cx);
+            }
+        });
+    }
+
+    fn scheduled_fetch(&mut self, minute: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.fetch_others(minute, window, cx);
+        let Some(path) = self.path().map(Path::to_path_buf) else {
+            return;
+        };
+        let preferences = Preferences::get(cx).repository(&path);
+        let due = preferences
+            .auto_fetch
+            .is_some_and(|every| minute.is_multiple_of(every.max(1)));
+        if !due || self.running.is_some() {
+            return;
+        }
+        let known = |name: &String| {
+            self.branches
+                .remotes
+                .iter()
+                .any(|remote| remote.name == *name)
+        };
+        let remote = preferences
+            .auto_fetch_remote
+            .filter(known)
+            .or_else(|| self.default_remote());
+        let (Some(remote), Some(repository)) = (remote, self.repository.clone()) else {
+            return;
+        };
+        let epoch = self.epoch;
+        // Nobody asked for this fetch, so a failure only goes to the log.
+        cx.work(
+            window,
+            move || repository.fetch(&remote),
+            move |this, result, window, cx| match result {
+                Ok(()) if this.epoch == epoch => this.refresh(None, window, cx),
+                Ok(()) => {}
+                Err(error) => log::warn!("Scheduled fetch failed: {error}"),
+            },
+        );
+    }
+
+    /// The scheduled fetches of the repositories that are not on screen.
+    fn fetch_others(&mut self, minute: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let preferences = Preferences::get(cx);
+        let due = |path: &PathBuf| {
+            let saved = preferences.repository(path);
+            let now = saved
+                .auto_fetch
+                .is_some_and(|every| minute.is_multiple_of(every.max(1)));
+            now.then(|| (path.clone(), saved.auto_fetch_remote))
+        };
+        let others = self.entries.iter().map(|entry| &entry.path);
+        let others = others.filter(|path| self.path() != Some(path.as_path()));
+        let jobs: Vec<_> = others.filter_map(due).collect();
+        if jobs.is_empty() {
+            return;
+        }
+        let workspace = Services::get(cx).workspace.clone();
+        let fetch = move || {
+            for (path, remote) in jobs {
+                let fetched = workspace.repository(&path).and_then(|repository| {
+                    let remotes = repository.remotes()?;
+                    let wanted = remotes.iter().find(|it| Some(&it.name) == remote.as_ref());
+                    let origin = || remotes.iter().find(|it| it.name == "origin");
+                    match wanted.or_else(origin).or_else(|| remotes.first()) {
+                        Some(remote) => repository.fetch(&remote.name),
+                        None => Ok(()),
+                    }
+                });
+                if let Err(error) = fetched {
+                    log::warn!("Scheduled fetch failed: {error}");
+                }
+            }
+        };
+        cx.work(window, fetch, |this, (), window, cx| {
+            this.refresh_sync(window, cx)
+        });
+    }
+
+    /// Why no operation can start now.
+    pub fn pending_operation(&self) -> Option<SharedString> {
+        let operation = self.operation.as_ref()?;
+        Some(tr!(
+            "branchMenu.pendingOperation",
+            operation = operation_name(operation)
+        ))
+    }
+
+    /// Opens the repository of a `gittree://` link.
+    pub fn open_link(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match gittree_services::deep_link::parse_deep_link(link) {
+            Some(path) => self.add(vec![path], window, cx),
+            None => toast_error(
+                &Error::rejected("This GitTree link is not valid."),
+                window,
+                cx,
+            ),
+        }
+    }
+}
+
+pub fn operation_name(operation: &OperationState) -> &'static str {
+    use gittree_core::git::OperationKind;
+    match operation.kind {
+        OperationKind::Merge => "Merge",
+        OperationKind::Rebase => "Rebase",
+        OperationKind::CherryPick => "Cherry-pick",
+    }
+}
+
+fn sync_of(status: &Status) -> Sync {
+    Sync {
+        branch: status.current.clone(),
+        ahead: status.ahead,
+        behind: status.behind,
+    }
+}
+
+fn empty_branches() -> BranchList {
+    BranchList {
+        current: None,
+        default_branch: None,
+        branches: Vec::new(),
+        remotes: Vec::new(),
+    }
+}

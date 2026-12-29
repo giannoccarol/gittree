@@ -1,0 +1,5 @@
+# gpui 0.3 needs Rust 1.100 or newer.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

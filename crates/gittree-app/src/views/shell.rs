@@ -1,0 +1,978 @@
+//! Frame of the window: header, toolbar, panels and status bar.
+
+use gittree_services::ai::Language;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, AnyView, App, Context, DragMoveEvent, Empty, Entity, FocusHandle, Focusable,
+    KeyBinding, MouseButton, SharedString, Window, actions, div, px,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::{Disableable, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
+
+use super::agents::{self, AgentDrawer};
+use super::changes::Changes;
+use super::compare::{CompareBranches, CompareCommits, CompareMatrix, Reflog};
+use super::conflicts::Conflicts;
+use super::history::History;
+use super::inspector::{Inspector, ToggleMaximized};
+use super::merge::Merge;
+use super::pull_requests::PullRequests;
+use super::sidebar::Sidebar;
+use super::tabs;
+use crate::assets::icon;
+use crate::frame;
+use crate::i18n::{self, t};
+use crate::preferences::{Appearance, LanguageCode, Preferences, WorkspaceMode};
+use crate::services::{Services, open_terminal};
+use crate::session::{RemoteAction, Screen, Session, SessionEvent, Target};
+use crate::theme::{self, ActivePalette, mono};
+use crate::tr;
+use crate::ui::{
+    Segment, SmoothScroll, Tone, icon_button, notice, panel, pill, segmented, small_icon_button,
+    small_pill, toast_error,
+};
+
+actions!(
+    gittree,
+    [
+        OpenRepository,
+        Search,
+        Fetch,
+        Pull,
+        Push,
+        NewBranch,
+        RestoreInspector,
+        NextRepository,
+        PreviousRepository
+    ]
+);
+
+const CONTEXT: &str = "GitTree";
+
+/// The keys with the main modifier of the system.
+macro_rules! main {
+    ($keys:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $keys)
+        } else {
+            concat!("ctrl-", $keys)
+        }
+    };
+}
+
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new(main!("o"), OpenRepository, context),
+        KeyBinding::new(main!("p"), Search, context),
+        KeyBinding::new(main!("shift-f"), Fetch, context),
+        KeyBinding::new(main!("shift-l"), Pull, context),
+        KeyBinding::new(main!("shift-p"), Push, context),
+        KeyBinding::new(main!("shift-b"), NewBranch, context),
+        KeyBinding::new("ctrl-tab", NextRepository, context),
+        KeyBinding::new("ctrl-shift-tab", PreviousRepository, context),
+        KeyBinding::new("escape", RestoreInspector, context),
+    ]);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Edge {
+    Sidebar,
+    Inspector,
+    Drawer,
+}
+
+/// Dragged while a panel gets another width.
+struct Resize(Edge);
+
+impl Render for Resize {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+pub struct Shell {
+    session: Entity<Session>,
+    sidebar: Entity<Sidebar>,
+    history: Entity<History>,
+    changes: Entity<Changes>,
+    pull_requests: Entity<PullRequests>,
+    inspector: Entity<Inspector>,
+    drawer: Entity<AgentDrawer>,
+    focus: FocusHandle,
+    scroll: SmoothScroll,
+    maximized: bool,
+    banner_hidden: bool,
+    /// The view of the open screen, unless it is the workspace.
+    page: Option<(Screen, AnyView)>,
+    conflicts: Option<Entity<Conflicts>>,
+}
+
+impl Shell {
+    pub fn create(window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let session = Session::create(window, cx);
+        let shell = cx.new(|cx| {
+            cx.observe_in(&session, window, |this: &mut Self, _, window, cx| {
+                if this.session.read(cx).operation.is_none() {
+                    this.conflicts = None;
+                }
+                this.update_page(window, cx);
+                cx.notify();
+            })
+            .detach();
+            cx.subscribe_in(
+                &session,
+                window,
+                |this: &mut Self, _, event, _, cx| match event {
+                    SessionEvent::Inspect(target) if *target != Target::Nothing => {
+                        Self::set_inspector(true, cx);
+                    }
+                    SessionEvent::Opened => {
+                        this.restore_inspector(cx);
+                        this.banner_hidden = false;
+                        this.conflicts = None;
+                        this.page = None;
+                    }
+                    _ => {}
+                },
+            )
+            .detach();
+            cx.observe_window_bounds(window, |_, window, cx| {
+                let bounds = window.window_bounds();
+                let maximized = window.is_maximized();
+                let frame = bounds.get_bounds();
+                Preferences::update(cx, |preferences| {
+                    preferences.maximized = maximized;
+                    if !maximized {
+                        preferences.window = Some([
+                            frame.origin.x.into(),
+                            frame.origin.y.into(),
+                            frame.size.width.into(),
+                            frame.size.height.into(),
+                        ]);
+                    }
+                });
+            })
+            .detach();
+            let history = cx.new(|cx| History::new(window, cx));
+            let pull_requests = cx.new(|cx| PullRequests::new(window, cx));
+            let inspector = cx.new(|cx| Inspector::new(history.clone(), window, cx));
+            cx.subscribe(
+                &inspector,
+                |this: &mut Self, inspector, _: &ToggleMaximized, cx| {
+                    this.maximized = inspector.read(cx).maximized();
+                    cx.notify();
+                },
+            )
+            .detach();
+            Self {
+                drawer: cx.new(AgentDrawer::new),
+                sidebar: cx.new(|cx| Sidebar::new(window, cx)),
+                changes: cx.new(|cx| Changes::new(window, cx)),
+                inspector,
+                history,
+                pull_requests,
+                focus: cx.focus_handle(),
+                scroll: SmoothScroll::default(),
+                session: session.clone(),
+                maximized: false,
+                banner_hidden: false,
+                page: None,
+                conflicts: None,
+            }
+        });
+        let focus = shell.read(cx).focus.clone();
+        focus.focus(window, cx);
+        session.update(cx, |session, cx| session.restore(window, cx));
+        shell
+    }
+
+    fn update_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let screen = self.session.read(cx).screen.clone();
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|(shown, _)| *shown == screen)
+        {
+            return;
+        }
+        let view: AnyView = match screen.clone() {
+            Screen::CompareBranches { source, target } => cx
+                .new(|cx| CompareBranches::new(source, target, window, cx))
+                .into(),
+            Screen::CompareMatrix(names) => {
+                cx.new(|cx| CompareMatrix::new(names, window, cx)).into()
+            }
+            Screen::CompareCommits(from, to) => cx
+                .new(|cx| CompareCommits::new(from, to, window, cx))
+                .into(),
+            Screen::Reflog => cx.new(|cx| Reflog::new(window, cx)).into(),
+            Screen::Merge { source, target } => {
+                cx.new(|cx| Merge::new(source, target, window, cx)).into()
+            }
+            // Kept while it is hidden, with what was written there.
+            Screen::Conflicts => match &self.conflicts {
+                Some(view) => {
+                    view.focus_handle(cx).focus(window, cx);
+                    view.clone().into()
+                }
+                None => {
+                    let view = cx.new(|cx| Conflicts::new(window, cx));
+                    self.conflicts = Some(view.clone());
+                    view.into()
+                }
+            },
+            Screen::Workspace => {
+                if self.page.take().is_some() {
+                    self.focus.focus(window, cx);
+                }
+                return;
+            }
+        };
+        self.page = Some((screen, view));
+    }
+
+    pub fn set_inspector(open: bool, cx: &mut App) {
+        if Preferences::get(cx).inspector_open != open {
+            Preferences::update(cx, |preferences| preferences.inspector_open = open);
+            cx.refresh_windows();
+        }
+    }
+
+    fn set_sidebar(open: bool, cx: &mut App) {
+        Preferences::update(cx, |preferences| preferences.sidebar_open = open);
+        cx.refresh_windows();
+    }
+
+    fn remote(&mut self, action: RemoteAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.session
+            .update(cx, |session, cx| session.remote(action, window, cx));
+    }
+
+    fn step_repository(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.update(cx, |session, cx| {
+            let count = session.entries.len();
+            let current = session.path().map(ToOwned::to_owned);
+            let index = session
+                .entries
+                .iter()
+                .position(|entry| Some(&entry.path) == current.as_ref());
+            if let Some(index) = index.filter(|_| count > 1) {
+                let next = if forward {
+                    index + 1
+                } else {
+                    index + count - 1
+                } % count;
+                let path = session.entries[next].path.clone();
+                session.open(&path, window, cx);
+            }
+        });
+    }
+
+    fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let dark = cx.palette().dark;
+        let italian = i18n::language() == Language::Italian;
+        TitleBar::new()
+            .window_controls(false)
+            .h(px(54.))
+            .pr(px(16.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap(px(8.))
+                    .when(!cfg!(target_os = "macos"), |this| this.pl(px(4.)))
+                    .child(tabs::render(&self.session, cx)),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .pl(px(8.))
+                    .child(
+                        round("settings", "gear-six", t("settings.title")).on_click(
+                            |_, window, cx| super::menus::open_settings(None, window, cx),
+                        ),
+                    )
+                    .child({
+                        let key = if dark {
+                            "common.nextLightTheme"
+                        } else {
+                            "common.nextDarkTheme"
+                        };
+                        let name = if dark { "sun" } else { "moon" };
+                        round("theme", name, t(key)).on_click(|_, _, cx| toggle_theme(cx))
+                    })
+                    .child(
+                        pill("language", if italian { "IT" } else { "EN" })
+                            .icon(icon("translate"))
+                            .tooltip(t("common.changeLanguage"))
+                            .on_click(|_, _, cx| toggle_language(cx)),
+                    )
+                    .children(window_buttons(window)),
+            )
+    }
+
+    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let preferences = Preferences::get(cx);
+        let (sidebar, inspector) = (preferences.sidebar_open, preferences.inspector_open);
+        let shown = preferences.toolbar.clone();
+        let session = self.session.read(cx);
+        let open = session.repository.is_some();
+        let busy = session.running.is_some();
+        let (ahead, behind) = session
+            .status
+            .as_ref()
+            .map_or((0, 0), |status| (status.ahead, status.behind));
+        let remote =
+            |id: &'static str, name: &'static str, key: &str, action, count: u32, keys: &str| {
+                pill(id, t(key))
+                    .icon(icon(name))
+                    .loading(session.is_running(action))
+                    .disabled(!open || busy)
+                    .tooltip(format!("{} ({})", t(key), shortcut(keys)))
+                    .when(count > 0, |this| {
+                        this.child(crate::ui::counter(count as usize, cx))
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.remote(action, window, cx)),
+                    )
+            };
+        h_flex()
+            .flex_none()
+            .h(px(46.))
+            .px(px(16.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_primary)
+            .child(
+                toggle("sidebar", "git-branch", t("sidebar.branches"), sidebar, cx)
+                    .disabled(!open)
+                    .on_click(move |_, _, cx| Self::set_sidebar(!sidebar, cx)),
+            )
+            .child(remote(
+                "fetch",
+                "cloud-arrow-down",
+                "actions.fetch",
+                RemoteAction::Fetch,
+                0,
+                "shift-f",
+            ))
+            .child(remote(
+                "pull",
+                "download-simple",
+                "actions.pull",
+                RemoteAction::Pull,
+                behind,
+                "shift-l",
+            ))
+            .child(remote(
+                "push",
+                "upload-simple",
+                "actions.push",
+                RemoteAction::Push,
+                ahead,
+                "shift-p",
+            ))
+            .child(div().flex_1())
+            .children(self.update_button(cx))
+            .when(shown.gitflow, |this| {
+                this.child(
+                    pill("gitflow", t("settings.toolbarGitflow"))
+                        .icon(icon("git-fork"))
+                        .disabled(!open)
+                        .on_click(|_, window, cx| super::menus::open_gitflow(window, cx)),
+                )
+            })
+            .when(shown.terminal, |this| {
+                this.child(
+                    pill("terminal", t("actions.terminal"))
+                        .icon(icon("terminal-window"))
+                        .disabled(!open)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let Some(path) = this.session.read(cx).path() else {
+                                return;
+                            };
+                            if let Err(error) = open_terminal(path) {
+                                toast_error(&error, window, cx);
+                            }
+                        })),
+                )
+            })
+            .when(shown.explorer, |this| {
+                this.child(
+                    pill("explorer", t("actions.explorer"))
+                        .icon(icon("folder-open"))
+                        .disabled(!open)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(path) = this.session.read(cx).path() {
+                                cx.open_with_system(path);
+                            }
+                        })),
+                )
+            })
+            .child(
+                toggle(
+                    "inspector",
+                    "sidebar-simple",
+                    t("details.eyebrow"),
+                    inspector,
+                    cx,
+                )
+                .disabled(!open)
+                .on_click(move |_, _, cx| Self::set_inspector(!inspector, cx)),
+            )
+    }
+
+    fn update_button(&self, cx: &App) -> Option<AnyElement> {
+        use gittree_services::updates::UpdateStatus;
+        let state = &self.session.read(cx).update;
+        let (name, label) = match &state.status {
+            UpdateStatus::Available => ("download-simple", t("updates.available")),
+            UpdateStatus::Downloading(progress) => (
+                "circle-notch",
+                tr!("updates.downloading", progress = progress),
+            ),
+            UpdateStatus::Downloaded => ("arrow-circle-right", t("updates.restart")),
+            UpdateStatus::Installing => ("circle-notch", t("updates.installing")),
+            _ => return None,
+        };
+        let busy = matches!(
+            state.status,
+            UpdateStatus::Downloading(_) | UpdateStatus::Installing
+        );
+        let button = crate::ui::primary("update", label)
+            .icon(icon(name))
+            .loading(busy);
+        Some(
+            button
+                .on_click(|_, window, cx| super::menus::continue_update(window, cx))
+                .into_any_element(),
+        )
+    }
+
+    fn center(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let session = self.session.read(cx);
+        let p = *cx.palette();
+        let mode = session.mode;
+        let changes = session.worktree.as_ref().map(|tree| tree.files.len());
+        let owner = self.session.clone();
+        let modes = segmented(
+            "workspace-mode",
+            26.,
+            [
+                Segment::new(WorkspaceMode::History, t("workspace.history")).icon("git-commit"),
+                Segment::new(WorkspaceMode::Changes, t("workspace.changes"))
+                    .icon("files")
+                    .count(changes.unwrap_or(0)),
+                Segment::new(WorkspaceMode::PullRequests, t("workspace.pullRequests"))
+                    .icon("git-pull-request"),
+            ],
+            mode,
+            move |mode, window, cx| {
+                owner.update(cx, |session, cx| session.set_mode(mode, window, cx));
+            },
+            cx,
+        );
+        let content = match mode {
+            WorkspaceMode::History => self.history.clone().into_any_element(),
+            WorkspaceMode::Changes => self.changes.clone().into_any_element(),
+            WorkspaceMode::PullRequests => self.pull_requests.clone().into_any_element(),
+        };
+        let drawer = agents::enabled(cx) && session.drawer.is_some();
+        let height = agents::drawer_height(f32::from(window.viewport_size().height) - 250., cx);
+        let wide = window.viewport_size().width > px(1180.);
+        panel(cx)
+            .flex_1()
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h(px(72.))
+                    .px(px(16.))
+                    .gap(px(16.))
+                    .border_b_1()
+                    .border_color(p.border_subtle)
+                    .child(modes)
+                    .when(mode == WorkspaceMode::History, |this| {
+                        this.child(
+                            h_flex()
+                                .id("search")
+                                .flex_1()
+                                .min_w(px(40.))
+                                .h(px(38.))
+                                .px(px(12.))
+                                .gap(px(8.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(p.border_default)
+                                .bg(p.surface_input)
+                                .text_color(p.text_tertiary)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(p.surface_hover))
+                                .child(icon("magnifying-glass").size(px(14.)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(t("search.trigger")),
+                                )
+                                .when(wide, |this| this.child(key_hint(shortcut("p"), cx)))
+                                .on_click(|_, window, cx| super::menus::open_search(window, cx)),
+                        )
+                    }),
+            )
+            .child(div().flex_1().min_h_0().w_full().child(content))
+            .when(drawer, |this| {
+                this.child(self.handle(Edge::Drawer, cx)).child(
+                    div()
+                        .flex_none()
+                        .h(px(height))
+                        .w_full()
+                        .border_t_1()
+                        .border_color(p.border_strong)
+                        .child(self.drawer.clone()),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn handle(&self, edge: Edge, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let id = match edge {
+            Edge::Sidebar => "resize-sidebar",
+            Edge::Inspector => "resize-inspector",
+            Edge::Drawer => "resize-drawer",
+        };
+        if edge == Edge::Drawer {
+            return div()
+                .id(id)
+                .flex_none()
+                .w_full()
+                .h(px(6.))
+                .cursor_row_resize()
+                .hover(move |style| style.bg(p.surface_active))
+                .on_drag(Resize(edge), |drag, _, _, cx| cx.new(|_| Resize(drag.0)));
+        }
+        div()
+            .id(id)
+            .group("resize")
+            .flex()
+            .items_center()
+            .flex_none()
+            .w(px(10.))
+            .h_full()
+            .justify_center()
+            .cursor_col_resize()
+            .child(
+                div()
+                    .w(px(4.))
+                    .h(px(34.))
+                    .rounded_full()
+                    .bg(p.border_default)
+                    .group_hover("resize", move |style| style.bg(p.border_strong)),
+            )
+            .on_drag(Resize(edge), |drag, _, _, cx| cx.new(|_| Resize(drag.0)))
+            .on_click(cx.listener(move |_, event: &gpui::ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    let defaults = Preferences::default();
+                    Preferences::update(cx, |preferences| match edge {
+                        Edge::Sidebar => preferences.sidebar_width = defaults.sidebar_width,
+                        Edge::Inspector => preferences.inspector_width = defaults.inspector_width,
+                        Edge::Drawer => preferences.drawer_height = defaults.drawer_height,
+                    });
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn resize(
+        &mut self,
+        event: &DragMoveEvent<Resize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let edge = event.drag(cx).0;
+        let x: f32 = event.event.position.x.into();
+        let left: f32 = event.bounds.left().into();
+        let right: f32 = event.bounds.right().into();
+        let space = f32::from(window.viewport_size().width);
+        // Written to disk with the next saved change; a file for every
+        // movement would be too much.
+        let preferences = cx.global_mut::<Preferences>();
+        match edge {
+            Edge::Sidebar => preferences.sidebar_width = (x - left - 5.).clamp(220., 380.),
+            Edge::Inspector => {
+                let limit = (space * 0.6).max(300.);
+                preferences.inspector_width = (right - x - 5.).clamp(300., limit);
+            }
+            Edge::Drawer => {
+                let y = f32::from(event.event.position.y);
+                let height = f32::from(event.bounds.bottom()) - 15. - y;
+                preferences.drawer_height = height.max(180.);
+            }
+        }
+        cx.notify();
+    }
+
+    fn workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let preferences = Preferences::get(cx);
+        let (sidebar, sidebar_width) = (preferences.sidebar_open, px(preferences.sidebar_width));
+        let (inspector, inspector_width) =
+            (preferences.inspector_open, px(preferences.inspector_width));
+        let maximized = inspector && self.maximized;
+        h_flex()
+            .id("panels")
+            .flex_1()
+            .min_h_0()
+            .items_stretch()
+            .p(px(12.))
+            .on_drag_move(cx.listener(Self::resize))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(|_, _, _, cx| Preferences::update(cx, |_| ())),
+            )
+            .when(sidebar && !maximized, |this| {
+                this.child(
+                    panel(cx)
+                        .flex_none()
+                        .w(sidebar_width)
+                        .child(self.sidebar.clone()),
+                )
+                .child(self.handle(Edge::Sidebar, cx))
+            })
+            .when(!maximized, |this| this.child(self.center(window, cx)))
+            .when(inspector, |this| {
+                let panel = panel(cx).child(self.inspector.clone());
+                if maximized {
+                    this.child(panel.flex_1())
+                } else {
+                    this.child(self.handle(Edge::Inspector, cx))
+                        .child(panel.flex_none().w(inspector_width))
+                }
+            })
+            .into_any_element()
+    }
+
+    fn restore_inspector(&mut self, cx: &mut Context<Self>) {
+        self.inspector
+            .update(cx, |inspector, cx| inspector.set_maximized(false, cx));
+    }
+
+    fn banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let session = self.session.read(cx);
+        let operation = session.operation.as_ref()?;
+        if self.banner_hidden || session.screen == Screen::Conflicts {
+            return None;
+        }
+        let name = crate::session::operation_name(operation);
+        let count = operation.conflicts.len();
+        let text = match count {
+            0 => tr!("operationBanner.readyToContinue", operation = name),
+            _ => {
+                let first = operation
+                    .conflicts
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let more = match count {
+                    4.. => format!(" {}", tr!("operationBanner.andMore", count = count - 3)),
+                    _ => String::new(),
+                };
+                let remaining = tr!("operationBanner.conflictsRemaining", count = count);
+                format!("{remaining}: {first}{more}").into()
+            }
+        };
+        let title = tr!("conflicts.operation", operation = name);
+        Some(
+            notice(Tone::Warning, "warning-circle", title, text, cx)
+                .items_center()
+                .mx(px(12.))
+                .mt(px(12.))
+                .child(
+                    small_pill("banner-resolve", t("operationBanner.resolve"))
+                        .primary()
+                        .icon(icon("wrench"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.session.update(cx, |session, cx| {
+                                session.show_screen(Screen::Conflicts, cx);
+                            });
+                        })),
+                )
+                .child(
+                    small_pill("banner-refresh", t("operationBanner.refresh"))
+                        .icon(icon("arrows-clockwise"))
+                        .tooltip(t("operationBanner.refreshTitle"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.session
+                                .update(cx, |session, cx| session.refresh(None, window, cx));
+                        })),
+                )
+                .child(
+                    small_pill("banner-abort", t("operationBanner.abort"))
+                        .icon(icon("x-circle"))
+                        .on_click(|_, window, cx| super::menus::abort_operation(window, cx)),
+                )
+                .child(
+                    small_icon_button("banner-close", "x", t("common.close")).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.banner_hidden = true;
+                            cx.notify();
+                        }),
+                    ),
+                ),
+        )
+    }
+
+    fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        let corners = window_corner_radii(window, cx);
+        let session = self.session.read(cx);
+        let name = session.path().map(crate::format::folder_name);
+        let branch = session.current_branch().to_owned();
+        let state = session.status.as_ref().map(|status| {
+            let mut text = match status.is_clean() {
+                true => t("statusBar.clean").to_string(),
+                false => t("statusBar.modified").to_string(),
+            };
+            if status.ahead > 0 {
+                text += &format!("  ↑{}", status.ahead);
+            }
+            if status.behind > 0 {
+                text += &format!("  ↓{}", status.behind);
+            }
+            text
+        });
+        h_flex()
+            .flex_none()
+            .h(px(28.))
+            .px(px(16.))
+            .gap(px(12.))
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
+            .border_t_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_primary)
+            .text_size(px(10.5))
+            .text_color(p.text_tertiary)
+            .when_some(name, |this, name| {
+                this.child(div().size(px(7.)).rounded_full().bg(p.success))
+                    .child(name)
+            })
+            .when(!branch.is_empty(), |this| {
+                this.child(tr!("statusBar.onBranch", branch = branch))
+            })
+            .child(div().flex_1())
+            .children(state)
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *cx.palette();
+        let corners = window_corner_radii(window, cx);
+        let screen = match &self.page {
+            _ if self.session.read(cx).repository.is_none() => super::menus::welcome(window, cx),
+            Some((Screen::Merge { .. } | Screen::Conflicts, _)) => self.workspace(window, cx),
+            Some((_, view)) => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .child(view.clone())
+                .into_any_element(),
+            None => self.workspace(window, cx),
+        };
+        v_flex()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .rounded_tl(corners.top_left)
+            .rounded_tr(corners.top_right)
+            .rounded_bl(corners.bottom_left)
+            .rounded_br(corners.bottom_right)
+            .bg(p.canvas_solid)
+            .text_color(p.text_primary)
+            .on_action(|_: &OpenRepository, window, cx| super::menus::add_repository(window, cx))
+            .on_action(|_: &Search, window, cx| super::menus::open_search(window, cx))
+            .on_action(|_: &NewBranch, window, cx| super::menus::new_branch(window, cx))
+            .on_action(cx.listener(|this, _: &Fetch, window, cx| {
+                this.remote(RemoteAction::Fetch, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Pull, window, cx| {
+                this.remote(RemoteAction::Pull, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Push, window, cx| {
+                this.remote(RemoteAction::Push, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextRepository, window, cx| {
+                this.step_repository(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousRepository, window, cx| {
+                this.step_repository(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RestoreInspector, window, cx| {
+                if this.maximized && !window.has_active_dialog(cx) {
+                    this.restore_inspector(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .child(self.scroll.layer())
+            .child(self.header(window, cx))
+            .child(self.toolbar(cx))
+            .children(self.banner(cx))
+            .child(screen)
+            .child(self.status_bar(window, cx))
+            .children(window_over(self.page.as_ref(), cx))
+            .children(frame::resize_edges(window))
+    }
+}
+
+/// The screens that open over the workspace.
+fn window_over(page: Option<&(Screen, AnyView)>, cx: &App) -> Option<impl IntoElement + use<>> {
+    let (screen, view) = page?;
+    let over = div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(cx.palette().modal_backdrop);
+    match screen {
+        Screen::Merge { .. } => {
+            let merge = view.clone().downcast::<Merge>();
+            let over = over.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                if let Ok(merge) = &merge {
+                    merge.update(cx, |merge, cx| merge.close(cx));
+                }
+            });
+            Some(over.child(view.clone()))
+        }
+        Screen::Conflicts => Some(over.p(px(12.)).child(div().size_full().child(view.clone()))),
+        _ => None,
+    }
+}
+
+/// Round button with a border, for the header.
+fn round(id: &'static str, name: &'static str, label: SharedString) -> Button {
+    icon_button(id, name, label)
+}
+
+/// The window buttons, where the system does not draw its own.
+pub fn window_buttons(window: &Window) -> Vec<Button> {
+    use gpui::WindowControlArea;
+    if !frame::draws_buttons(window) {
+        return Vec::new();
+    }
+    let supported = window.window_controls();
+    let maximized = window.is_maximized();
+    let resize = if maximized { "copy" } else { "square" };
+    let entries = [
+        (
+            "minimize",
+            "minus",
+            "common.minimize",
+            WindowControlArea::Min,
+            supported.minimize,
+        ),
+        (
+            "zoom",
+            resize,
+            "common.maximize",
+            WindowControlArea::Max,
+            supported.maximize,
+        ),
+        ("close", "x", "common.close", WindowControlArea::Close, true),
+    ];
+    let button = |(id, name, key, area, _): (&'static str, _, &str, _, bool)| {
+        let button = round(id, name, t(key));
+        if cfg!(windows) {
+            // Windows runs the action itself for these areas.
+            return button.window_control_area(area);
+        }
+        button.on_click(move |_, window, _| match area {
+            WindowControlArea::Min => window.minimize_window(),
+            WindowControlArea::Max => window.zoom_window(),
+            _ => window.remove_window(),
+        })
+    };
+    entries
+        .into_iter()
+        .filter(|entry| entry.4)
+        .map(button)
+        .collect()
+}
+
+/// Pill that stays pressed while its panel is open.
+fn toggle(id: &'static str, name: &'static str, label: SharedString, on: bool, cx: &App) -> Button {
+    let p = cx.palette();
+    pill(id, label)
+        .icon(icon(name))
+        .aria_selected(on)
+        .when(on, |this| {
+            this.bg(p.primary_soft)
+                .border_color(p.border_strong)
+                .text_color(p.text_primary)
+        })
+}
+
+/// `Ctrl+Shift+F`, or `⌘⇧F` on macOS.
+pub fn shortcut(keys: &str) -> String {
+    let (shift, key) = match keys.strip_prefix("shift-") {
+        Some(key) => (true, key),
+        None => (false, keys),
+    };
+    let key = key.to_uppercase();
+    if cfg!(target_os = "macos") {
+        format!("⌘{}{key}", if shift { "⇧" } else { "" })
+    } else {
+        format!("Ctrl+{}{key}", if shift { "Shift+" } else { "" })
+    }
+}
+
+pub fn key_hint(text: String, cx: &App) -> impl IntoElement + use<> {
+    let p = cx.palette();
+    div()
+        .flex_none()
+        .px(px(7.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(p.border_default)
+        .bg(p.surface_primary)
+        .font_family(mono(cx))
+        .text_size(px(10.))
+        .line_height(px(20.))
+        .text_color(p.text_secondary)
+        .child(text)
+}
+
+pub fn toggle_theme(cx: &mut App) {
+    Preferences::update(cx, |preferences| {
+        preferences.appearance = match preferences.appearance {
+            Appearance::Light => Appearance::Dark,
+            Appearance::Dark => Appearance::Light,
+        };
+    });
+    theme::apply(cx);
+}
+
+pub fn toggle_language(cx: &mut App) {
+    let (language, code) = match i18n::language() {
+        Language::Italian => (Language::English, LanguageCode::English),
+        Language::English => (Language::Italian, LanguageCode::Italian),
+    };
+    Preferences::update(cx, |preferences| preferences.language = Some(code));
+    i18n::set_language(language, cx);
+}
+
+/// Used by views that need the services while the window is not theirs.
+pub fn services(cx: &App) -> Services {
+    Services::get(cx).clone()
+}

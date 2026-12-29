@@ -1,0 +1,43 @@
+[package]
+name = "gittree-services"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gittree-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+url.workspace = true
+log = { version = "0.4", features = ["std"] }
+jiff = "0.2"
+dunce = "1"
+ureq = "3"
+base64 = "0.23"
+percent-encoding = "2"
+portable-pty = "0.9"
+alacritty_terminal = "0.26"
+anyhow = "1"
+getrandom = "0.3"
+semver = "1"
+sha2 = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+interprocess = "2"
+unicode-normalization = "0.1"
+chacha20poly1305 = "0.10"
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", default-features = false, features = ["signal"] }
+
+[build-dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,49 @@
+[package]
+name = "gittree-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gittree_app"
+
+[[bin]]
+name = "gittree"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+gittree-core.workspace = true
+gittree-services.workspace = true
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
+gpui-component = "1.2.0"
+rust-embed = { version = "8", features = ["include-exclude"] }
+serde.workspace = true
+serde_json.workspace = true
+semver = "1"
+regex.workspace = true
+log = "0.4"
+jiff = "0.2"
+dirs = "6"
+blocking = "1"
+async-channel = "2"
+sys-locale = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+x11rb = "0.13"
+
+[target."cfg(windows)".build-dependencies]
+embed-resource = "3"
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+gpui = { version = "0.3.0", features = ["test-support"] }
+gpui_platform = { version = "0.3.0", features = ["test-support", "bench-support"] }
