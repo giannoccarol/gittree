@@ -292,7 +292,11 @@ impl Tabs {
             .text_size(px(12.))
             .rounded_full()
             .border_1()
-            .cursor_grab()
+            // Windows has no open hand, and an arrow would come instead.
+            .map(|this| match cfg!(windows) {
+                true => this.cursor_pointer(),
+                false => this.cursor_grab(),
+            })
             .when(moving, |this| this.opacity(0.45))
             .when(active, |this| {
                 this.border_color(p.primary_muted)
