@@ -91,28 +91,67 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npm run build:compile
+      - run: npm ci --ignore-scripts
       - run: npm run prepare:assets
-      - run: npx electron-builder --win --x64 --publish never
+      - name: Build the program
+        run: cargo build --release --locked -p gittree-app --target x86_64-pc-windows-msvc
+      - run: node packaging/stage.mjs x86_64-pc-windows-msvc dist/native/win-x64
+      - run: npx electron-builder --config packaging/electron-builder.yml --prepackaged dist/native/win-x64 --win --x64 --publish never
       - name: Validate and upload Windows OTA assets
-        run: node scripts/release-assets.js --platform win --directory dist --tag "$env:GITHUB_REF_NAME"
+        run: node scripts/release-assets.js --platform win --directory dist/packages --tag "$env:GITHUB_REF_NAME"
 
   macos:
     name: macOS x64 and arm64 artifacts
     needs: prepare-release
     runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      MACOS_CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+      MACOS_CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run prepare:assets
+      - name: Build, sign and package both processors
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pair in x86_64-apple-darwin:x64 aarch64-apple-darwin:arm64; do
+            target="${pair%%:*}"
+            arch="${pair##*:}"
+            rustup target add "$target"
+            cargo build --release --locked -p gittree-app --target "$target"
+            node packaging/stage.mjs "$target" "dist/native/mac-$arch"
+            packaging/sign-mac.sh "dist/native/mac-$arch/GitTree.app"
+            npx electron-builder --config packaging/electron-builder.yml \
+              --prepackaged "dist/native/mac-$arch/GitTree.app" --mac dmg "--$arch" --publish never
+          done
+      # Version 2 opens the disk image: it needs neither the ZIP nor its feed.
+      - name: Validate and upload macOS assets
+        run: node scripts/release-assets.js --platform mac-manual --directory dist/packages --tag "$GITHUB_REF_NAME"
+
+  linux:
+    name: Linux x64
+    needs: prepare-release
+    # The oldest system on which the program has to start.
+    runs-on: ubuntu-22.04
     timeout-minutes: 40
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
-      CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
-      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
-      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-      MACOS_OTA_ENABLED: ${{ secrets.MACOS_CSC_LINK != '' && secrets.APPLE_API_KEY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -120,76 +159,18 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npm run build:compile
+      - run: npm ci --ignore-scripts
       - run: npm run prepare:assets
-      - name: Build macOS installers
-        shell: bash
-        run: |
-          set -euo pipefail
-          builder_args=()
-          if [[ "$MACOS_OTA_ENABLED" == "true" ]]; then
-            unset CSC_IDENTITY_AUTO_DISCOVERY
-          else
-            unset CSC_LINK CSC_KEY_PASSWORD CSC_NAME APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER
-            export CSC_IDENTITY_AUTO_DISCOVERY=false
-            builder_args=(-c.mac.identity=null -c.mac.hardenedRuntime=false)
-          fi
-          npx electron-builder --mac --x64 --arm64 --publish never "${builder_args[@]}"
-      - name: Validate and upload macOS OTA assets
-        shell: bash
-        run: |
-          set -euo pipefail
-          platform="mac-manual"
-          if [[ "$MACOS_OTA_ENABLED" == "true" ]]; then
-            platform="mac"
-          fi
-          node scripts/release-assets.js \
-            --platform "$platform" \
-            --directory dist \
-            --tag "$GITHUB_REF_NAME"
-
-  linux:
-    name: Linux x64
-    needs: prepare-release
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run build:compile
-      - run: npm run prepare:assets
-      - name: Install Pacman packaging tools
-        run: sudo apt-get update && sudo apt-get install --yes libarchive-tools
-      - run: npx electron-builder --linux --x64 --publish never
-      - name: Validate Linux runtime dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          deb="$(find dist -maxdepth 1 -type f -name 'GitTree-*-linux-*.deb' -print -quit)"
-          if [[ -z "$deb" ]]; then
-            echo "Linux DEB artifact was not generated." >&2
-            exit 1
-          fi
-          pacman_package="$(find dist -maxdepth 1 -type f -name 'GitTree-*-linux-*.pacman' -print -quit)"
-          if [[ -z "$pacman_package" ]]; then
-            echo "Linux Pacman artifact was not generated." >&2
-            exit 1
-          fi
-          dpkg-deb --field "$deb" Depends \
-            | tr ',' '\n' \
-            | grep -Eq '^[[:space:]]*libasound2([[:space:](]|$)'
+      - name: Install system libraries and packaging tools
+        run: packaging/install-linux-libraries.sh libarchive-tools
+      - name: Build the program
+        run: cargo build --release --locked -p gittree-app --target x86_64-unknown-linux-gnu
+      - run: node packaging/stage.mjs x86_64-unknown-linux-gnu dist/native/linux-x64
+      - run: npx electron-builder --config packaging/electron-builder.yml --prepackaged dist/native/linux-x64 --linux --x64 --publish never
+      - name: Validate Linux packages
+        run: packaging/check-linux-packages.sh dist/packages
       - name: Validate and upload Linux OTA assets
-        run: node scripts/release-assets.js --platform linux --directory dist --tag "$GITHUB_REF_NAME"
+        run: node scripts/release-assets.js --platform linux --directory dist/packages --tag "$GITHUB_REF_NAME"
 
   publish:
     name: Publish complete release

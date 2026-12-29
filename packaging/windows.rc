@@ -1,0 +1,24 @@
+// The first icon is the one of the window and of the program file.
+1 ICON "icon.ico"
+
+1 VERSIONINFO
+FILEVERSION GITTREE_VERSION_NUMBERS
+PRODUCTVERSION GITTREE_VERSION_NUMBERS
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Lorenzo Giannoccaro"
+      VALUE "FileDescription", "GitTree"
+      VALUE "FileVersion", GITTREE_VERSION
+      VALUE "ProductName", "GitTree"
+      VALUE "ProductVersion", GITTREE_VERSION
+      VALUE "OriginalFilename", "GitTree.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

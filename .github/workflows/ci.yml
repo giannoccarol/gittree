@@ -17,6 +17,83 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  native:
+    name: Native program on ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            stage: dist/native/linux-x64
+            package: --prepackaged dist/native/linux-x64 --linux --x64
+          - name: Windows
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            stage: dist/native/win-x64
+            package: --prepackaged dist/native/win-x64 --win --x64
+          - name: macOS
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            stage: dist/native/mac-arm64
+            package: --prepackaged dist/native/mac-arm64/GitTree.app --mac dmg --arm64
+    defaults:
+      run:
+        shell: bash
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install system libraries
+        if: runner.os == 'Linux'
+        run: packaging/install-linux-libraries.sh libarchive-tools mesa-vulkan-drivers
+      - name: Reuse compiled dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Check the code
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Run tests
+        run: cargo test --workspace --locked
+      - name: Build the program
+        run: cargo build --release --locked -p gittree-app --target ${{ matrix.target }}
+      - name: Install packaging tools
+        run: npm ci --ignore-scripts && npm run prepare:assets
+      - name: Prepare the files
+        run: node packaging/stage.mjs ${{ matrix.target }} ${{ matrix.stage }}
+      - name: Sign the application
+        if: runner.os == 'macOS'
+        run: packaging/sign-mac.sh ${{ matrix.stage }}/GitTree.app
+      - name: Package
+        run: npx electron-builder --config packaging/electron-builder.yml ${{ matrix.package }} --publish never
+      - name: Check Linux packages
+        if: runner.os == 'Linux'
+        run: packaging/check-linux-packages.sh dist/packages
+      # So that each system can be tried by hand before a release.
+      - name: Keep the packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: gittree-${{ matrix.name }}
+          path: |
+            dist/packages/GitTree-*
+            dist/packages/*.yml
+          retention-days: 14
+
   linux:
     name: Linux quality, Electron and package
     runs-on: ubuntu-latest

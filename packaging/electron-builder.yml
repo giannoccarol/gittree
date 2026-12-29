@@ -1,0 +1,99 @@
+# Packages the native program. electron-builder only wraps a folder that
+# `stage.mjs` prepared: file names, installer identity and update manifests
+# stay those of GitTree 1.x, whose clients install 2.x as a normal update.
+appId: com.lorenzogit.gittree
+productName: GitTree
+copyright: Copyright © 2026 Lorenzo
+
+# Only read, never downloaded: the prepared folder contains no Electron.
+electronVersion: 43.2.0
+npmRebuild: false
+compression: maximum
+generateUpdatesFilesForAllChannels: true
+
+directories:
+  output: dist/packages
+  buildResources: build
+
+protocols:
+  - name: GitTree
+    schemes:
+      - gittree
+
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
+
+publish:
+  provider: github
+  owner: giannoccarol
+  repo: gittree
+  releaseType: release
+
+win:
+  icon: icon.png
+  executableName: GitTree
+  target:
+    - target: nsis
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: GitTree
+  uninstallDisplayName: GitTree
+  deleteAppDataOnUninstall: false
+  include: installer.nsh
+
+mac:
+  icon: icon.png
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+
+dmg:
+  title: GitTree ${version}
+
+linux:
+  icon: icons
+  category: Development
+  executableName: gittree
+  synopsis: Fast visual Git desktop client
+  description: A fast, visual and privacy-first Git desktop client.
+  desktop:
+    entry:
+      StartupWMClass: gittree
+  target:
+    - AppImage
+    - deb
+    - pacman
+
+# GitTree 1.x installs the package with `dpkg -i`, which cannot fetch new
+# dependencies. Every library below already came with 1.x; the program
+# carries the others in its `lib` folder.
+deb:
+  depends:
+    - libgcc-s1
+    - libxcb1
+    - libxkbcommon0
+    - xdg-utils
+  recommends:
+    - git
+    - libvulkan1
+    - mesa-vulkan-drivers
+  # On an older system the update stops before it touches 1.x.
+  fpm:
+    - --deb-pre-depends
+    - libc6 (>= 2.35)
+
+pacman:
+  packageName: gittree-bin
+  depends:
+    - git
+    - gcc-libs
+    - libxcb
+    - libxkbcommon
+    - libxkbcommon-x11
+    - vulkan-icd-loader
+    - xdg-utils

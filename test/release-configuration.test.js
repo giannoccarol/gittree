@@ -92,6 +92,28 @@ test('electron-builder emits installable and update-compatible artifacts', () =>
   assert.match(nsh, /\$\{isUpdated\}/);
 });
 
+test('native packages keep the identity that 1.x clients update', () => {
+  const current = fs.readFileSync(path.join(root, 'electron-builder.yml'), 'utf8');
+  const native = fs.readFileSync(path.join(root, 'packaging', 'electron-builder.yml'), 'utf8');
+  for (const setting of [
+    /^appId:.*$/m,
+    /^productName:.*$/m,
+    /^artifactName:.*$/m,
+    /^ {2}owner:.*$/m,
+    /^ {2}repo:.*$/m,
+    /^ {2}packageName:.*$/m,
+    /^ {2}include:.*$/m,
+    /^ {2}perMachine:.*$/m,
+    /^ {2}oneClick:.*$/m,
+    /^ {2}executableName: GitTree$/m,
+    /^ {2}executableName: gittree$/m,
+    /^generateUpdatesFilesForAllChannels:.*$/m
+  ]) {
+    assert.ok(current.match(setting), `${setting} missing in 1.x`);
+    assert.equal(native.match(setting)?.[0], current.match(setting)[0]);
+  }
+});
+
 test('semantic-release follows SemVer from 1.0.0: breaking to major, feat to minor, fixes to patch', () => {
   const releaserc = JSON.parse(fs.readFileSync(path.join(root, '.releaserc'), 'utf8'));
   const analyzer = releaserc.plugins.find(plugin => (
@@ -145,13 +167,16 @@ test('release workflow publishes one atomic draft after every native build succe
   assert.match(workflow, /needs:\s*\[windows,\s*macos,\s*linux\]/);
   assert.match(workflow, /gh release edit[\s\S]+--draft=false/);
   assert.match(workflow, /GH_REPO:\s*\${{\s*github\.repository\s*}}/);
-  assert.match(workflow, /MACOS_OTA_ENABLED:/);
-  assert.match(workflow, /platform="mac-manual"/);
+  assert.match(workflow, /packaging\/sign-mac\.sh/);
+  assert.match(workflow, /--platform mac-manual/);
+  assert.doesNotMatch(workflow, /--platform mac\s/);
   assert.match(workflow, /GITTREE_GITHUB_CLIENT_ID/);
   assert.match(workflow, /GITTREE_GITLAB_CLIENT_ID/);
-  assert.match(workflow, /dpkg-deb\s+--field/);
-  assert.match(workflow, /libasound2/);
-  assert.match(workflow, /Linux Pacman artifact was not generated/);
+  assert.match(workflow, /packaging\/check-linux-packages\.sh dist\/packages/);
+  const checks = fs.readFileSync(path.join(root, 'packaging', 'check-linux-packages.sh'), 'utf8');
+  assert.match(checks, /dpkg-deb\s+--field/);
+  assert.match(checks, /Linux Pacman artifact/);
+  assert.match(checks, /GLIBC_2\.35/);
 });
 
 test('automatic versioning explicitly dispatches the atomic release workflow', () => {
