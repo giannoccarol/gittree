@@ -510,6 +510,8 @@ impl CompareCommits {
             .border_b_1()
             .border_color(p.border_subtle)
             .cursor_pointer()
+            // The card does not cut its content at the corners.
+            .when(index == 0, |this| this.rounded_t(RADIUS - px(1.)))
             .tooltip(hint(full))
             .child(
                 h_flex()
