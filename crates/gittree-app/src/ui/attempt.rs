@@ -12,11 +12,15 @@ use crate::format::error_text;
 use crate::session::Session;
 use crate::theme::ActivePalette;
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Attempt {
     pub running: bool,
     pub error: Option<SharedString>,
+    /// What follows when it succeeds.
+    pub then: Option<Then>,
 }
+
+pub type Then = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
 impl Attempt {
     /// What went wrong the last time.
@@ -58,6 +62,7 @@ pub fn attempt<V: Attempts>(
     let state = view.attempt();
     state.running = true;
     state.error = None;
+    let then = state.then.clone();
     cx.set_global(Waiting(true));
     cx.notify();
     // A merge that stops for conflicts goes on in their screen.
@@ -78,6 +83,9 @@ pub fn attempt<V: Attempts>(
                     Ok(()) => {
                         window.close_dialog(cx);
                         toast(Tone::Success, done, window, cx);
+                        if let Some(then) = then {
+                            window.defer(cx, move |window, cx| then(window, cx));
+                        }
                     }
                     Err(error) if stopped => {
                         window.close_dialog(cx);

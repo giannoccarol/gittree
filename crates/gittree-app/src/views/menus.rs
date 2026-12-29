@@ -1,6 +1,8 @@
 //! Menus of branches and commits, and the operations they start.
 
-use gittree_core::git::{Branch, BranchKind, CommitAction, Repository, WorktreeRequest};
+use gittree_core::git::{
+    Branch, BranchKind, CommitAction, CommitActionPreview, Repository, WorktreeRequest,
+};
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Context, Entity, SharedString, WindowBounds, WindowDecorations, WindowOptions, px,
@@ -9,7 +11,9 @@ use gpui::{
 use gpui::{PathPromptOptions, Window};
 use gpui_component::menu::PopupMenu;
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use super::dialogs;
 use super::history::History;
@@ -421,7 +425,7 @@ fn delete_branch(branch: Branch, window: &mut Window, cx: &mut App) {
         title: t("branchMenu.deleteTitle"),
         message: tr!("branchMenu.deleteConfirm", branch = branch.name),
         action: t("branchMenu.deleteAction"),
-        danger: true,
+        danger: false,
     }
     .ask(window, cx, move |window, cx| {
         if branch.kind == BranchKind::Remote {
@@ -609,13 +613,86 @@ pub fn compare_branches(branches: &[Branch], _: &mut Window, cx: &mut App) {
     }
 }
 
-/// `hashes` go from the oldest to the newest commit.
-pub fn commit_menu(menu: PopupMenu, hashes: Vec<String>, cx: &mut App) -> PopupMenu {
+/// What a rebase and a cherry-pick would do, once Git has answered.
+#[derive(Clone, Default)]
+struct Previews {
+    rebase: Option<Preview>,
+    cherry_pick: Option<Preview>,
+}
+
+type Preview = std::result::Result<Rc<CommitActionPreview>, SharedString>;
+
+/// `hashes` go from the oldest to the newest commit; `pair` are the two of
+/// them to compare, in the order in which they were chosen.
+pub fn commit_menu(
+    menu: PopupMenu,
+    hashes: Vec<String>,
+    pair: Option<(String, String)>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let single = hashes.len() == 1;
+    let actions = [
+        (CommitAction::Rebase, single),
+        (CommitAction::CherryPick, !hashes.is_empty()),
+    ];
+    let previews = Rc::new(RefCell::new(Previews::default()));
+    for (action, wanted) in actions {
+        let repository = Session::global(cx).read(cx).repository.clone();
+        let (Some(repository), true) = (repository, wanted) else {
+            continue;
+        };
+        let (chosen, previews) = (hashes.clone(), previews.clone());
+        let (shown, pair) = (hashes.clone(), pair.clone());
+        let job = move || repository.preview_commit_action(action, &chosen);
+        cx.work(
+            window,
+            job,
+            move |menu: &mut PopupMenu, answer, window, cx| {
+                let answer = answer
+                    .map(Rc::new)
+                    .map_err(|error| error_text(&error).into());
+                {
+                    let mut previews = previews.borrow_mut();
+                    match action {
+                        CommitAction::Rebase => previews.rebase = Some(answer),
+                        CommitAction::CherryPick => previews.cherry_pick = Some(answer),
+                    }
+                }
+                let previews = previews.borrow().clone();
+                menu.rebuild(window, cx, |menu, _, cx| {
+                    commit_entries(menu, shown, pair, &previews, cx)
+                });
+            },
+        );
+    }
+    commit_entries(menu, hashes, pair, &Previews::default(), cx)
+}
+
+/// The preview to show, or why there is none.
+fn allowed(
+    preview: Option<&Preview>,
+) -> std::result::Result<Rc<CommitActionPreview>, SharedString> {
+    match preview {
+        None => Err(t("common.loading")),
+        Some(Err(error)) => Err(error.clone()),
+        Some(Ok(preview)) => match &preview.blocker {
+            Some(blocker) => Err(dialogs::blocker_text(blocker)),
+            None => Ok(preview.clone()),
+        },
+    }
+}
+
+fn commit_entries(
+    menu: PopupMenu,
+    hashes: Vec<String>,
+    pair: Option<(String, String)>,
+    previews: &Previews,
+    cx: &App,
+) -> PopupMenu {
     let agents = Services::get(cx).agents.settings().agents_enabled;
-    let pending = Session::global(cx).read(cx).pending_operation();
     let single = |key: &str| (hashes.len() != 1).then(|| t(key));
     let first = hashes.first().cloned().unwrap_or_default();
-    let compared = (hashes.len() == 2).then(|| (hashes[0].clone(), hashes[1].clone()));
     let on_first = |action: fn(String, &mut Window, &mut App)| {
         let hash = first.clone();
         move |window: &mut Window, cx: &mut App| action(hash.clone(), window, cx)
@@ -627,11 +704,9 @@ pub fn commit_menu(menu: PopupMenu, hashes: Vec<String>, cx: &mut App) -> PopupM
         .item(menu_item(
             "arrows-left-right",
             t("commitMenu.compareCommits"),
-            compared
-                .is_none()
-                .then(|| t("commitMenu.compareRequiresTwo")),
+            pair.is_none().then(|| t("commitMenu.compareRequiresTwo")),
             move |_, cx| {
-                if let Some((from, to)) = compared.clone() {
+                if let Some((from, to)) = pair.clone() {
                     show_screen(Screen::CompareCommits(from, to), cx);
                 }
             },
@@ -664,19 +739,33 @@ pub fn commit_menu(menu: PopupMenu, hashes: Vec<String>, cx: &mut App) -> PopupM
             on_first(dialogs::checkout_file),
         ))
         .separator();
-    let count = hashes.len();
-    let target = vec![first.clone()];
-    menu.item(menu_item(
+    let entry = |name,
+                 label,
+                 action: CommitAction,
+                 answer: Option<&Preview>,
+                 other: Option<SharedString>| {
+        let answer = allowed(answer);
+        let blocked = other.or_else(|| answer.clone().err());
+        let hashes = hashes.clone();
+        menu_item(name, label, blocked, move |window, cx| {
+            if let Ok(preview) = &answer {
+                dialogs::preview(action, hashes.clone(), preview.clone(), window, cx);
+            }
+        })
+    };
+    menu.item(entry(
         "git-branch",
         t("commitMenu.rebase"),
-        single("commitMenu.singleRebase").or_else(|| pending.clone()),
-        move |window, cx| dialogs::preview(CommitAction::Rebase, target.clone(), window, cx),
+        CommitAction::Rebase,
+        previews.rebase.as_ref(),
+        single("commitMenu.singleRebase"),
     ))
-    .item(menu_item(
+    .item(entry(
         "copy",
-        tr!("commitMenu.cherryPick", count = count),
-        pending,
-        move |window, cx| dialogs::preview(CommitAction::CherryPick, hashes.clone(), window, cx),
+        tr!("commitMenu.cherryPick", count = hashes.len()),
+        CommitAction::CherryPick,
+        previews.cherry_pick.as_ref(),
+        None,
     ))
 }
 

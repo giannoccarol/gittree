@@ -15,15 +15,16 @@ pub use scroll::SmoothScroll;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyElement, App, Div, ElementId, Entity, Focusable, FontWeight, Hsla, SharedString,
-    Stateful, Window, div, px, relative,
+    Anchor, AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
+    Hsla, Pixels, SharedString, Stateful, Window, div, px, relative,
 };
-use gpui_component::button::{Button, ButtonRounded, ButtonVariant, ButtonVariants};
+use gpui_component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::dialog::Dialog;
 use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
-use gpui_component::notification::{Notification, NotificationType};
+use gpui_component::notification::Notification;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{Icon, Sizable, Size, WindowExt, h_flex, v_flex};
 
 use attempt::waiting;
@@ -90,6 +91,15 @@ fn labeled(
 
 /// The usual button.
 pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    labeled(id, label, 12., FontWeight::MEDIUM)
+        .with_size(icon_size(16.))
+        .h(px(34.))
+        .px(px(16.))
+        .border_1()
+}
+
+/// The buttons of the bars at the top of the window.
+pub fn bar_pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     labeled(id, label, 12., FontWeight::SEMIBOLD)
         .secondary()
         .with_size(icon_size(16.))
@@ -100,7 +110,12 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button 
 
 /// The main action of a view.
 pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    pill(id, label).primary().h(px(34.)).px(px(16.))
+    labeled(id, label, 12., FontWeight::SEMIBOLD)
+        .primary()
+        .with_size(icon_size(16.))
+        .h(px(34.))
+        .px(px(16.))
+        .border_1()
 }
 
 pub fn danger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
@@ -622,30 +637,129 @@ pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App
         .child(control)
 }
 
+/// The room for the shadow around a message.
+pub const TOAST_SPACE: Pixels = px(12.);
+
+/// A short message at the top of the window. The next one takes its place, and
+/// [`Tone::Info`] is for something that has just started.
 pub fn toast(kind: Tone, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     struct Toast;
     let text: SharedString = text.into();
     if text.is_empty() {
         return;
     }
-    let (kind, seconds) = match kind {
-        Tone::Success => (NotificationType::Success, 3),
-        Tone::Warning => (NotificationType::Warning, 6),
-        Tone::Error => (NotificationType::Error, 8),
-        _ => (NotificationType::Info, 3),
+    let milliseconds = match kind {
+        Tone::Success => 2800,
+        Tone::Warning => 4200,
+        Tone::Error => 5200,
+        _ => 2500,
     };
     let toast = Notification::new()
-        .id1::<Toast>(text.clone())
-        .message(text)
-        .with_type(kind)
+        .id::<Toast>()
         .placement(Anchor::TopCenter)
-        .timeout(Some(std::time::Duration::from_secs(seconds)));
+        .timeout(Some(std::time::Duration::from_millis(milliseconds)))
+        .closable(false)
+        .bg(gpui::transparent_black())
+        .border_0()
+        .shadow_none()
+        .p_0()
+        .content(move |_, _, cx| message(kind, text.clone(), cx));
     window.push_notification(toast, cx);
+}
+
+/// What [`toast`] shows.
+fn message(kind: Tone, text: SharedString, cx: &mut Context<Notification>) -> AnyElement {
+    let p = *cx.palette();
+    let (back, color, sign) = match kind {
+        Tone::Success => (
+            p.success_soft,
+            p.success_text,
+            icon("check-circle").into_any_element(),
+        ),
+        Tone::Warning => (
+            p.warning_soft,
+            p.warning_text,
+            icon("warning").into_any_element(),
+        ),
+        Tone::Error => (
+            p.error_soft,
+            p.error_text,
+            icon("x-circle").into_any_element(),
+        ),
+        _ => (
+            p.info_soft,
+            p.info,
+            gpui_component::spinner::Spinner::new()
+                .icon(icon("circle-notch"))
+                .with_size(px(13.))
+                .color(p.info)
+                .into_any_element(),
+        ),
+    };
+    let full = text.clone();
+    let pill = h_flex()
+        .max_w(px(360.))
+        .min_h(px(34.))
+        .py(px(2.))
+        .pl(px(12.))
+        .pr(px(2.))
+        .gap(px(8.))
+        .rounded(px(18.))
+        .border_1()
+        .border_color(p.border_default)
+        .bg(p.surface_primary)
+        .shadow_md()
+        .child(
+            h_flex()
+                .flex_none()
+                .size(px(22.))
+                .justify_center()
+                .rounded_full()
+                .bg(back)
+                .text_color(color)
+                .text_size(px(13.))
+                .child(sign),
+        )
+        .child(
+            div()
+                .id("message")
+                .flex_1()
+                .min_w_0()
+                .line_clamp(2)
+                .text_size(px(12.))
+                .line_height(relative(1.35))
+                .text_color(p.text_primary)
+                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                .child(text),
+        )
+        .child(
+            icon_button("dismiss", "x", t("common.close"))
+                .ghost()
+                .border_0()
+                .with_size(icon_size(13.))
+                .size(px(28.))
+                .on_click(cx.listener(|toast, _, window, cx| toast.dismiss(window, cx))),
+        );
+    // The library cuts what is around it, also the shadow.
+    h_flex()
+        .p(TOAST_SPACE)
+        .w_full()
+        .justify_center()
+        .child(pill)
+        .into_any_element()
 }
 
 pub fn toast_error(error: &gittree_core::Error, window: &mut Window, cx: &mut App) {
     log::warn!("{error}");
     toast(Tone::Error, crate::format::error_text(error), window, cx);
+}
+
+/// For the button that Enter presses in a dialog about to open.
+pub fn first_focus(window: &mut Window, cx: &mut App) -> FocusHandle {
+    let focus = cx.focus_handle();
+    let wanted = focus.clone();
+    window.defer(cx, move |window, cx| wanted.focus(window, cx));
+    focus
 }
 
 /// Asks before an operation.
@@ -664,32 +778,55 @@ impl Question {
         on_yes: impl FnOnce(&mut Window, &mut App) + 'static,
     ) {
         let on_yes = std::rc::Rc::new(std::cell::Cell::new(Some(on_yes)));
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let on_yes = on_yes.clone();
-            let variant = if self.danger {
-                ButtonVariant::Danger
-            } else {
-                ButtonVariant::Primary
-            };
-            dialog
-                .confirm()
-                .centered()
-                .width(px(440.))
-                .title(heading(self.title.clone()))
-                .description(
-                    div()
-                        .line_height(relative(1.45))
-                        .child(self.message.clone()),
-                )
-                .ok_text(self.action.clone())
-                .ok_variant(variant)
-                .cancel_text(t("common.cancel"))
-                .on_ok(move |_, window, cx| {
+        let focus = first_focus(window, cx);
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let confirm = {
+                let on_yes = on_yes.clone();
+                std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
                     if let Some(on_yes) = on_yes.take() {
                         window.defer(cx, on_yes);
                     }
+                })
+            };
+            let button = if self.danger { danger } else { primary };
+            let button = button("confirm", self.action.clone())
+                .track_focus(&focus)
+                .on_click({
+                    let confirm = confirm.clone();
+                    move |_, window, cx| {
+                        window.close_dialog(cx);
+                        confirm(window, cx);
+                    }
+                });
+            dialog
+                .w(px(480.))
+                .centered()
+                .p(px(24.))
+                .gap(px(8.))
+                .rounded(px(20.))
+                .close_button(false)
+                .title(heading(self.title.clone()))
+                .on_ok(move |_, window, cx| {
+                    confirm(window, cx);
                     true
                 })
+                .child(
+                    div()
+                        .line_height(relative(1.6))
+                        .text_color(cx.palette().text_secondary)
+                        .child(self.message.clone()),
+                )
+                .footer(
+                    h_flex()
+                        .pt(px(12.))
+                        .gap(px(8.))
+                        .justify_end()
+                        .child(
+                            pill("cancel", t("common.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(button),
+                )
         });
     }
 }

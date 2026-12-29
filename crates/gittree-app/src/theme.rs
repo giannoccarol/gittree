@@ -459,6 +459,8 @@ pub const FONT: &str = "DM Sans";
 pub const RADIUS_SMALL: Pixels = px(8.);
 pub const RADIUS: Pixels = px(12.);
 pub const RADIUS_PANEL: Pixels = px(18.);
+/// Of the screens that cover the window.
+pub const RADIUS_COVER: Pixels = px(24.);
 
 /// Family for code, hashes, branches and paths.
 pub fn mono(cx: &App) -> SharedString {
@@ -486,6 +488,8 @@ pub fn apply(cx: &mut App) {
         theme.radius_lg = RADIUS_PANEL;
         theme.window_radius = RADIUS;
         theme.shadow = false;
+        theme.notification.width = px(360.) + crate::ui::TOAST_SPACE * 2.;
+        theme.notification.margins.top = px(62.) - crate::ui::TOAST_SPACE;
         let c = &mut theme.colors;
         c.background = p.surface_primary;
         c.foreground = p.text_primary;
@@ -528,10 +532,10 @@ pub fn apply(cx: &mut App) {
         c.danger_hover = p.error;
         c.danger_active = p.error;
         c.danger_foreground = p.surface_primary;
-        c.button_danger = p.error_soft;
-        c.button_danger_hover = p.error_soft;
-        c.button_danger_active = p.error_soft;
-        c.button_danger_foreground = p.error_text;
+        c.button_danger = p.error;
+        c.button_danger_hover = p.error_text;
+        c.button_danger_active = p.error_text;
+        c.button_danger_foreground = p.text_inverse;
         c.success = p.success;
         c.success_foreground = p.surface_primary;
         c.warning = p.warning;

@@ -2,7 +2,7 @@
 
 use gittree_core::{Error, git::network_error::strip_transport_noise};
 use gittree_services::ai::Language;
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::{Timestamp, Zoned, tz::TimeZone};
 use std::path::Path;
 
 use crate::{i18n, tr};
@@ -25,12 +25,40 @@ fn long(seconds: i64, zone: TimeZone) -> String {
     if i18n::language() == Language::English {
         return time.strftime("%b %-d, %Y, %-I:%M %p").to_string();
     }
+    format!("{} {}", italian_day(&time), time.strftime("%Y, %H:%M"))
+}
+
+fn italian_day(time: &Zoned) -> String {
     let months = [
         "gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic",
     ];
     let month = months[usize::from(time.month().unsigned_abs()) - 1];
-    let (day, clock) = (time.strftime("%-d"), time.strftime("%Y, %H:%M"));
-    format!("{day} {month} {clock}")
+    format!("{} {month}", time.day())
+}
+
+/// Only the day and the month.
+pub fn day(seconds: i64) -> String {
+    let Ok(timestamp) = Timestamp::from_second(seconds) else {
+        return String::new();
+    };
+    let time = timestamp.to_zoned(TimeZone::system());
+    match i18n::language() {
+        Language::English => time.strftime("%b %-d").to_string(),
+        Language::Italian => italian_day(&time),
+    }
+}
+
+/// Down to the second.
+pub fn exact_time(seconds: i64) -> String {
+    let Ok(timestamp) = Timestamp::from_second(seconds) else {
+        return String::new();
+    };
+    let format = match i18n::language() {
+        Language::English => "%-m/%-d/%Y, %-I:%M:%S %p",
+        Language::Italian => "%-d/%-m/%Y, %H:%M:%S",
+    };
+    let time = timestamp.to_zoned(TimeZone::system());
+    time.strftime(format).to_string()
 }
 
 pub fn date(seconds: i64) -> String {

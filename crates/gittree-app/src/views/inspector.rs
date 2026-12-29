@@ -563,8 +563,8 @@ impl Inspector {
                                 .w(px(34.))
                                 .bg(p.surface_primary)
                                 .border_color(p.border_default)
-                                .dropdown_menu(move |popup, _, cx| {
-                                    menus::commit_menu(popup, vec![menu.clone()], cx)
+                                .dropdown_menu(move |popup, window, cx| {
+                                    menus::commit_menu(popup, vec![menu.clone()], None, window, cx)
                                 }),
                         )
                         .child(div().flex_1())

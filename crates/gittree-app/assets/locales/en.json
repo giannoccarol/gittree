@@ -634,6 +634,7 @@
   "compare": {
     "backToHistory": "Back to history",
     "commitsAhead": "Commits ahead",
+    "branches": "{{count}} branches",
     "back": "Back"
   },
   "reflog": {

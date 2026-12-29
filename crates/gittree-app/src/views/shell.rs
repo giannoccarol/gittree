@@ -28,7 +28,7 @@ use crate::session::{RemoteAction, Screen, Session, SessionEvent};
 use crate::theme::{self, ActivePalette, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Question, Segment, SmoothScroll, Tone, icon_button, notice, panel, pill,
+    Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, icon_button, notice, panel,
     segmented, small_icon_button, small_pill, toast_error,
 };
 
@@ -394,7 +394,7 @@ impl Shell {
                         round("theme", name, t(key)).on_click(|_, _, cx| toggle_theme(cx))
                     })
                     .child(
-                        pill("language", if italian { "IT" } else { "EN" })
+                        bar_pill("language", if italian { "IT" } else { "EN" })
                             .icon(icon("translate"))
                             .tooltip(t("common.changeLanguage"))
                             .on_click(|_, _, cx| toggle_language(cx)),
@@ -417,7 +417,7 @@ impl Shell {
             .map_or((0, 0), |status| (status.ahead, status.behind));
         let remote =
             |id: &'static str, name: &'static str, key: &str, action, count: u32, keys: &str| {
-                pill(id, t(key))
+                bar_pill(id, t(key))
                     .icon(icon(name))
                     .loading(session.is_running(action))
                     .disabled(!open || busy)
@@ -470,7 +470,7 @@ impl Shell {
             .children(self.update_button(cx))
             .when(shown.gitflow, |this| {
                 this.child(
-                    pill("gitflow", t("settings.toolbarGitflow"))
+                    bar_pill("gitflow", t("settings.toolbarGitflow"))
                         .icon(icon("git-fork"))
                         .disabled(!open)
                         .on_click(|_, window, cx| super::menus::open_gitflow(window, cx)),
@@ -478,7 +478,7 @@ impl Shell {
             })
             .when(shown.terminal, |this| {
                 this.child(
-                    pill("terminal", t("actions.terminal"))
+                    bar_pill("terminal", t("actions.terminal"))
                         .icon(icon("terminal-window"))
                         .disabled(!open)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -493,7 +493,7 @@ impl Shell {
             })
             .when(shown.explorer, |this| {
                 this.child(
-                    pill("explorer", t("actions.explorer"))
+                    bar_pill("explorer", t("actions.explorer"))
                         .icon(icon("folder-open"))
                         .disabled(!open)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -861,17 +861,10 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let corners = window_corner_radii(window, cx);
-        let screen = match &self.page {
-            _ if self.session.read(cx).repository.is_none() => super::menus::welcome(window, cx),
-            Some((Screen::Merge { .. } | Screen::Conflicts, _)) => self.workspace(window, cx),
-            Some((_, view)) => div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .child(view.clone())
-                .into_any_element(),
-            None => self.workspace(window, cx),
+        let screen = if self.session.read(cx).repository.is_none() {
+            super::menus::welcome(window, cx)
+        } else {
+            self.workspace(window, cx)
         };
         v_flex()
             .key_context(CONTEXT)
@@ -942,7 +935,12 @@ fn window_over(page: Option<&(Screen, AnyView)>, cx: &App) -> Option<impl IntoEl
             Some(over.child(view.clone()))
         }
         Screen::Conflicts => Some(over.p(px(12.)).child(div().size_full().child(view.clone()))),
-        _ => None,
+        // The comparisons and the reflog leave the window behind them as it is.
+        _ => Some(
+            over.bg(gpui::transparent_black())
+                .p(px(12.))
+                .child(div().size_full().child(view.clone())),
+        ),
     }
 }
 
@@ -1003,7 +1001,7 @@ pub fn window_buttons(window: &Window) -> Vec<Button> {
 /// Pill that stays pressed while its panel is open.
 fn toggle(id: &'static str, name: &'static str, label: SharedString, on: bool, cx: &App) -> Button {
     let p = cx.palette();
-    pill(id, label)
+    bar_pill(id, label)
         .icon(icon(name))
         .aria_selected(on)
         .when(on, |this| {

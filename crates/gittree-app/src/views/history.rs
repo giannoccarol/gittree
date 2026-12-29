@@ -116,7 +116,8 @@ pub struct History {
     visible: Vec<usize>,
     filters: HistoryFilters,
     query: Entity<InputState>,
-    selected: HashSet<String>,
+    /// In the order in which they were chosen.
+    selected: Vec<String>,
     current: Option<String>,
     anchor: Option<String>,
     snapshot: Option<String>,
@@ -183,7 +184,7 @@ impl History {
             visible: Vec::new(),
             filters: HistoryFilters::default(),
             query,
-            selected: HashSet::new(),
+            selected: Vec::new(),
             current: None,
             anchor: None,
             snapshot: None,
@@ -477,7 +478,7 @@ impl History {
     }
 
     fn mark(&mut self, hash: &str) {
-        self.selected = HashSet::from([hash.to_owned()]);
+        self.selected = vec![hash.to_owned()];
         self.current = Some(hash.to_owned());
         self.anchor = self.current.clone();
     }
@@ -558,20 +559,33 @@ impl History {
                 self.selected.clear();
             }
             let range = &self.visible[from.min(to)..=from.max(to)];
-            self.selected
-                .extend(range.iter().map(|&row| self.rows[row].commit.hash.clone()));
+            for &row in range {
+                let hash = &self.rows[row].commit.hash;
+                if !self.selected.contains(hash) {
+                    self.selected.push(hash.clone());
+                }
+            }
         } else if modifiers.secondary(cx) {
-            if !self.selected.remove(hash) {
-                self.selected.insert(hash.to_owned());
+            match self.selected.iter().position(|chosen| chosen == hash) {
+                Some(place) => drop(self.selected.remove(place)),
+                None => self.selected.push(hash.to_owned()),
             }
             self.anchor = Some(hash.to_owned());
         } else {
-            self.selected = HashSet::from([hash.to_owned()]);
+            self.selected = vec![hash.to_owned()];
             self.anchor = Some(hash.to_owned());
         }
         self.current = (!self.selected.is_empty()).then(|| hash.to_owned());
         self.inspect(cx);
         cx.notify();
+    }
+
+    /// The two selected commits, in the order in which they were chosen.
+    fn chosen_pair(&self) -> Option<(String, String)> {
+        match &self.selected[..] {
+            [from, to] => Some((from.clone(), to.clone())),
+            _ => None,
+        }
     }
 
     /// Selected commits from the oldest one, as a cherry-pick wants them.
@@ -866,11 +880,11 @@ impl History {
                         }),
                     ),
             )
-            .context_menu(move |menu, _, cx| {
-                let hashes = this
-                    .read_with(cx, |this, _| this.selection())
+            .context_menu(move |menu, window, cx| {
+                let (hashes, pair) = this
+                    .read_with(cx, |this, _| (this.selection(), this.chosen_pair()))
                     .unwrap_or_default();
-                menus::commit_menu(menu, hashes, cx)
+                menus::commit_menu(menu, hashes, pair, window, cx)
             })
             .into_any_element()
     }

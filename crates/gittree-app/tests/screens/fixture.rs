@@ -319,6 +319,17 @@ impl Stage {
         });
     }
 
+    pub fn rev_parse(&self, name: &str) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(self.path())
+            .args(["rev-parse", name])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
     pub fn close_dialogs(&mut self) {
         self.window(|window, cx| window.close_all_dialogs(cx));
     }

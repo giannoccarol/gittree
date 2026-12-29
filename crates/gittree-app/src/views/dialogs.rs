@@ -14,6 +14,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{WindowExt, h_flex, v_flex};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use crate::assets::icon;
 use crate::format::short_hash;
@@ -25,8 +26,8 @@ use crate::tr;
 use crate::ui::attempt::{Attempt, Attempts, attempt, waiting};
 use crate::ui::{
     Disableable, Segment, Tone, badge, card, checkbox, code, danger, empty_state, eyebrow, field,
-    list_row, loading, notice, pill, primary, secondary_text, segmented, show_view, title_block,
-    toast, toast_error, with_height,
+    first_focus, framed, list_row, loading, pill, primary, secondary_text, segmented, show_view,
+    title_block, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -807,60 +808,59 @@ impl Render for CheckoutFile {
 
 // --- Rebase and cherry-pick -----------------------------------------------
 
-struct Preview {
+/// Shows what the action does, and starts it once confirmed.
+pub fn preview(
     action: CommitAction,
     hashes: Vec<String>,
-    preview: Option<CommitActionPreview>,
-}
-
-pub fn preview(action: CommitAction, hashes: Vec<String>, window: &mut Window, cx: &mut App) {
-    let Some(repository) = Session::global(cx).read(cx).repository.clone() else {
-        return;
-    };
+    preview: Rc<CommitActionPreview>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let title = match action {
         CommitAction::Rebase => t("commitMenu.rebaseTitle"),
         CommitAction::CherryPick => t("commitMenu.cherryPickTitle"),
     };
-    let view = cx.new(|cx: &mut Context<Preview>| {
-        let chosen = hashes.clone();
-        let job = move || repository.preview_commit_action(action, &chosen);
-        cx.work(window, job, |this, preview, window, cx| {
-            match preview {
-                Ok(preview) => this.preview = Some(preview),
-                Err(error) => {
-                    window.close_dialog(cx);
-                    toast_error(&error, window, cx);
-                }
+    let focus = first_focus(window, cx);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let confirm = {
+            let hashes = hashes.clone();
+            move |window: &mut Window, cx: &mut App| {
+                window.close_dialog(cx);
+                run_action(action, hashes.clone(), window, cx);
             }
-            cx.notify();
-        });
-        Preview {
-            action,
-            hashes,
-            preview: None,
-        }
+        };
+        let ok = confirm.clone();
+        let caption = Some(t("commitMenu.previewEyebrow"));
+        framed(dialog, 580., caption, title.clone(), cx)
+            .on_ok(move |_, window, cx| {
+                ok(window, cx);
+                false
+            })
+            .child(preview_body(&hashes[0], &preview, cx))
+            .footer(actions(
+                t("common.cancel"),
+                primary("confirm-preview", t("common.continue"))
+                    .track_focus(&focus)
+                    .on_click(move |_, window, cx| confirm(window, cx)),
+                cx,
+            ))
     });
-    show_view(None, title, 580., view, window, cx);
 }
 
-impl Preview {
-    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (action, hashes) = (self.action, std::mem::take(&mut self.hashes));
-        window.close_dialog(cx);
-        Session::global(cx).update(cx, |session, cx| {
-            let job = move |repository: &Repository| match action {
-                CommitAction::Rebase => repository.rebase_onto_commit(&hashes[0]),
-                CommitAction::CherryPick => repository.cherry_pick(&hashes),
-            };
-            session.git(window, cx, job, |session, head, window, cx| {
-                toast(Tone::Success, t("commitMenu.completed"), window, cx);
-                session.refresh(Some(head), window, cx);
-            });
+fn run_action(action: CommitAction, hashes: Vec<String>, window: &mut Window, cx: &mut App) {
+    Session::global(cx).update(cx, |session, cx| {
+        let job = move |repository: &Repository| match action {
+            CommitAction::Rebase => repository.rebase_onto_commit(&hashes[0]),
+            CommitAction::CherryPick => repository.cherry_pick(&hashes),
+        };
+        session.git(window, cx, job, |session, head, window, cx| {
+            toast(Tone::Success, t("commitMenu.completed"), window, cx);
+            session.refresh(Some(head), window, cx);
         });
-    }
+    });
 }
 
-fn blocker_text(blocker: &ActionBlocker) -> SharedString {
+pub fn blocker_text(blocker: &ActionBlocker) -> SharedString {
     match blocker {
         ActionBlocker::PendingOperation(kind) => {
             let name = match kind {
@@ -876,123 +876,114 @@ fn blocker_text(blocker: &ActionBlocker) -> SharedString {
     }
 }
 
-impl Render for Preview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = *cx.palette();
-        let Some(preview) = &self.preview else {
-            return v_flex().h(px(200.)).child(loading(t("common.loading"), cx));
-        };
-        let session = Session::global(cx).read(cx);
-        let target = match self.action {
-            CommitAction::Rebase => short_hash(&self.hashes[0]).to_owned(),
-            CommitAction::CherryPick => session.current_branch().to_owned(),
-        };
-        let fact = |label: &str, value: String| {
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.))
-                .child(eyebrow(t(label), cx))
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(value),
-                )
-        };
-        let clean = preview.local_changes.is_empty();
-        let state = t(if clean {
-            "commitMenu.clean"
-        } else {
-            "commitMenu.dirty"
-        })
-        .to_string();
-        let commits = preview.commits.iter().map(|commit| {
-            h_flex()
-                .gap(px(10.))
-                .child(code(short_hash(&commit.hash).to_owned(), cx).text_color(p.text_link))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(commit.subject.clone()),
-                )
-        });
-        let commits: Vec<_> = commits.collect();
-        let files: Vec<_> = preview
-            .files
-            .iter()
-            .take(200)
-            .map(|path| {
-                code(path.clone(), cx)
-                    .truncate()
-                    .text_color(p.text_secondary)
-            })
-            .collect();
-        let status = match &preview.blocker {
-            Some(blocker) => {
-                let files = preview
-                    .local_changes
-                    .iter()
-                    .take(5)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                notice(
-                    Tone::Warning,
-                    "warning",
-                    blocker_text(blocker),
-                    files.join(", "),
-                    cx,
-                )
-            }
-            None => notice(Tone::Success, "check-circle", t("commitMenu.ready"), "", cx),
-        };
-        let list = |id: &'static str, rows: Vec<gpui::Div>| {
-            v_flex()
-                .id(id)
-                .max_h(px(150.))
-                .overflow_y_scroll()
-                .p(px(10.))
-                .gap(px(6.))
-                .rounded(RADIUS)
-                .bg(p.surface_secondary)
-                .children(rows)
-        };
-        let action = self.action;
+fn preview_body(target: &str, preview: &CommitActionPreview, cx: &App) -> impl IntoElement + use<> {
+    let p = *cx.palette();
+    let target = target.get(..12).unwrap_or(target);
+    let fact = |label: &str, value: String| {
         v_flex()
-            .gap(px(14.))
+            .flex_1()
+            .min_w_0()
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_secondary)
             .child(
-                h_flex()
-                    .gap(px(12.))
-                    .child(fact("commitMenu.target", target))
-                    .child(fact(
-                        "commitMenu.commits",
-                        preview.commits.len().to_string(),
-                    ))
-                    .child(fact("commitMenu.files", preview.files.len().to_string()))
-                    .child(fact("commitMenu.workingTree", state)),
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.text_tertiary)
+                    .child(t(label)),
             )
-            .child(status)
-            .when(!commits.is_empty(), |this| {
-                this.child(field(t("commitMenu.commits"), list("commits", commits), cx))
-            })
-            .when(!files.is_empty(), |this| {
-                this.child(field(t("commitMenu.files"), list("files", files), cx))
-            })
-            .child(actions(
-                t("common.cancel"),
-                primary("confirm-preview", t("common.continue"))
-                    .icon(icon(if action == CommitAction::Rebase {
-                        "git-branch"
-                    } else {
-                        "copy"
-                    }))
-                    .disabled(preview.blocker.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
-                cx,
-            ))
-    }
+            .child(div().truncate().text_size(px(12.)).child(value))
+    };
+    let clean = if preview.local_changes.is_empty() {
+        "commitMenu.clean"
+    } else {
+        "commitMenu.dirty"
+    };
+    let row = || {
+        h_flex()
+            .flex_none()
+            .h(px(36.))
+            .px(px(12.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(p.border_subtle)
+    };
+    let name = |text: &str| div().flex_1().min_w_0().truncate().child(text.to_owned());
+    let commits = preview.commits.iter().map(|commit| {
+        let hash = commit.hash.get(..8).unwrap_or(&commit.hash).to_owned();
+        row()
+            .child(code(hash, cx).flex_none().w(px(78.)).text_size(px(11.)))
+            .child(name(&commit.subject))
+    });
+    let files = preview.files.iter().take(100).map(|path| {
+        row()
+            .text_color(p.text_secondary)
+            .child(icon("file").flex_none().size(px(14.)))
+            .child(name(path))
+    });
+    let (color, edge, sign, text) = match &preview.blocker {
+        None => (
+            p.success_text,
+            p.success,
+            "check-circle",
+            t("commitMenu.ready"),
+        ),
+        Some(blocker) => (
+            p.warning_text,
+            p.warning,
+            "warning-circle",
+            blocker_text(blocker),
+        ),
+    };
+    v_flex()
+        .gap(px(16.))
+        .child(
+            h_flex()
+                .min_h(px(40.))
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(8.))
+                .rounded(RADIUS)
+                .border_1()
+                .border_color(edge)
+                .bg(p.surface_secondary)
+                .text_color(color)
+                .child(icon(sign).flex_none().size(px(16.)))
+                .child(div().flex_1().min_w_0().child(text)),
+        )
+        .child(
+            v_flex()
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(fact("commitMenu.target", target.to_owned()))
+                        .child(fact(
+                            "commitMenu.commits",
+                            preview.commits.len().to_string(),
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(fact("commitMenu.files", preview.files.len().to_string()))
+                        .child(fact("commitMenu.workingTree", t(clean).to_string())),
+                ),
+        )
+        .child(
+            v_flex()
+                .id("preview-list")
+                .max_h(px(240.))
+                .overflow_y_scroll()
+                .rounded(RADIUS)
+                .border_1()
+                .border_color(p.border_subtle)
+                .children(commits.collect::<Vec<_>>())
+                .children(files.collect::<Vec<_>>()),
+        )
 }
 
 // --- Explanations ---------------------------------------------------------

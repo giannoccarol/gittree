@@ -10,7 +10,7 @@ use gpui_component::select::Select;
 use gpui_component::{WindowExt, h_flex, v_flex};
 use std::collections::HashMap;
 
-use super::attempt::{Attempt, Attempts, attempt, waiting};
+use super::attempt::{Attempt, Attempts, Then, attempt, waiting};
 use super::{
     Disableable, Picker, branch_picker, checkbox, dropdown, field, framed, picker_value, pill,
     primary, with_height,
@@ -71,6 +71,7 @@ pub struct Form {
     note: Option<SharedString>,
     action: SharedString,
     danger: bool,
+    then: Option<Then>,
     fields: Vec<(&'static str, SharedString, Kind)>,
 }
 
@@ -82,6 +83,7 @@ impl Form {
             note: None,
             action: t("common.continue"),
             danger: false,
+            then: None,
             fields: Vec::new(),
         }
     }
@@ -98,6 +100,12 @@ impl Form {
 
     pub fn action(mut self, text: impl Into<SharedString>) -> Self {
         self.action = text.into();
+        self
+    }
+
+    /// What follows a successful [`Form::attempt`].
+    pub fn then(mut self, then: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.then = Some(Rc::new(then));
         self
     }
 
@@ -243,6 +251,7 @@ impl Form {
         let (note, action, danger) = (self.note.clone(), self.action.clone(), self.danger);
         let (caption, title) = (self.eyebrow.clone(), self.title.clone());
         let view = cx.new(|cx| FormView::new(self.fields, on_submit, window, cx));
+        view.update(cx, |form, _| form.attempt.then = self.then);
         window.open_dialog(cx, move |dialog, _, cx| {
             let submit = view.clone();
             let ok = view.clone();

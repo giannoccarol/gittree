@@ -6,6 +6,7 @@ use gittree_app::preferences::{
 };
 use gittree_app::services::Services;
 use gittree_app::session::{Screen, Session, SessionEvent, Target};
+use gittree_app::ui::Question;
 use gittree_app::views::menus;
 use gittree_app::views::new_pull_request::{self, NewRequest};
 use gittree_app::views::pull_requests::hosted_remotes;
@@ -395,11 +396,92 @@ fn pull_requests() {
 
 fn comparisons() {
     let mut stage = Stage::new();
+    let show = |stage: &mut Stage, screen| stage.window(|_, cx| menus::show_screen(screen, cx));
+    let shown = |stage: &mut Stage| {
+        stage.settle();
+        stage.window(|_, cx| Session::global(cx).read(cx).screen.clone())
+    };
     let (source, target) = ("main".to_owned(), "feature/palette".to_owned());
-    stage.window(|_, cx| menus::show_screen(Screen::CompareBranches { source, target }, cx));
+    let branches = Screen::CompareBranches { source, target };
+    show(&mut stage, branches.clone());
     stage.shot("compare-branches");
-    stage.window(|_, cx| menus::show_screen(Screen::Reflog, cx));
+    // Its commit is chosen behind the comparison, which stays.
+    stage.click(600., 200.);
+    assert_eq!(shown(&mut stage), branches);
+    let names = ["main", "feature/palette", "feature/fluid-workspace"];
+    let names = names.map(ToOwned::to_owned).to_vec();
+    show(&mut stage, Screen::CompareMatrix(names));
+    stage.shot("compare-matrix");
+    let hash = |name| stage.rev_parse(name);
+    let commits = Screen::CompareCommits(hash("main"), hash("feature/palette"));
+    show(&mut stage, commits);
+    stage.shot("compare-commits");
+    stage.click(150., 112.);
+    stage.shot("compare-commits-file");
+    show(&mut stage, Screen::Reflog);
+    stage.wheel(700., 120., 0.);
     stage.shot("reflog");
+    // The branch is created at an entry, and the reflog closes.
+    stage.click(1365., 102.);
+    stage.write("recovered");
+    stage.shot("reflog-branch");
+    stage.key("enter");
+    assert_eq!(shown(&mut stage), Screen::Workspace);
+    assert_eq!(stage.rev_parse("recovered"), stage.rev_parse("main"));
+    stage.shot("reflog-done");
+    commit_menu(&mut stage);
+}
+
+/// The menu of a commit says at once why something cannot be done.
+fn commit_menu(stage: &mut Stage) {
+    stage.right_click(700., 365.);
+    stage.shot("commit-menu-blocked");
+    stage.key("escape");
+    git(&stage.path(), &["stash", "-q", "-u"]);
+    session(stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    stage.settle();
+    stage.right_click(700., 291.);
+    stage.shot("commit-menu");
+    // Rebase, whose preview is confirmed with Enter.
+    stage.click(845., 489.);
+    stage.shot("commit-preview");
+    stage.key("enter");
+    stage.shot("commit-rebased");
+    assert_eq!(stage.rev_parse("HEAD"), stage.rev_parse("feature/palette"));
+    let screen = stage.window(|_, cx| Session::global(cx).read(cx).screen.clone());
+    assert_eq!(screen, Screen::Conflicts, "both sides change the colors");
+    question(stage);
+}
+
+/// Enter agrees to a question, and a click next to it does not.
+fn question(stage: &mut Stage) {
+    let answers = std::rc::Rc::new(std::cell::Cell::new(0));
+    let ask = |stage: &mut Stage| {
+        let answers = answers.clone();
+        stage.window(|window, cx| {
+            let question = Question {
+                title: "Throw it away?".into(),
+                message: "What is not committed is lost.".into(),
+                action: "Throw away".into(),
+                danger: true,
+            };
+            question.ask(window, cx, move |_, _| answers.set(answers.get() + 1));
+        });
+        stage.settle();
+    };
+    ask(stage);
+    stage.shot("question");
+    stage.click(200., 200.);
+    let open = |stage: &mut Stage| stage.window(|window, cx| window.has_active_dialog(cx));
+    assert!(!open(stage));
+    assert_eq!(answers.get(), 0);
+    ask(stage);
+    stage.key("enter");
+    stage.settle();
+    assert!(!open(stage));
+    assert_eq!(answers.get(), 1);
 }
 
 #[cfg(unix)]
