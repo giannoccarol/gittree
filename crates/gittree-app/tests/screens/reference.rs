@@ -3,16 +3,18 @@
 
 use super::fixture::{Stage, git};
 use super::screens::session;
-use gittree_app::preferences::{Appearance, WorkspaceMode};
-use gittree_app::session::Screen;
+use gittree_app::preferences::{Appearance, InspectorState, WorkspaceMode};
+use gittree_app::session::{Screen, Target};
 use gittree_app::ui::{Tone, toast};
 use gittree_app::views::menus;
+use gittree_app::views::shell::Shell;
 
-pub const ALL: [(&str, fn()); 4] = [
+pub const ALL: [(&str, fn()); 5] = [
     ("reference_menus", menus_of_branches),
     ("reference_dialogs", dialogs),
     ("reference_views", views),
     ("reference_dark", dark),
+    ("reference_inspector", inspector),
 ];
 
 /// Rows of the sidebar and of the history, in a window of 1440 points.
@@ -53,8 +55,12 @@ fn menus_of_branches() {
     stage.right_click(KNOWN.0, KNOWN.1);
     stage.shot("m-branch-multi");
     stage.key("escape");
-    stage.click(246., 728.);
-    stage.shot("m-worktree");
+    let still = stage.shot("m-still");
+    stage.click(188., 728.);
+    assert!(
+        stage.shot("m-worktree") != still,
+        "the button of the worktree opens no menu"
+    );
     stage.key("escape");
     stage.right_click(560., COMMIT + ROW);
     stage.shot("m-commit");
@@ -102,6 +108,33 @@ fn views() {
         session.set_mode(WorkspaceMode::Changes, window, cx);
     });
     stage.shot("r-changes");
+}
+
+/// The details of a commit in the whole window, and those of a changed file.
+fn inspector() {
+    let mut stage = Stage::new();
+    stage.window(|_, cx| Shell::set_inspector(InspectorState::Maximized, cx));
+    let split = stage.shot("maximized");
+    // The other layout, on the left of the toolbar.
+    stage.click(70., 322.);
+    let unified = stage.shot("maximized-unified");
+    assert!(unified != split, "the layout of the diff does not change");
+    stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
+    stage.shot("maximized-dark");
+    stage.preferences(|preferences| {
+        preferences.appearance = Appearance::Light;
+        preferences.split_diff = true;
+    });
+    stage.window(|_, cx| Shell::set_inspector(InspectorState::Open, cx));
+    stage.shot("narrow-split");
+    stage.preferences(|preferences| preferences.split_diff = false);
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+        let path = "dirty.txt".to_owned();
+        let staged = false;
+        session.inspect(Target::WorkingFile { path, staged }, cx);
+    });
+    stage.shot("changed-file");
 }
 
 fn dark() {
