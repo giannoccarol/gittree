@@ -1,36 +1,37 @@
 # Maintainer: Lorenzo <lorenzo.giannoccaro998@gmail.com>
 # Repository: https://github.com/giannoccarol/gittree
 #
-# GitTree is released by the GitHub Actions flow (.github/workflows/release.yml):
-# electron-builder --linux produces GitTree-<ver>-linux-x86_64.AppImage and
-# GitTree-<ver>-linux-amd64.deb, uploaded to the GitHub release (scripts/release-assets.js).
-# This PKGBUILD mirrors that flow for Arch Linux by repackaging the .deb artifact.
+# Repackages the DEB of a published release (.github/workflows/release.yml)
+# into the same files as the official .pacman package.
 #
-# To update: bump pkgver, update the release asset URL and sha256sums
-# (sha256sum of GitTree-<ver>-linux-amd64.deb from the new release).
+# To update: bump pkgver, then sha256sums (sha256sum of
+# GitTree-<ver>-linux-amd64.deb from the new release) and .SRCINFO.
+# The dependencies follow the pacman section of packaging/electron-builder.yml.
 
 pkgname=gittree-bin
-pkgver=0.20.4
+pkgver=2.0.0
 pkgrel=1
 pkgdesc="A fast, visual and privacy-first Git desktop client (prebuilt release)"
 arch=('x86_64')
 url="https://github.com/giannoccarol/gittree"
 license=('MIT')
-depends=('gtk3' 'libnotify' 'nss' 'libxss' 'libxtst' 'xdg-utils' 'at-spi2-core' 'libsecret' 'alsa-lib' 'util-linux-libs')
-optdepends=('libappindicator-gtk3: system tray support')
+depends=('git' 'gcc-libs' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'xdg-utils')
+optdepends=('org.freedesktop.secrets: remember accounts after closing GitTree')
 provides=('gittree')
 conflicts=('gittree')
+# The program is already stripped: it stays the published one.
+options=('!strip' '!debug')
 source=("https://github.com/giannoccarol/gittree/releases/download/v${pkgver}/GitTree-${pkgver}-linux-amd64.deb")
-sha256sums=('ea68fbeef42c1eaa82af78611ad43332785bdb87f91feb900c4efff04a979356')
+sha256sums=('a6733ae1680bfb4df3f687304cb3de75018c232ce4735eee976ec29a7ff79595')
 
 package() {
   cd "$srcdir"
   bsdtar -xf "GitTree-${pkgver}-linux-amd64.deb" data.tar.xz
   bsdtar -xf data.tar.xz -C "$pkgdir"
 
-  # The deb ships /opt/GitTree, /usr/share/applications/gittree.desktop,
-  # /usr/share/icons/hicolor/1024x1024/apps/gittree.png and /usr/share/doc/gittree.
+  # The updater reads it: with "deb" it would call apt-get.
+  printf 'pacman' > "$pkgdir/opt/GitTree/resources/package-type"
 
-  # Enable the sandbox helper instead of falling back to --no-sandbox.
-  chmod 4755 "$pkgdir/opt/GitTree/chrome-sandbox"
+  # Only the changelog of the DEB package.
+  rm -r "$pkgdir/usr/share/doc"
 }
