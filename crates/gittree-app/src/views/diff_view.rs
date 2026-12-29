@@ -79,6 +79,8 @@ pub struct DiffView {
     pub comments: bool,
     /// Whether each file has its name on top.
     pub headers: bool,
+    /// Only the rows: the view around draws the name and the frame.
+    pub bare: bool,
 }
 
 impl DiffView {
@@ -104,6 +106,7 @@ impl DiffView {
             explain: false,
             comments: false,
             headers: true,
+            bare: false,
         }
     }
 
@@ -268,7 +271,9 @@ impl DiffView {
 
     /// Room at the sides, over the first file and under the last one.
     fn margins(&self) -> (f32, f32, f32) {
-        if self.wide {
+        if self.bare {
+            (0., 0., 0.)
+        } else if self.wide {
             (24., 20., 24.)
         } else {
             (12., 12., 12.)
@@ -289,8 +294,9 @@ impl DiffView {
         let last = index + 1 == self.lines.len();
         let next = self.lines.get(index + 1);
         // The last row of a card has its corners.
-        let ends = matches!(next, Some(Line::End));
+        let ends = !self.bare && matches!(next, Some(Line::End));
         let element = match self.lines.get(index) {
+            Some(Line::File(_) | Line::End) if self.bare => return div().into_any_element(),
             Some(Line::File(file)) => self.file_header(*file, cx),
             Some(Line::Row(file, row, hunk)) => {
                 let element = match row.kind {
@@ -350,6 +356,9 @@ impl DiffView {
         hunk_ends: bool,
         cx: &App,
     ) -> AnyElement {
+        if self.bare {
+            return element;
+        }
         let p = cx.palette();
         let area = div()
             .relative()
@@ -776,6 +785,9 @@ impl DiffView {
 
     /// The header of the file whose lines fill the top of the view.
     fn pinned_header(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.bare {
+            return None;
+        }
         let top = self.state.logical_scroll_top();
         if !self.headers {
             return self.pinned_hunk(top, cx);

@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use super::attempt::{Attempt, Attempts, Then, attempt, waiting};
 use super::{
     Button, Check, Disableable, FRAME, Picker, branch_picker, buttons, eyebrow, field_dropdown,
-    framed, picker_field, picker_value, pill, primary, ringed, text_area, text_field, wide_foot,
-    wide_frame, wide_head, window_title,
+    framed, picker_field, picker_value, pill, primary, ringed, stretching, text_area, text_field,
+    wide_foot, wide_frame, wide_head, window_title,
 };
 use crate::assets::icon;
 use crate::i18n::t;
@@ -565,7 +565,7 @@ fn labeled(label: SharedString, control: AnyElement, look: Look, cx: &App) -> Di
 }
 
 impl FormView {
-    fn controls(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn controls(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = *cx.palette();
         let look = self.head.look;
         let missing =
@@ -575,12 +575,14 @@ impl FormView {
             Look::Commit => (RADIUS, p.surface_secondary, 11., Some(p.primary)),
             Look::Wide | Look::Prompt => (px(18.), p.surface_secondary, 11., Some(p.signal)),
         };
-        let ring = |field: AnyElement, handle: &FocusHandle, cx: &App| match focus {
+        let ring = |field: AnyElement, handle: &FocusHandle, window: &Window, cx: &App| match focus
+        {
             Some(_) => field,
             None => ringed(field, radius, handle, window, cx).into_any_element(),
         };
-        let soft =
-            |handle: &FocusHandle| look == Look::Commit && !handle.contains_focused(window, cx);
+        let soft = |handle: &FocusHandle, window: &Window, cx: &App| {
+            look == Look::Commit && !handle.contains_focused(window, cx)
+        };
         let this = cx.weak_entity();
         let fields = self.fields.iter().enumerate();
         let fields = fields.map(|(index, (name, label, control))| {
@@ -602,29 +604,38 @@ impl FormView {
                         .rounded(radius)
                         .bg(back)
                         .text_size(px(text))
-                        .when(soft(&state.focus_handle(cx)), |this| {
+                        .when(soft(&state.focus_handle(cx), window, cx), |this| {
                             this.border_color(p.border_subtle)
                         })
                         .when(*masked, |this| this.mask_toggle())
                         .when(missing, |this| this.border_color(p.error));
-                    ring(field.into_any_element(), &state.focus_handle(cx), cx)
+                    let handle = state.focus_handle(cx);
+                    // A secret stands a little apart from what follows.
+                    div()
+                        .when(*masked, |this| this.pb(px(12.)))
+                        .child(ring(field.into_any_element(), &handle, window, cx))
+                        .into_any_element()
                 }
                 Control::Area { state, required } => {
                     let height = if look == Look::Commit { 98. } else { 120. };
                     let missing = missing(*required, state.read(cx).value());
-                    let field = text_area(state, height, focus, window, cx)
-                        .aria_label(label.clone())
-                        .rounded(radius)
-                        .bg(back)
-                        .when(soft(&state.focus_handle(cx)), |this| {
-                            this.border_color(p.border_subtle)
-                        })
-                        // 1.x left the font of the browser here.
-                        .when(look == Look::Commit, |this| {
-                            this.font_family(mono(cx)).text_size(px(13.33))
-                        })
-                        .when(missing, |this| this.border_color(p.error));
-                    ring(field.into_any_element(), &state.focus_handle(cx), cx)
+                    stretching(name, height, window, cx, |height, window, cx| {
+                        let handle = state.focus_handle(cx);
+                        let field = text_area(state, height, focus, window, cx)
+                            .aria_label(label.clone())
+                            .rounded(radius)
+                            .bg(back)
+                            .when(soft(&handle, window, cx), |this| {
+                                this.border_color(p.border_subtle)
+                            })
+                            // 1.x left the font of the browser here.
+                            .when(look == Look::Commit, |this| {
+                                this.font_family(mono(cx)).text_size(px(13.33))
+                            })
+                            .when(missing, |this| this.border_color(p.error));
+                        div().child(ring(field.into_any_element(), &handle, window, cx))
+                    })
+                    .into_any_element()
                 }
                 Control::Choice { options, selected } => {
                     let all = options.clone();

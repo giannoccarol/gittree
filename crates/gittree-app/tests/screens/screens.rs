@@ -22,6 +22,7 @@ use gittree_services::updates::{Package, UpdateState, UpdateStatus};
 use gpui::AppContext;
 use gpui_component::WindowExt;
 use gpui_component::input::InputState;
+use gpui_component::scroll::ScrollbarMode;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -300,6 +301,11 @@ fn settings() {
     stage.close_dialogs();
     stage.window(|window, cx| menus::open_settings(Some("auto-fetch"), window, cx));
     stage.shot("settings-fetch-from");
+    stage.close_dialogs();
+    // A provider with a key has more rows.
+    use_ai(&mut stage);
+    stage.window(|window, cx| menus::open_settings(Some("ai"), window, cx));
+    stage.shot("settings-ai-key");
 }
 
 /// The keyboard, the last page, the size, and what is left without a
@@ -337,10 +343,12 @@ fn settings_window() {
     let remotes = stage.shot("settings-remotes-direct");
     assert!(last == remotes, "not the page of the last time");
 
+    // A scrollbar that fades away is not the same in two pictures.
+    stage.window(|_, cx| {
+        gpui_component::Theme::global_mut(cx).scrollbar_mode = ScrollbarMode::Always
+    });
     // The corner. The dialog stays in the middle, also far outside.
     stage.drag((1205., 805.), (1020., 700.));
-    // The scrollbar fades away.
-    stage.wait(4);
     let small = stage.shot("settings-small");
     assert!(small != remotes, "the corner does nothing");
     stage.close_dialogs();
@@ -375,7 +383,7 @@ fn agent_limit(stage: &mut Stage) {
     stage.window(|window, cx| menus::open_settings(Some("agents"), window, cx));
     let before = limit(stage);
     stage.shot("settings-limit");
-    // The arrow up, that is there under the pointer, then the number.
+    // The arrow up, then the number.
     stage.click(1131., 376.);
     assert_eq!(limit(stage), before + 1);
     stage.click(1092., 383.);
@@ -410,7 +418,7 @@ fn git_profiles(stage: &mut Stage) {
     assert_eq!(names(stage), ["Ada Lovelace", "GitTree Tests"]);
     stage.shot("settings-profiles");
     // Use the first one for the repository.
-    stage.click(1256., 256.);
+    stage.click(1048., 254.);
     let path = stage.path();
     let used = std::process::Command::new("git")
         .current_dir(&path)
@@ -618,19 +626,19 @@ fn pull_requests() {
     stage.click(1356., 146.);
     stage.shot("pull-request-wide");
     // A comment on the third line, then the whole review.
-    stage.click(454., 655.);
+    stage.click(385., 678.);
     stage.write("too bright");
     stage.shot("pull-request-comment");
     stage.click(930., 560.);
     stage.wheel(850., 780., 20.);
-    stage.click(850., 690.);
+    stage.click(850., 640.);
     stage.write("nice work");
     stage.shot("pull-request-review");
     assert!(
         stage.github.sent().is_empty(),
         "the review was sent before the user asked"
     );
-    stage.click(1248., 809.);
+    stage.click(1327., 801.);
     let sent = stage.github.sent();
     let (path, review) = sent.first().expect("the review was not sent");
     assert_eq!((path.as_str(), sent.len()), ("/pulls/42/reviews", 1));
@@ -655,8 +663,8 @@ fn pull_requests() {
     stage.write("A new palette");
     stage.shot("pull-request-new");
     // Without the push, which would reach the network.
-    stage.click(471., 730.);
-    stage.click(902., 798.);
+    stage.click(473., 747.);
+    stage.click(902., 815.);
     let sent = stage.github.sent();
     assert_eq!(sent.len(), 2, "the pull request was not created: {sent:?}");
     assert_eq!(sent[1].1["title"], "A new palette");
@@ -682,7 +690,7 @@ fn pull_request_accounts() {
     let chosen = stage.window(|_, cx| Preferences::get(cx).pull_request_provider.clone());
     assert_eq!(chosen, None);
     // Connect.
-    stage.click(860., 260.);
+    stage.click(905., 248.);
     stage.shot("pulls-token");
     stage.write("a-wrong-token");
     stage.key("enter");

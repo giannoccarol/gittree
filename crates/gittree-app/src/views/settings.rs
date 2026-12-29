@@ -1289,15 +1289,15 @@ impl Settings {
                 .child(icon(sign).size(px(9.)))
                 .on_click(cx.listener(move |this, _, window, cx| this.step_limit(by, window, cx)))
         };
-        // They are only there under the pointer.
+        // They are only seen under the pointer.
         let steps = v_flex()
             .absolute()
             .right(px(10.))
             .top(px(6.))
             .bottom(px(6.))
             .w(px(14.))
-            .invisible()
-            .group_hover("limit", |style| style.visible())
+            .opacity(0.)
+            .group_hover("limit", |style| style.opacity(1.))
             .child(step("limit-more", "caret-up", 1))
             .child(step("limit-less", "caret-down", -1));
         let concurrency = ringed(field, px(18.), &handle, window, cx)
@@ -1559,6 +1559,7 @@ impl Settings {
                 .disabled(self.testing)
                 .on_click(cx.listener(|this, _, window, cx| this.test_ai(window, cx)));
             let result = self.test.clone().unwrap_or_default();
+            let button = div().flex_none().pr(px(8.)).child(button);
             rows.push(self.setting(t("ai.testConnection"), result, button, cx));
         }
         v_flex()
@@ -1809,8 +1810,11 @@ fn reset_credentials(window: &mut Window, cx: &mut App) {
 
 /// Name and explanation of a setting.
 fn copy(title: SharedString, detail: SharedString, cx: &App) -> Div {
+    let word = detail.is_empty() && !title.contains(' ');
     v_flex()
         .min_w_0()
+        // A word alone never breaks. Below it stays the room of a detail.
+        .when(word, |this| this.whitespace_nowrap().pb(px(4.)))
         .child(
             div()
                 .text_size(px(12.))

@@ -1,7 +1,9 @@
 //! The corner by which a field or a window is stretched.
 
 use gpui::prelude::*;
-use gpui::{App, Context, Div, Empty, PathBuilder, Stateful, Window, canvas, div, point, px};
+use gpui::{
+    App, Context, Div, DragMoveEvent, Empty, PathBuilder, Stateful, Window, canvas, div, point, px,
+};
 
 const SIZE: f32 = 14.;
 
@@ -33,6 +35,32 @@ pub fn grip(name: &'static str, sideways: bool, _: &App) -> Stateful<Div> {
     } else {
         grip.cursor_ns_resize()
     }
+}
+
+/// A field that its corner makes higher, from the height it starts with.
+pub fn stretching(
+    name: &'static str,
+    start: f32,
+    window: &mut Window,
+    cx: &mut App,
+    draw: impl FnOnce(f32, &Window, &App) -> Div,
+) -> Div {
+    let height = window.use_keyed_state(name, cx, |_, _| start);
+    let field = draw(*height.read(cx), window, cx);
+    field
+        .relative()
+        .on_drag_move(move |event: &DragMoveEvent<Grip>, window, cx| {
+            if event.drag(cx).0 != name {
+                return;
+            }
+            let wanted = event.event.position.y - event.bounds.top();
+            let most = (window.viewport_size().height.as_f32() * 0.6).max(start);
+            height.update(cx, |height, cx| {
+                *height = (wanted.as_f32() + GRIP_CENTER).clamp(start, most);
+                cx.notify();
+            });
+        })
+        .child(grip(name, false, cx))
 }
 
 /// Two dark strokes with a light one next to each, visible on every surface.
