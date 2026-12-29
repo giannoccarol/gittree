@@ -363,8 +363,13 @@ impl Shell {
     fn header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let dark = cx.palette().dark;
         let italian = i18n::language() == Language::Italian;
+        let open = self.session.read(cx).repository.is_some();
         TitleBar::new()
             .window_controls(false)
+            .when(!open, |this| {
+                let shell = cx.palette().surface_shell;
+                this.bg(shell).border_color(shell)
+            })
             .h(px(54.))
             .pr(px(16.))
             .child(
@@ -374,7 +379,7 @@ impl Shell {
                     .h_full()
                     .gap(px(8.))
                     .when(!cfg!(target_os = "macos"), |this| this.pl(px(4.)))
-                    .child(self.tabs.clone()),
+                    .children(open.then(|| self.tabs.clone())),
             )
             .child(
                 h_flex()
@@ -382,11 +387,12 @@ impl Shell {
                     .occlude()
                     .gap(px(8.))
                     .pl(px(8.))
-                    .child(
-                        round("settings", "gear-six", t("settings.title")).on_click(
-                            |_, window, cx| super::menus::open_settings(None, window, cx),
-                        ),
-                    )
+                    .child(round("settings", "gear-six", t("settings.title")).on_click(
+                        move |_, window, cx| {
+                            let page = (!open).then_some("about");
+                            super::menus::open_settings(page, window, cx);
+                        },
+                    ))
                     .child({
                         let key = if dark {
                             "common.nextLightTheme"
@@ -888,6 +894,7 @@ impl Render for Shell {
                 .into_any_element(),
             None => self.workspace(window, cx),
         };
+        let open = self.session.read(cx).repository.is_some();
         v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -927,10 +934,10 @@ impl Render for Shell {
             }))
             .child(self.scroll.layer())
             .child(self.header(window, cx))
-            .child(self.toolbar(cx))
+            .when(open, |this| this.child(self.toolbar(cx)))
             .children(self.banner(cx))
             .child(screen)
-            .child(self.status_bar(window, cx))
+            .when(open, |this| this.child(self.status_bar(window, cx)))
             .children(window_over(self.page.as_ref(), cx))
             .children(frame::resize_edges(window))
     }

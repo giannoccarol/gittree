@@ -16,7 +16,7 @@ use gittree_core::remote_url::Provider;
 use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
 use gpui_component::WindowExt;
 
-pub const ALL: [(&str, fn()); 10] = [
+pub const ALL: [(&str, fn()); 11] = [
     ("history", history),
     ("changes", changes),
     ("dialogs", dialogs),
@@ -25,6 +25,7 @@ pub const ALL: [(&str, fn()); 10] = [
     ("pull_requests", pull_requests),
     ("comparisons", comparisons),
     ("agents", agents),
+    ("welcome", welcome),
     ("sidebar", sidebar),
     ("tabs", tabs),
 ];
@@ -463,6 +464,27 @@ fn agents() {
             .agents
             .shutdown(std::time::Duration::from_millis(200))
     });
+}
+
+/// Without a repository there is only the welcome, and the keyboard is enough
+/// to choose how to add one.
+fn welcome() {
+    let mut stage = Stage::new();
+    let path = stage.path();
+    session(&mut stage, |session, window, cx| {
+        session.close_repository(&path, window, cx);
+    });
+    let empty = stage.shot("welcome");
+    let open = |stage: &mut Stage| stage.window(|window, cx| window.has_active_dialog(cx));
+    stage.window(menus::add_repository);
+    let first = stage.shot("welcome-add");
+    assert!(first != empty, "no way to add a repository");
+    stage.key("tab");
+    assert!(stage.shot("welcome-add-second") != first, "no focus to see");
+    // The second way asks for the address.
+    stage.key("enter");
+    assert!(open(&mut stage), "Enter chose nothing");
+    assert!(stage.shot("welcome-clone") != first);
 }
 
 /// Several branches at once, and what the keys do with them.

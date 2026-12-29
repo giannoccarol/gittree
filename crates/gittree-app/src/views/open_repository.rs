@@ -4,14 +4,14 @@ use gittree_services::registry::RepositoryEntry;
 use gittree_services::scanner::scan_repositories;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, SharedString, UniformListScrollHandle, Window,
-    div, px, uniform_list,
+    AnyElement, App, Context, Div, Entity, FontWeight, ScrollStrategy, SharedString, Stateful,
+    StyleRefinement, UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{WindowExt, h_flex, v_flex};
+use gpui_component::{WindowExt, h_flex, v_flex, window_corner_radii};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,84 +25,67 @@ use crate::session::Session;
 use crate::theme::{ActivePalette, RADIUS, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Tone, badge, card, checkbox, empty_state, eyebrow, list_row, pill, primary,
+    Disableable, Form, Tone, badge, card, checkbox, empty_state, eyebrow, pill, primary,
     secondary_text, show_view, small_pill, spinner, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
-pub fn welcome(_: &mut Window, cx: &mut App) -> AnyElement {
+/// All there is in the window while no repository is open.
+pub fn welcome(window: &mut Window, cx: &mut App) -> AnyElement {
     let p = *cx.palette();
+    let corners = window_corner_radii(window, cx);
     let entries = Session::global(cx).read(cx).entries.clone();
-    let recent = entries
-        .iter()
-        .take(8)
-        .enumerate()
-        .map(|(index, entry)| recent_row(index, entry, cx));
-    let recent: Vec<_> = recent.collect();
-    let done = Preferences::get(cx).onboarding.clone();
-    let steps = [
-        ("onboarding.open", done.opened),
-        ("onboarding.branch", done.branch),
-        ("onboarding.commit", done.commit),
-    ];
-    let all_done = steps.iter().all(|(_, done)| *done);
-    let steps: Vec<_> = steps
-        .into_iter()
-        .map(|(key, done)| {
-            let name = if done { "check-circle" } else { "circle" };
-            let color = if done { p.success } else { p.text_tertiary };
-            h_flex()
-                .gap(px(8.))
-                .when(done, |this| this.text_color(p.text_tertiary))
-                .child(icon(name).size(px(16.)).text_color(color))
-                .child(t(key))
-        })
+    let recent = entries.iter().take(5).enumerate();
+    let recent: Vec<_> = recent
+        .map(|(index, entry)| recent_card(index, entry, cx))
         .collect();
+    let brand = div().w(relative(0.4)).min_w(px(220.)).p(px(20.)).child(
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(RADIUS_PANEL)
+            .bg(p.primary)
+            .child(gpui::img("icon.png").size(px(220.))),
+    );
     let content = v_flex()
-        .w(px(620.))
-        .max_w_full()
-        .p(px(36.))
-        .gap(px(20.))
-        .rounded(RADIUS_PANEL)
-        .border_1()
-        .border_color(p.border_subtle)
-        .bg(p.surface_primary)
+        .flex_none()
+        .my_auto()
+        .p(px(40.))
+        .child(eyebrow(t("welcome.eyebrow").to_uppercase(), cx))
         .child(
-            h_flex()
-                .gap(px(20.))
-                .child(
-                    gpui::img("icon.png")
-                        .flex_none()
-                        .size(px(76.))
-                        .rounded(px(18.)),
-                )
-                .child(
-                    v_flex()
-                        .min_w_0()
-                        .gap(px(4.))
-                        .child(eyebrow(t("welcome.eyebrow").to_uppercase(), cx))
-                        .child(
-                            div()
-                                .text_size(px(30.))
-                                .line_height(px(36.))
-                                .font_weight(FontWeight::BOLD)
-                                .child("GitTree"),
-                        )
-                        .child(secondary_text(t("welcome.subtitle"), cx)),
-                ),
+            div()
+                .mt(px(8.))
+                .mb(px(12.))
+                .text_size(px(40.))
+                .line_height(px(48.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("GitTree"),
+        )
+        .child(
+            div()
+                .max_w(px(430.))
+                .mb(px(32.))
+                .text_size(px(14.))
+                .line_height(relative(1.65))
+                .text_color(p.text_secondary)
+                .child(t("welcome.subtitle")),
         )
         .child(
             h_flex()
-                .gap(px(10.))
+                .flex_wrap()
+                .gap(px(8.))
+                .mb(px(32.))
                 .child(
                     primary("open-repository", t("welcome.open"))
-                        .h(px(40.))
                         .icon(icon("folder-open"))
                         .on_click(|_, window, cx| add_repository(window, cx)),
                 )
                 .child(
                     pill("clone-repository", t("welcome.clone"))
-                        .h(px(40.))
+                        .h(px(34.))
+                        .px(px(16.))
                         .icon(icon("download-simple"))
                         .on_click(|_, window, cx| clone_repository(window, cx)),
                 ),
@@ -110,141 +93,198 @@ pub fn welcome(_: &mut Window, cx: &mut App) -> AnyElement {
         .when(!recent.is_empty(), |this| {
             this.child(
                 v_flex()
-                    .gap(px(6.))
-                    .child(eyebrow(t("welcome.recent").to_uppercase(), cx))
+                    .gap(px(4.))
+                    .child(eyebrow(t("welcome.recent").to_uppercase(), cx).mb(px(4.)))
                     .children(recent),
             )
         })
-        .when(!all_done, |this| {
-            this.child(
-                card(cx)
-                    .gap(px(8.))
-                    .bg(p.surface_secondary)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(t("onboarding.title")),
-                    )
-                    .children(steps),
-            )
-        });
-    div()
-        .id("welcome")
+        .children(onboarding(cx));
+    h_flex()
         .flex_1()
         .min_h_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(24.))
-        .child(content)
+        .w_full()
+        .items_stretch()
+        .rounded_bl(corners.bottom_left)
+        .rounded_br(corners.bottom_right)
+        .bg(p.surface_shell)
+        .child(brand)
+        .child(
+            v_flex()
+                .id("welcome")
+                .w(relative(0.6))
+                .min_w(px(360.))
+                .overflow_y_scroll()
+                .child(content),
+        )
         .into_any_element()
 }
 
-fn recent_row(index: usize, entry: &RepositoryEntry, cx: &App) -> impl IntoElement + use<> {
+fn recent_card(index: usize, entry: &RepositoryEntry, cx: &App) -> impl IntoElement + use<> {
     let p = *cx.palette();
     let path = entry.path.clone();
-    list_row(("recent", index), false, cx)
-        .h(px(44.))
-        .px(px(10.))
-        .gap(px(10.))
+    v_flex()
+        .id(("recent", index))
+        .p(px(12.))
+        .gap(px(2.))
+        .rounded(RADIUS)
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_secondary)
+        .cursor_pointer()
+        .hover(move |style| {
+            style
+                .border_color(p.border_default)
+                .bg(p.surface_hover)
+                .shadow_sm()
+        })
         .child(
-            icon("folder-simple")
-                .size(px(16.))
-                .text_color(p.text_tertiary),
+            div()
+                .truncate()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(entry.name.clone()),
         )
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(entry.name.clone()),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .font_family(mono(cx))
-                        .text_size(px(11.))
-                        .text_color(p.text_tertiary)
-                        .child(entry.path.display().to_string()),
-                ),
+            div()
+                .truncate()
+                .font_family(mono(cx))
+                .text_size(px(10.))
+                .text_color(p.text_tertiary)
+                .child(entry.path.display().to_string()),
         )
         .on_click(move |_, window, cx| {
-            Session::global(cx).update(cx, |session, cx| session.open(&path, window, cx));
+            Session::global(cx).update(cx, |session, cx| session.select_tab(&path, window, cx));
         })
+}
+
+/// The first steps, until all of them are done.
+fn onboarding(cx: &App) -> Option<impl IntoElement + use<>> {
+    let p = *cx.palette();
+    let done = &Preferences::get(cx).onboarding;
+    let steps = [
+        ("onboarding.open", done.opened),
+        ("onboarding.branch", done.branch),
+        ("onboarding.commit", done.commit),
+    ];
+    if steps.iter().all(|(_, done)| *done) {
+        return None;
+    }
+    let steps = steps.map(|(key, done)| {
+        let (name, sign, color) = if done {
+            ("check-circle", p.primary, p.text_link)
+        } else {
+            ("circle", p.text_tertiary, p.text_secondary)
+        };
+        h_flex()
+            .min_h(px(28.))
+            .gap(px(8.))
+            .text_size(px(11.))
+            .text_color(color)
+            .child(icon(name).size(px(14.)).text_color(sign))
+            .child(t(key))
+    });
+    let card = card(cx)
+        .mt(px(20.))
+        .gap_0()
+        .rounded(RADIUS_PANEL)
+        .bg(p.surface_secondary)
+        .child(
+            div()
+                .mb(px(8.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(t("onboarding.title")),
+        )
+        .children(steps);
+    Some(card)
+}
+
+/// The dialog of the system, without the other ways to add a repository.
+pub fn open_folder(window: &mut Window, cx: &mut App) {
+    choose_folder(window, cx, |path, window, cx| {
+        Session::global(cx).update(cx, |session, cx| session.add(vec![path], window, cx));
+    });
 }
 
 /// Lets the user choose between one repository, a clone and a search.
 pub fn add_repository(window: &mut Window, cx: &mut App) {
-    crate::ui::show_dialog(None, t("discovery.title"), 560., window, cx, |_, cx| {
-        let option = |id: &'static str, name: &'static str, title: &str, help: &str| {
-            let p = *cx.palette();
-            h_flex()
-                .id(id)
-                .p(px(14.))
-                .gap(px(14.))
-                .rounded(RADIUS)
-                .border_1()
-                .border_color(p.border_default)
-                .cursor_pointer()
-                .hover(move |style| style.bg(p.surface_hover).border_color(p.border_strong))
-                .child(icon(name).size(px(22.)).text_color(p.text_link))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(t(title)))
-                        .child(secondary_text(t(help), cx).text_size(px(12.))),
-                )
-                .child(
-                    icon("caret-right")
-                        .size(px(14.))
-                        .text_color(p.text_tertiary),
-                )
-        };
-        v_flex()
-            .gap(px(10.))
-            .child(
-                option(
-                    "single",
-                    "folder-open",
-                    "discovery.single",
-                    "discovery.singleHelp",
-                )
-                .on_click(|_, window, cx| {
+    let focus = cx.focus_handle();
+    let first = focus.clone();
+    let (caption, title) = (t("discovery.eyebrow"), t("discovery.title"));
+    crate::ui::show_dialog(Some(caption), title, 760., window, cx, move |_, cx| {
+        let single = way(
+            "folder-open",
+            "discovery.single",
+            "discovery.singleHelp",
+            cx,
+        )
+        .track_focus(&focus)
+        .on_click(|_, window, cx| {
+            window.close_dialog(cx);
+            open_folder(window, cx);
+        });
+        let clone = way(
+            "download-simple",
+            "discovery.clone",
+            "discovery.cloneHelp",
+            cx,
+        )
+        .on_click(|_, window, cx| {
+            window.close_dialog(cx);
+            clone_repository(window, cx);
+        });
+        let scan =
+            way("folders", "discovery.scan", "discovery.scanHelp", cx).on_click(|_, window, cx| {
+                // Without a folder the choice stays open.
+                choose_folder(window, cx, |root, window, cx| {
                     window.close_dialog(cx);
-                    choose_folder(window, cx, |path, window, cx| add(vec![path], window, cx));
-                }),
-            )
-            .child(
-                option(
-                    "clone",
-                    "download-simple",
-                    "discovery.clone",
-                    "discovery.cloneHelp",
-                )
-                .on_click(|_, window, cx| {
-                    window.close_dialog(cx);
-                    clone_repository(window, cx);
-                }),
-            )
-            .child(
-                option("scan", "folders", "discovery.scan", "discovery.scanHelp").on_click(
-                    |_, window, cx| {
-                        window.close_dialog(cx);
-                        choose_folder(window, cx, scan);
-                    },
-                ),
-            )
+                    scan(root, window, cx);
+                });
+            });
+        div()
+            .grid()
+            .grid_cols(2)
+            .gap(px(12.))
+            .child(single)
+            .child(clone)
+            .child(scan)
             .into_any_element()
     });
+    window.defer(cx, move |window, cx| first.focus(window, cx));
 }
 
-fn add(paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
-    Session::global(cx).update(cx, |session, cx| session.add(paths, window, cx));
+/// One of the ways to add a repository.
+fn way(name: &'static str, title: &'static str, help: &str, cx: &App) -> Stateful<Div> {
+    let p = *cx.palette();
+    let lit = move |style: StyleRefinement| style.bg(p.surface_hover).border_color(p.border_strong);
+    h_flex()
+        .id(title)
+        .min_h(px(148.))
+        .p(px(20.))
+        .gap(px(16.))
+        .rounded(RADIUS_PANEL)
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_secondary)
+        .cursor_pointer()
+        .tab_index(0)
+        .hover(lit)
+        .focus_visible(lit)
+        .child(icon(name).flex_none().size(px(28.)))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(t(title)),
+                )
+                .child(secondary_text(t(help), cx).text_size(px(12.))),
+        )
+        .child(icon("caret-right").flex_none().size(px(14.)))
 }
 
 pub fn clone_repository(window: &mut Window, cx: &mut App) {
@@ -304,9 +344,9 @@ impl Drop for Scan {
 fn scan(root: PathBuf, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| Scan::new(root, window, cx));
     show_view(
-        Some(t("discovery.title")),
+        Some(t("discovery.scanningEyebrow")),
         t("discovery.results"),
-        680.,
+        760.,
         view,
         window,
         cx,
@@ -318,6 +358,7 @@ impl Scan {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t("discovery.search")));
         cx.subscribe(&filter, |this: &mut Self, _, event, cx| {
             if matches!(event, InputEvent::Change) {
+                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 this.filter(cx);
             }
         })
@@ -397,6 +438,13 @@ impl Scan {
         cx.notify();
     }
 
+    fn toggle(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.selected.remove(path) {
+            self.selected.insert(path.to_path_buf());
+        }
+        cx.notify();
+    }
+
     fn select_visible(&mut self, select: bool, cx: &mut Context<Self>) {
         for &index in &self.visible {
             let found = &self.found[index];
@@ -431,23 +479,34 @@ impl Render for Scan {
                     let rows =
                         range.filter_map(|row| Some((row, &this.found[*this.visible.get(row)?])));
                     rows.map(|(row, found)| {
-                        let path = found.path.clone();
+                        let (path, known) = (found.path.clone(), found.known);
                         h_flex()
+                            .id(("found", row))
                             .h(px(54.))
-                            .px(px(8.))
+                            .px(px(12.))
                             .gap(px(12.))
+                            .border_b_1()
+                            .border_color(p.border_subtle)
+                            .when(known, |this| {
+                                this.bg(p.surface_secondary).text_color(p.text_tertiary)
+                            })
+                            .when(!known, |this| {
+                                let path = path.clone();
+                                this.cursor_pointer()
+                                    .hover(move |style| style.bg(p.surface_hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle(&path, cx);
+                                    }))
+                            })
                             .child(
                                 checkbox(("repository", row))
                                     .checked(this.selected.contains(&found.path))
                                     .disabled(found.known)
                                     .accessibility_label(found.name.clone())
-                                    .on_change(cx.listener(move |this, checked: &bool, _, cx| {
-                                        if *checked {
-                                            this.selected.insert(path.clone());
-                                        } else {
-                                            this.selected.remove(&path);
-                                        }
-                                        cx.notify();
+                                    .on_change(cx.listener(move |this, _, _, cx| {
+                                        // The row would undo it.
+                                        cx.stop_propagation();
+                                        this.toggle(&path, cx);
                                     })),
                             )
                             .child(
@@ -464,7 +523,7 @@ impl Render for Scan {
                                         div()
                                             .truncate()
                                             .font_family(mono(cx))
-                                            .text_size(px(11.))
+                                            .text_size(px(10.))
                                             .text_color(p.text_tertiary)
                                             .child(found.location.clone()),
                                     ),
@@ -538,7 +597,9 @@ impl Render for Scan {
                                 let found = this.found.iter().map(|found| found.path.clone());
                                 let paths = found.filter(|path| selected.contains(path)).collect();
                                 window.close_dialog(cx);
-                                add(paths, window, cx);
+                                Session::global(cx).update(cx, |session, cx| {
+                                    session.import(paths, window, cx);
+                                });
                             })),
                     ),
             )
