@@ -3,6 +3,7 @@
 use gittree_services::http::SystemHttpClient;
 use gittree_services::logging::FileLogger;
 use gittree_services::single_instance::{Message, claim};
+use gittree_services::updates::{InstallWatch, UpdateStatus};
 use gittree_services::vault::SystemKeyring;
 use gpui::prelude::*;
 use gpui::{
@@ -17,7 +18,10 @@ use crate::assets::{Assets, load_fonts};
 use crate::preferences::Preferences;
 use crate::services::{Folders, ServiceEvent, Services};
 use crate::session::{Session, SessionEvent};
+use crate::ui::{Tone, toast};
+use crate::views::menus::update_ready;
 use crate::views::shell::{self, Shell};
+use crate::work::Work;
 use crate::{frame, i18n, theme};
 
 /// Linux desktops look for `gittree.desktop`, where the icon is.
@@ -91,6 +95,12 @@ pub fn run() {
         })
         .detach();
         cx.on_app_quit(|cx| {
+            // Not in the future below: there is no time for it.
+            match Services::get(cx).updates.install_on_quit() {
+                Ok(true) => log::info!("The downloaded update was installed"),
+                Ok(false) => {}
+                Err(error) => log::warn!("Could not install the update: {error}"),
+            }
             let agents = Services::get(cx).agents.clone();
             blocking::unblock(move || agents.shutdown(Duration::from_secs(3)))
         })
@@ -103,6 +113,9 @@ pub fn run() {
                         deliver(External::Link(link), &window, cx);
                     }
                     start_updates(cx);
+                    if !cfg!(debug_assertions) {
+                        watch_installation(&window, cx);
+                    }
                     while let Ok(external) = receiver.recv().await {
                         deliver(external, &window, cx);
                     }
@@ -198,6 +211,13 @@ fn deliver(external: External, window: &WindowHandle<Root>, cx: &mut AsyncApp) {
 pub fn service_event(event: ServiceEvent, window: &mut gpui::Window, cx: &mut App) {
     Session::global(cx).update(cx, |session, cx| match event {
         ServiceEvent::Update(state) => {
+            let known = matches!(
+                session.update.status,
+                UpdateStatus::Downloaded | UpdateStatus::Installing
+            );
+            if state.status == UpdateStatus::Downloaded && !known {
+                toast(Tone::Success, update_ready(state.package), window, cx);
+            }
             session.update = state;
             cx.notify();
         }
@@ -211,6 +231,8 @@ fn start_updates(cx: &mut AsyncApp) {
     let timer = cx.background_executor().clone();
     cx.background_executor()
         .spawn(async move {
+            let earlier = updates.clone();
+            blocking::unblock(move || earlier.restore()).await;
             timer.timer(Duration::from_secs(15)).await;
             loop {
                 let updates = updates.clone();
@@ -221,6 +243,69 @@ fn start_updates(cx: &mut AsyncApp) {
             }
         })
         .detach();
+}
+
+/// Warns once when another version was installed over the running one, for
+/// example by the package manager.
+struct Installation {
+    watch: Arc<InstallWatch>,
+    warned: bool,
+}
+
+impl gpui::Global for Installation {}
+
+fn watch_installation(window: &WindowHandle<Root>, cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        cx.set_global(Installation {
+            watch: Arc::new(InstallWatch::start()),
+            warned: false,
+        });
+    });
+    let window = *window;
+    let _ = window.update(cx, |_, window, cx| {
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                look_at_installation(window, cx);
+            }
+        })
+        .detach();
+    });
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_secs(45))
+                .await;
+            let looked = window.update(cx, |_, window, cx| look_at_installation(window, cx));
+            if looked.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+fn look_at_installation(window: &mut gpui::Window, cx: &mut gpui::Context<Root>) {
+    let installing = Session::global(cx).read(cx).update.status == UpdateStatus::Installing;
+    let installation = cx.global::<Installation>();
+    if installing || installation.warned {
+        return;
+    }
+    let watch = installation.watch.clone();
+    cx.work(
+        window,
+        move || watch.replaced().is_some(),
+        |_, replaced, window, cx| {
+            if replaced && !cx.global::<Installation>().warned {
+                cx.global_mut::<Installation>().warned = true;
+                toast(
+                    Tone::Warning,
+                    crate::tr!("updates.staleInstall", running = gittree_services::VERSION),
+                    window,
+                    cx,
+                );
+            }
+        },
+    );
 }
 
 impl Session {
