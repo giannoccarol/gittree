@@ -98,7 +98,7 @@ impl Adapter for GitHub {
     }
 
     fn files(&self, api: &Api, number: u64, page: u32) -> Result<Page<PullRequestFile>> {
-        let answer = api.get(&format!("/pulls/{number}/files?per_page=50&page={page}"))?;
+        let answer = api.get(&format!("/pulls/{number}/files?per_page=100&page={page}"))?;
         let items = list(&answer.data, "")?.iter().map(file).collect();
         Ok(Page {
             items,
@@ -308,6 +308,7 @@ fn thread(thread: &Value) -> ReviewThread {
         line: start["line"]
             .as_u64()
             .or_else(|| start["originalLine"].as_u64()),
+        system: false,
         resolvable: true,
         resolved: thread["isResolved"] == true,
         comments: nodes

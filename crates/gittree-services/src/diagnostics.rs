@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 use zip::write::SimpleFileOptions;
 
@@ -44,6 +45,28 @@ fn redact(text: &str, repositories: &[PathBuf]) -> String {
     })
 }
 
+/// The version of the system, as it calls itself. Empty when it does not say.
+fn system_release() -> String {
+    let (program, arguments) = match cfg!(windows) {
+        true => ("cmd.exe", ["/C", "ver"].as_slice()),
+        false => ("uname", ["-r"].as_slice()),
+    };
+    let mut command = Command::new(program);
+    command.args(arguments).stdin(Stdio::null());
+    // No console window.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let output = command.output().map(|output| output.stdout);
+    String::from_utf8_lossy(&output.unwrap_or_default())
+        .trim()
+        .to_owned()
+}
+
+/// The name offered for the file; `day` is an ISO 8601 date.
+pub fn file_name(day: &str) -> String {
+    format!("GitTree-diagnostics-{day}.zip")
+}
+
 pub fn export(
     target: &Path,
     logs: &Path,
@@ -57,7 +80,11 @@ pub fn export(
     };
     let summary = json!({
         "versions": { "app": update.current.to_string(), "git": git_version },
-        "system": { "platform": std::env::consts::OS, "arch": std::env::consts::ARCH },
+        "system": {
+            "platform": std::env::consts::OS,
+            "release": system_release(),
+            "arch": std::env::consts::ARCH,
+        },
         "update": {
             "status": format!("{:?}", update.status),
             "package": format!("{:?}", update.package),
@@ -65,6 +92,8 @@ pub fn export(
         },
         "repositories": repositories.iter().map(identifier).collect::<Vec<_>>(),
     });
+    // Same file as in GitTree 1.x.
+    let checks = json!({ "quality": "not-run-in-app" });
     let log = |name: &str| {
         let bytes = std::fs::read(logs.join(name)).unwrap_or_default();
         let start = bytes.len().saturating_sub(MAX_LOG_BYTES);
@@ -77,6 +106,8 @@ pub fn export(
         let options = SimpleFileOptions::default();
         archive.start_file("summary.json", options)?;
         archive.write_all(format!("{summary:#}").as_bytes())?;
+        archive.start_file("checks.json", options)?;
+        archive.write_all(format!("{checks:#}").as_bytes())?;
         archive.start_file("logs.txt", options)?;
         archive.write_all(redact(&logs, repositories).as_bytes())?;
         archive.finish()?;
@@ -121,6 +152,9 @@ mod tests {
                 .unwrap();
             text
         };
+        assert!(read("checks.json").contains("not-run-in-app"));
+        let summary: Value = serde_json::from_str(&read("summary.json")).unwrap();
+        assert_ne!(summary["system"]["release"], "");
         let all = read("summary.json") + &read("logs.txt");
         for private in ["secret-app", "ada", "Ada", "example.com", "pw", "abcdef"] {
             assert!(!all.contains(private), "{private}: {all}");
