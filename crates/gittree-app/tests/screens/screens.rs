@@ -18,7 +18,7 @@ use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
 use gittree_services::ai::{AiProvider, AiSettings};
 use gpui_component::WindowExt;
 
-pub const ALL: [(&str, fn()); 9] = [
+pub const ALL: [(&str, fn()); 10] = [
     ("history", history),
     ("changes", changes),
     ("dialogs", dialogs),
@@ -28,6 +28,7 @@ pub const ALL: [(&str, fn()); 9] = [
     ("comparisons", comparisons),
     ("agents", agents),
     ("commit_composer", commit_composer),
+    ("resolver", resolver),
 ];
 
 fn session(
@@ -270,7 +271,7 @@ fn merge_and_conflicts() {
     // Mark as resolved, then continue the merge.
     stage.click(1334., 126.);
     stage.shot("conflicts-confirm");
-    stage.key("enter");
+    stage.click(889., 482.);
     let left = repository
         .operation_state()
         .unwrap()
@@ -597,4 +598,139 @@ fn selected_text(stage: &mut Stage, from: (f32, f32), to: (f32, f32)) -> String 
     });
     let copied = stage.window(|_, cx| cx.read_from_clipboard());
     copied.and_then(|item| item.text()).unwrap_or_default()
+}
+
+fn output(folder: &std::path::Path, arguments: &[&str]) -> String {
+    let mut command = std::process::Command::new("git");
+    let output = command.current_dir(folder).args(arguments).output();
+    let text = String::from_utf8(output.unwrap().stdout).unwrap();
+    text.trim().to_owned()
+}
+
+fn screen(stage: &mut Stage) -> Screen {
+    stage.window(|_, cx| Session::global(cx).read(cx).screen.clone())
+}
+
+fn resolver() {
+    let mut stage = Stage::new();
+    let path = stage.path();
+    let theme = |color: &str| {
+        let text = format!("one\n{color}\n\n2\n3\n4\n5\n6\n7\n8\n9\n{color}\nten\n");
+        std::fs::write(path.join("src/theme.js"), text).unwrap();
+    };
+    let commit = |message: &str| git(&path, &["commit", "-q", "-am", message]);
+    git(&path, &["reset", "-q", "--hard"]);
+    git(&path, &["clean", "-fdq"]);
+    theme("base");
+    commit("Base");
+    git(&path, &["switch", "-q", "-c", "topic"]);
+    theme("first");
+    std::fs::write(path.join("README.md"), "topic\n").unwrap();
+    commit("First");
+    theme("second");
+    commit("Second");
+    git(&path, &["switch", "-q", "main"]);
+    theme("main");
+    std::fs::write(path.join("README.md"), "main\n").unwrap();
+    commit("Main");
+    git(&path, &["switch", "-q", "topic"]);
+    let repository = stage.window(|_, cx| Session::global(cx).read(cx).repository.clone().unwrap());
+    let stopped = repository.rebase_onto_branch("main");
+    assert!(stopped.is_err(), "nothing in conflict");
+    let refresh = |stage: &mut Stage| {
+        session(stage, |session, window, cx| {
+            session.refresh(None, window, cx)
+        });
+    };
+    refresh(&mut stage);
+    assert_eq!(screen(&mut stage), Screen::Conflicts);
+    stage.shot("resolver");
+    // Once it is minimized it stays so.
+    stage.key("escape");
+    refresh(&mut stage);
+    assert_eq!(screen(&mut stage), Screen::Workspace);
+    stage.window(|_, cx| menus::show_screen(Screen::Conflicts, cx));
+    stage.click(900., 700.);
+    stage.write("typed");
+    stage.shot("resolver-by-hand");
+    // Escape in the text leaves it there.
+    stage.key("escape");
+    assert_eq!(screen(&mut stage), Screen::Conflicts);
+    // The file changed meanwhile: the new text is shown, Undo has the other.
+    let select = if cfg!(target_os = "macos") {
+        ["cmd-a", "cmd-c"]
+    } else {
+        ["ctrl-a", "ctrl-c"]
+    };
+    let text = |stage: &mut Stage| {
+        stage.click(1000., 800.);
+        select.into_iter().for_each(|keys| stage.key(keys));
+        let copied = stage.window(|_, cx| cx.read_from_clipboard());
+        copied.and_then(|item| item.text()).unwrap_or_default()
+    };
+    stage.key(select[0]);
+    stage.write("typed");
+    assert_eq!(text(&mut stage), "typed");
+    std::fs::write(path.join("README.md"), "elsewhere\n").unwrap();
+    stage.click(1334., 126.);
+    stage.click(889., 482.);
+    stage.shot("resolver-changed");
+    assert_eq!(text(&mut stage), "elsewhere\n");
+    stage.click(1210., 126.);
+    assert_eq!(text(&mut stage), "typed");
+    // Now it is saved and the next file comes.
+    let mark = |stage: &mut Stage| {
+        stage.click(1334., 126.);
+        stage.click(889., 482.);
+    };
+    mark(&mut stage);
+    assert_eq!(
+        std::fs::read_to_string(path.join("README.md")).unwrap(),
+        "typed\n"
+    );
+    // The keys work in the text until somebody writes there.
+    stage.click(1000., 800.);
+    stage.key("i");
+    stage.shot("resolver-next-file");
+    stage.key("c");
+    mark(&mut stage);
+    // The rebase stops again at the second commit.
+    let stopped_at = || output(&path, &["log", "-1", "--format=%s", "REBASE_HEAD"]);
+    assert_eq!(stopped_at(), "First");
+    stage.click(1375., 856.);
+    stage.shot("resolver-second-commit");
+    assert_eq!(stopped_at(), "Second");
+    assert_eq!(screen(&mut stage), Screen::Conflicts);
+    // Solved in another program, while something is written here.
+    stage.click(1000., 800.);
+    stage.write("late");
+    std::fs::write(path.join("src/theme.js"), "elsewhere\n").unwrap();
+    git(&path, &["add", "src/theme.js"]);
+    refresh(&mut stage);
+    let kept = stage.shot("resolver-solved-elsewhere");
+    assert!(text(&mut stage).contains("late"));
+    stage.click(1375., 856.);
+    assert!(stage.shot("resolver-late-question") != kept);
+    assert_eq!(stopped_at(), "Second");
+    stage.click(889., 482.);
+    stage.shot("resolver-finished");
+    assert_eq!(screen(&mut stage), Screen::Workspace);
+    assert_eq!(repository.operation_state().unwrap(), None);
+    assert_eq!(output(&path, &["log", "-1", "--format=%s"]), "Second");
+    // Giving up also forgets the push.
+    let stopped = repository.merge("feature/palette", MergeStrategy::NoFastForward);
+    assert!(stopped.is_err(), "nothing in conflict");
+    session(&mut stage, |session, window, cx| {
+        session.push_after_merge = true;
+        session.refresh(None, window, cx);
+    });
+    assert_eq!(screen(&mut stage), Screen::Conflicts);
+    stage.window(menus::abort_operation);
+    stage.shot("resolver-abort");
+    stage.click(889., 482.);
+    assert_eq!(screen(&mut stage), Screen::Workspace);
+    assert_eq!(repository.operation_state().unwrap(), None);
+    session(&mut stage, |session, _, _| {
+        assert!(!session.push_after_merge)
+    });
 }

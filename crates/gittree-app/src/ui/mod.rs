@@ -10,7 +10,8 @@ mod scroll;
 pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip};
 pub use menu::{
-    MENU_REM, WithRem, danger_item, menu_choice, menu_icon, menu_item, menu_open, note_menu,
+    MENU_REM, WithRem, danger_item, menu_choice, menu_icon, menu_item, menu_open, menu_words,
+    note_menu,
 };
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
