@@ -10,7 +10,8 @@ use gpui::{
     AnyElement, App, BoxShadow, Context, Div, DragMoveEvent, Entity, Focusable, FontWeight, Global,
     Hsla, Pixels, SharedString, Size, Stateful, Window, black, div, point, px, rgb, size, white,
 };
-use gpui_component::input::{Input, InputEvent, InputState, NumberInput};
+use gpui_base::NumberInput;
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{WindowExt, h_flex, v_flex};
 use std::path::Path;
@@ -559,9 +560,11 @@ impl Settings {
             v_flex()
                 .gap(px(8.))
                 .child(
+                    // As wide as in 1.x: this font has more room between letters.
                     eyebrow(t(label).to_uppercase(), cx)
-                        .text_size(px(11.))
-                        .line_height(px(15.95)),
+                        .text_size(px(10.6))
+                        .line_height(px(14.))
+                        .pb(px(1.95)),
                 )
                 .child(
                     h_flex()
@@ -1275,13 +1278,7 @@ impl Settings {
         let field = NumberInput::new(&self.limit)
             .stepper(false)
             .accessibility_label(t("agents.concurrency"))
-            .h(px(36.))
-            .px(px(12.))
-            .rounded_full()
-            .border_color(p.border_default)
-            .bg(p.surface_input)
-            .font_family(FONT_BUTTON)
-            .text_size(px(13.));
+            .input(entry(&self.limit, 36., window, cx));
         let step = |name: &'static str, sign: &'static str, by: isize| {
             div()
                 .id(name)
@@ -1841,6 +1838,7 @@ fn who(name: SharedString, detail: SharedString, cx: &App) -> Div {
         .child(
             div()
                 .truncate()
+                .font_family(mono(cx))
                 .text_size(px(11.))
                 .font_weight(FontWeight::BOLD)
                 .child(name),
@@ -1987,7 +1985,15 @@ impl Render for Settings {
             Page::Ai => self.ai(window, cx),
             Page::About => self.about(cx),
         };
-        let heading = topic(name, t(title), div().child(help), cx);
+        let heading = topic(
+            name,
+            t(title),
+            div()
+                // A number of a version, as 1.x wrote it.
+                .when(self.page == Page::About, |this| this.font_family(mono(cx)))
+                .child(help),
+            cx,
+        );
         // The border of the dialog is not part of its content.
         let height = self.fitting(window).height - px(2.);
         v_flex()

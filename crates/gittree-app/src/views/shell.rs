@@ -1233,7 +1233,8 @@ pub fn key_hint(text: String, cx: &App) -> impl IntoElement + use<> {
     let p = cx.palette();
     div()
         .flex_none()
-        .px(px(7.))
+        // The letters of 1.x are a little closer.
+        .px(px(6.2))
         .rounded(px(7.))
         .border_1()
         .border_color(p.border_default)

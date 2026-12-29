@@ -283,9 +283,11 @@ pub fn topic(name: &'static str, title: SharedString, help: Div, cx: &App) -> Di
             v_flex()
                 .min_w_0()
                 .child(
+                    // A line of 20.8, with its letters where a browser puts them.
                     window_title(title)
                         .font_family(FONT_TITLE)
-                        .line_height(px(20.8)),
+                        .line_height(px(19.))
+                        .pb(px(1.8)),
                 )
                 .child(
                     help.mt(px(4.))
