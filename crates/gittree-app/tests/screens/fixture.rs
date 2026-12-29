@@ -278,14 +278,19 @@ impl Stage {
 
     /// Clicks where a picture 1440 points wide shows something.
     pub fn click(&mut self, x: f32, y: f32) {
-        self.press(MouseButton::Left, x, y);
+        self.press(MouseButton::Left, 1, x, y);
     }
 
     pub fn right_click(&mut self, x: f32, y: f32) {
-        self.press(MouseButton::Right, x, y);
+        self.press(MouseButton::Right, 1, x, y);
     }
 
-    fn press(&mut self, button: MouseButton, x: f32, y: f32) {
+    pub fn double_click(&mut self, x: f32, y: f32) {
+        self.press(MouseButton::Left, 1, x, y);
+        self.press(MouseButton::Left, 2, x, y);
+    }
+
+    fn press(&mut self, button: MouseButton, click_count: usize, x: f32, y: f32) {
         let position = point(px(x), px(y));
         let modifiers = Modifiers::default();
         self.window(|window, cx| {
@@ -295,7 +300,7 @@ impl Stage {
                 modifiers,
             };
             window.dispatch_event(moved.to_platform_input(), cx);
-            let (click_count, first_mouse) = (1, false);
+            let first_mouse = false;
             let down = MouseDownEvent {
                 button,
                 position,

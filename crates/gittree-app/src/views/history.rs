@@ -12,11 +12,12 @@ use gpui_component::h_flex;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::scroll::ScrollableElement;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::v_flex;
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;
+use unicode_normalization::UnicodeNormalization;
 
 use super::menus;
 use super::sidebar::ref_badge;
@@ -24,36 +25,19 @@ use crate::assets::icon;
 use crate::format::{date_time, short_hash};
 use crate::graph_layout::{Layout, Row};
 use crate::i18n::t;
-use crate::preferences::{ColumnWidths, Preferences};
+use crate::preferences::{ColumnWidths, HistoryFilters, HistorySort, Preferences, RefFilter};
 use crate::session::{Session, SessionEvent, Target};
 use crate::theme::{ActivePalette, mono};
-use crate::ui::{dropdown, empty_state, icon_button, loading, search_field};
+use crate::ui::{dropdown, empty_state, hint, icon_button, loading, search_field};
 use crate::work::Work;
 
 const PAGE: usize = 500;
-/// Commits read at once when an already long history is read again.
+/// Commits read at once until a long history reaches the place on screen, and
+/// where that search ends.
 const RELOAD: usize = 1000;
+const MAX_ANCHOR: usize = 100_000;
 const ROW: f32 = 38.;
 const LANE: f32 = 18.;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RefFilter {
-    All,
-    Branches,
-    Tags,
-    Head,
-    None,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sort {
-    Topology,
-    Newest,
-    Oldest,
-    Author,
-    Subject,
-    Hash,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Column {
@@ -89,11 +73,11 @@ impl Column {
 
     fn limits(self) -> (f32, f32) {
         match self {
-            Self::Graph => (64., 400.),
-            Self::Message => (160., 1200.),
-            Self::Author => (90., 420.),
-            Self::Date => (90., 320.),
-            Self::Hash => (70., 320.),
+            Self::Graph => (64., 240.),
+            Self::Message => (220., 900.),
+            Self::Author => (110., 420.),
+            Self::Date => (110., 260.),
+            Self::Hash => (74., 180.),
         }
     }
 
@@ -116,24 +100,10 @@ impl Render for ResizeColumn {
     }
 }
 
-/// What the filters keep for one repository.
-#[derive(Clone)]
-struct Filters {
-    query: String,
-    author: String,
-    refs: RefFilter,
-    sort: Sort,
-}
-
-impl Default for Filters {
-    fn default() -> Self {
-        Self {
-            query: String::new(),
-            author: String::new(),
-            refs: RefFilter::All,
-            sort: Sort::Topology,
-        }
-    }
+/// The first commit on screen and how much of it is above the edge.
+struct Anchor {
+    hash: String,
+    above: Pixels,
 }
 
 pub struct History {
@@ -144,8 +114,7 @@ pub struct History {
     authors: BTreeMap<String, String>,
     /// Indices into `rows` after filters and sorting.
     visible: Vec<usize>,
-    filters: Filters,
-    saved_filters: HashMap<std::path::PathBuf, Filters>,
+    filters: HistoryFilters,
     query: Entity<InputState>,
     selected: HashSet<String>,
     current: Option<String>,
@@ -154,12 +123,16 @@ pub struct History {
     next_offset: usize,
     has_more: bool,
     loading: bool,
+    /// The next answer is shown from its top.
+    from_top: bool,
     failed: Option<SharedString>,
     /// Drops answers of earlier requests.
     request: u64,
     scroll: UniformListScrollHandle,
     horizontal: gpui::ScrollHandle,
     focus: FocusHandle,
+    /// The edges of the columns, for the arrow keys.
+    edges: [FocusHandle; 5],
     pending: Option<Task<()>>,
 }
 
@@ -171,6 +144,7 @@ impl History {
             window,
             |this: &mut Self, _, event, window, cx| match event {
                 SessionEvent::Opened => this.reset(window, cx),
+                SessionEvent::Switched => this.start_over(),
                 SessionEvent::History { select } => this.reload(select.clone(), window, cx),
                 SessionEvent::ShowCommit(hash) => this.select(hash, window, cx),
                 _ => {}
@@ -207,8 +181,7 @@ impl History {
             refs: HashMap::new(),
             authors: BTreeMap::new(),
             visible: Vec::new(),
-            filters: Filters::default(),
-            saved_filters: HashMap::new(),
+            filters: HistoryFilters::default(),
             query,
             selected: HashSet::new(),
             current: None,
@@ -217,11 +190,13 @@ impl History {
             next_offset: 0,
             has_more: false,
             loading: false,
+            from_top: false,
             failed: None,
             request: 0,
             scroll: UniformListScrollHandle::new(),
             horizontal: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
+            edges: Column::ALL.map(|_| cx.focus_handle().tab_stop(true)),
             pending: None,
         }
     }
@@ -244,7 +219,7 @@ impl History {
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         let path = self.session.read(cx).path().map(ToOwned::to_owned);
         self.filters = path
-            .and_then(|path| self.saved_filters.get(&path).cloned())
+            .map(|path| Preferences::get(cx).repository(&path).history)
             .unwrap_or_default();
         let text = self.filters.query.clone();
         self.query
@@ -252,7 +227,40 @@ impl History {
         cx.notify();
     }
 
-    /// Reads the first commits again, as many as are on screen.
+    /// The commits stay on screen until the new ones arrive.
+    fn start_over(&mut self) {
+        self.selected.clear();
+        self.current = None;
+        self.anchor = None;
+        self.from_top = true;
+    }
+
+    fn anchor(&self) -> Option<Anchor> {
+        let top = -self.scroll.0.borrow().base_handle.offset().y;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a row of a list that exists"
+        )]
+        let place = (f32::from(top).max(0.) / ROW) as usize;
+        let row = *self.visible.get(place)?;
+        // At the top, new commits are to be seen.
+        (place > 0 || top > px(1.)).then(|| Anchor {
+            hash: self.rows[row].commit.hash.clone(),
+            above: top - row_top(place),
+        })
+    }
+
+    fn return_to(&self, anchor: &Anchor) {
+        if let Some(place) = self.position(&anchor.hash) {
+            let state = self.scroll.0.borrow();
+            let mut offset = state.base_handle.offset();
+            offset.y = -(row_top(place) + anchor.above);
+            state.base_handle.set_offset(offset);
+        }
+    }
+
+    /// Reads the first commits again, down to the ones on screen.
     fn reload(&mut self, select: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(repository) = self.session.read(cx).repository.clone() else {
             return;
@@ -260,11 +268,16 @@ impl History {
         self.request += 1;
         let request = self.request;
         self.loading = true;
-        let (known, limit) = (self.snapshot.clone(), self.rows.len().clamp(PAGE, RELOAD));
-        let first = self.rows.is_empty();
+        let known = self.snapshot.clone();
+        let first = self.rows.is_empty() || self.from_top;
+        let anchor = self.anchor().filter(|_| !first);
+        let wanted = anchor.as_ref().map(|anchor| anchor.hash.clone());
         cx.work(
             window,
-            move || repository.graph_page(0, limit, None),
+            {
+                let known = known.clone();
+                move || read_down_to(&repository, known.as_deref(), wanted.as_deref())
+            },
             move |this, page: Result<GraphPage>, window, cx| {
                 if this.request != request {
                     return;
@@ -273,12 +286,19 @@ impl History {
                 match page {
                     Ok(page) => {
                         this.failed = None;
+                        this.from_top = false;
                         // Nothing moved: keep every row that is loaded.
                         if known.as_deref() != Some(&page.snapshot) {
                             this.rows.clear();
                             this.authors.clear();
                             this.layout = Layout::default();
                             this.append(page, cx);
+                            let rows = this.rows.iter().map(|row| &row.commit.hash);
+                            let known: HashSet<&String> = rows.collect();
+                            this.selected.retain(|hash| known.contains(hash));
+                            if let Some(anchor) = anchor {
+                                this.return_to(&anchor);
+                            }
                         }
                         if first {
                             this.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -328,7 +348,7 @@ impl History {
                     Ok(_) => this.reload(None, window, cx),
                     Err(error) => {
                         this.has_more = false;
-                        crate::ui::toast_error(&error, window, cx);
+                        this.failed = Some(crate::format::error_text(&error).into());
                     }
                 }
                 cx.notify();
@@ -371,6 +391,9 @@ impl History {
         self.next_offset = page.next_offset;
         self.has_more = page.has_more;
         self.snapshot = Some(page.snapshot);
+        if !self.has_more && !self.authors.contains_key(&self.filters.author) {
+            self.filters.author.clear();
+        }
         self.apply_filters();
         cx.notify();
     }
@@ -389,7 +412,7 @@ impl History {
             };
             let by_ref = match self.filters.refs {
                 RefFilter::All => true,
-                RefFilter::Branches => has(&[RefKind::Branch, RefKind::Remote, RefKind::Head]),
+                RefFilter::Branches => has(&[RefKind::Branch, RefKind::Remote]),
                 RefFilter::Tags => has(&[RefKind::Tag]),
                 RefFilter::Head => has(&[RefKind::Head]),
                 RefFilter::None => !self.refs.contains_key(&commit.hash),
@@ -397,39 +420,38 @@ impl History {
             by_ref
                 && (self.filters.author.is_empty() || commit.author_email == self.filters.author)
                 && (query.is_empty()
-                    || commit.hash.starts_with(&query)
-                    || [&commit.subject, &commit.author_name, &commit.author_email]
-                        .iter()
-                        .any(|text| text.to_lowercase().contains(&query)))
+                    || [
+                        &commit.hash,
+                        &commit.subject,
+                        &commit.author_name,
+                        &commit.author_email,
+                    ]
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(&query)))
         };
         let mut visible: Vec<usize> = (0..self.rows.len())
             .filter(|&index| matches(&self.rows[index]))
             .collect();
         let commit = |index: &usize| &self.rows[*index].commit;
-        let text = |a: &str, b: &str| a.to_lowercase().cmp(&b.to_lowercase());
-        type Compare<'a> = Box<dyn Fn(&usize, &usize) -> Ordering + 'a>;
-        let compare: Option<Compare> = match self.filters.sort {
-            Sort::Topology => None,
-            Sort::Newest => Some(Box::new(|a, b| commit(b).date.cmp(&commit(a).date))),
-            Sort::Oldest => Some(Box::new(|a, b| commit(a).date.cmp(&commit(b).date))),
-            Sort::Author => Some(Box::new(|a, b| {
-                text(&commit(a).author_name, &commit(b).author_name)
-            })),
-            Sort::Subject => Some(Box::new(|a, b| {
-                text(&commit(a).subject, &commit(b).subject)
-            })),
-            Sort::Hash => Some(Box::new(|a, b| commit(a).hash.cmp(&commit(b).hash))),
-        };
-        if let Some(compare) = compare {
-            visible.sort_by(compare);
+        match self.filters.sort {
+            HistorySort::Topology => {}
+            HistorySort::Newest => visible.sort_by_key(|row| std::cmp::Reverse(commit(row).date)),
+            HistorySort::Oldest => visible.sort_by_key(|row| commit(row).date),
+            HistorySort::Author => {
+                visible.sort_by_cached_key(|row| sort_key(&commit(row).author_name));
+            }
+            HistorySort::Subject => {
+                visible.sort_by_cached_key(|row| sort_key(&commit(row).subject));
+            }
+            HistorySort::Hash => visible.sort_by(|a, b| commit(a).hash.cmp(&commit(b).hash)),
         }
         self.visible = visible;
     }
 
     fn filters_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = self.session.read(cx).path() {
-            self.saved_filters
-                .insert(path.to_path_buf(), self.filters.clone());
+        if let Some(path) = self.session.read(cx).path().map(ToOwned::to_owned) {
+            let filters = self.filters.clone();
+            Preferences::update_repository(&path, cx, |saved| saved.history = filters);
         }
         self.apply_filters();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -454,11 +476,15 @@ impl History {
         })
     }
 
-    /// Selects a commit, also one that is not in the list.
-    pub fn select(&mut self, hash: &str, _: &mut Window, cx: &mut Context<Self>) {
+    fn mark(&mut self, hash: &str) {
         self.selected = HashSet::from([hash.to_owned()]);
         self.current = Some(hash.to_owned());
         self.anchor = self.current.clone();
+    }
+
+    /// Selects a commit, also one that is not in the list.
+    pub fn select(&mut self, hash: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.mark(hash);
         if let Some(place) = self.position(hash) {
             self.scroll.scroll_to_item(place, ScrollStrategy::Nearest);
         }
@@ -476,7 +502,7 @@ impl History {
     }
 
     pub fn step(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let place = self.current.as_deref().and_then(|hash| self.position(hash));
+        let place = self.current_place();
         let next = place.map_or(0, |place| {
             place.saturating_add_signed(if older { 1 } else { -1 })
         });
@@ -484,12 +510,10 @@ impl History {
             return;
         }
         let Some(&row) = self.visible.get(next) else {
-            return;
+            return self.load_more(window, cx);
         };
         let hash = self.rows[row].commit.hash.clone();
-        self.selected = HashSet::from([hash.clone()]);
-        self.current = Some(hash.clone());
-        self.anchor = Some(hash.clone());
+        self.mark(&hash);
         self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
         cx.notify();
         // A held arrow key does not read every commit on the way.
@@ -594,55 +618,86 @@ impl History {
         cx.notify();
     }
 
+    /// The arrows move the edge of a column, Home gives its width back.
+    fn resize_key(&mut self, column: Column, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let step = if event.keystroke.modifiers.shift {
+            24.
+        } else {
+            8.
+        };
+        let mut widths = self.widths(cx);
+        let width = *column.width(&mut widths);
+        let width = match event.keystroke.key.as_str() {
+            "left" => width - step,
+            "right" => width + step,
+            "home" => *column.width(&mut ColumnWidths::default()),
+            _ => return,
+        };
+        let (min, max) = column.limits();
+        cx.stop_propagation();
+        Preferences::update(cx, |preferences| {
+            *column.width(&mut preferences.columns) = width.clamp(min, max);
+        });
+        cx.notify();
+    }
+
     fn header(&self, widths: &ColumnWidths, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = *cx.palette();
         let mut widths = widths.clone();
-        let cells = Column::ALL.into_iter().map(|column| {
-            let id = SharedString::from(format!("column-{column:?}"));
-            h_flex()
-                .flex_none()
-                .w(px(*column.width(&mut widths)))
-                .h_full()
-                .justify_between()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(9.5))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .when(column.right(), |this| this.flex_1().text_right().pr(px(4.)))
-                        .child(column.label().to_uppercase()),
-                )
-                .child(
-                    div()
-                        .id(id)
-                        .flex_none()
-                        .w(px(9.))
-                        .h_full()
-                        .cursor_col_resize()
-                        .flex()
-                        .justify_center()
-                        .group("column")
-                        .child(
-                            div()
-                                .w(px(2.))
-                                .h_full()
-                                .group_hover("column", move |style| style.bg(p.border_strong)),
-                        )
-                        .on_drag(ResizeColumn(column), |drag, _, _, cx| {
-                            cx.new(|_| ResizeColumn(drag.0))
-                        })
-                        .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                            if event.click_count() == 2 {
-                                Preferences::update(cx, |preferences| {
-                                    let mut defaults = ColumnWidths::default();
-                                    *column.width(&mut preferences.columns) =
-                                        *column.width(&mut defaults);
-                                });
-                                cx.notify();
-                            }
-                        })),
-                )
-        });
+        let cells = Column::ALL
+            .into_iter()
+            .zip(&self.edges)
+            .map(|(column, edge)| {
+                let id = SharedString::from(format!("column-{column:?}"));
+                h_flex()
+                    .flex_none()
+                    .w(px(*column.width(&mut widths)))
+                    .h_full()
+                    .justify_between()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(9.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .when(column.right(), |this| this.flex_1().text_right().pr(px(4.)))
+                            .child(column.label().to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .id(id)
+                            .flex_none()
+                            .w(px(9.))
+                            .h_full()
+                            .cursor_col_resize()
+                            .flex()
+                            .justify_center()
+                            .group("column")
+                            .track_focus(edge)
+                            .focus_visible(move |style| style.bg(p.primary_soft))
+                            .on_key_down(cx.listener(move |this, event, _, cx| {
+                                this.resize_key(column, event, cx);
+                            }))
+                            .child(
+                                div()
+                                    .w(px(2.))
+                                    .h_full()
+                                    .group_hover("column", move |style| style.bg(p.border_strong)),
+                            )
+                            .on_drag(ResizeColumn(column), |drag, _, _, cx| {
+                                cx.new(|_| ResizeColumn(drag.0))
+                            })
+                            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                                if event.click_count() == 2 {
+                                    Preferences::update(cx, |preferences| {
+                                        let mut defaults = ColumnWidths::default();
+                                        *column.width(&mut preferences.columns) =
+                                            *column.width(&mut defaults);
+                                    });
+                                    cx.notify();
+                                }
+                            })),
+                    )
+            });
         let cells = cells.collect::<Vec<_>>();
         h_flex()
             .id("graph-header")
@@ -691,7 +746,7 @@ impl History {
         let selected = self.selected.contains(&hash);
         let refs = self.refs_of(&hash);
         let is_head = refs.iter().any(|it| it.kind == RefKind::Head);
-        let graph = if self.filters.sort == Sort::Topology {
+        let graph = if self.filters.sort == HistorySort::Topology {
             graph_cell(row.clone(), is_head, cx).into_any_element()
         } else {
             icon("git-commit")
@@ -699,7 +754,6 @@ impl History {
                 .text_color(p.text_tertiary)
                 .into_any_element()
         };
-        let hidden = refs.len().saturating_sub(4);
         // The branch comes before the mark of the current position.
         let mut refs: Vec<&GraphRef> = refs.iter().collect();
         refs.sort_by_key(|it| match it.kind {
@@ -710,8 +764,10 @@ impl History {
         });
         let badges = refs
             .iter()
-            .take(4)
-            .map(|it| ref_badge(&it.name, it.kind, cx));
+            .enumerate()
+            .map(|(index, it)| ref_badge(&it.name, it.kind, cx).id(("ref", index)))
+            .zip(&refs)
+            .map(|(badge, it)| badge.tooltip(hint(it.name.clone())));
         let this = cx.weak_entity();
         let badged = !refs.is_empty();
         let cell = |width: f32| div().flex_none().w(px(width)).pr(px(10.)).truncate();
@@ -759,13 +815,6 @@ impl History {
                             .gap(px(4.))
                             .overflow_hidden()
                             .children(badges)
-                            .when(hidden > 0, |this| {
-                                this.child(crate::ui::badge(
-                                    format!("+{hidden}"),
-                                    crate::ui::Tone::Neutral,
-                                    cx,
-                                ))
-                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -785,10 +834,12 @@ impl History {
                     )
                     .child(
                         cell(widths.date)
+                            .id("date")
                             .text_right()
                             .text_size(px(10.5))
                             .text_color(p.text_tertiary)
-                            .child(date_time(commit.date)),
+                            .child(date_time(commit.date))
+                            .tooltip(hint(date_time(commit.date))),
                     )
                     .child(
                         cell(widths.hash)
@@ -806,9 +857,10 @@ impl History {
                         gpui::MouseButton::Right,
                         cx.listener({
                             let hash = hash.clone();
-                            move |this, _, window, cx| {
+                            move |this, _, _, cx| {
                                 if !this.selected.contains(&hash) {
-                                    this.select(&hash, window, cx);
+                                    this.mark(&hash);
+                                    cx.notify();
                                 }
                             }
                         }),
@@ -823,13 +875,30 @@ impl History {
             .into_any_element()
     }
 
-    /// Commits shown with the current filters.
-    pub fn count(&self) -> usize {
-        self.visible.len()
+    pub fn current(&self) -> Option<&str> {
+        self.current.as_deref()
     }
 
-    pub fn current_row(&self) -> Option<usize> {
+    fn current_place(&self) -> Option<usize> {
         self.current.as_deref().and_then(|hash| self.position(hash))
+    }
+
+    /// All commits that were read, whatever the filters say.
+    pub fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The place of the current commit among all of them.
+    pub fn current_row(&self) -> Option<usize> {
+        let current = self.current.as_ref()?;
+        self.rows.iter().position(|row| row.commit.hash == *current)
+    }
+
+    /// Reads more commits when a list shows its last ones.
+    pub fn shown_until(&mut self, last: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_more && !self.loading && last + 80 >= self.rows.len() {
+            cx.defer_in(window, |this, window, cx| this.load_more(window, cx));
+        }
     }
 
     /// A row for a narrow list: lines, one reference and the subject.
@@ -840,7 +909,7 @@ impl History {
         cx: &App,
     ) -> Option<AnyElement> {
         let p = *cx.palette();
-        let row = &self.rows[*self.visible.get(place)?];
+        let row = self.rows.get(place)?;
         let hash = row.commit.hash.clone();
         let refs = self.refs_of(&hash);
         let is_head = refs.iter().any(|it| it.kind == RefKind::Head);
@@ -850,8 +919,17 @@ impl History {
             .find_map(|kind| refs.iter().find(|it| it.kind == kind));
         let current = self.current.as_ref() == Some(&hash);
         #[expect(clippy::cast_precision_loss, reason = "a few hundred lanes at most")]
-        let width = (self.layout.width as f32 * LANE + 6.).clamp(24., 96.);
+        let width = (self.layout.width as f32 * LANE + 6.).clamp(28., 72.);
         let history = history.clone();
+        let names = refs
+            .iter()
+            .filter(|it| matches!(it.kind, RefKind::Branch | RefKind::Remote));
+        let names: Vec<_> = names.map(|it| it.name.as_str()).collect();
+        let branches = match names.is_empty() {
+            true => t("details.graphNoBranch"),
+            false => names.join(", ").into(),
+        };
+        let (short, subject) = (short_hash(&hash).to_owned(), row.commit.subject.clone());
         Some(
             h_flex()
                 .id(("compact-commit", place))
@@ -884,6 +962,9 @@ impl History {
                         .truncate()
                         .child(row.commit.subject.clone()),
                 )
+                .tooltip(move |window, cx| {
+                    commit_hint(short.clone(), branches.clone(), subject.clone()).build(window, cx)
+                })
                 .on_click(move |_, window, cx| {
                     history.update(cx, |history, cx| history.select(&hash, window, cx));
                 })
@@ -899,7 +980,7 @@ impl History {
             .iter()
             .map(|(email, name)| (email.clone(), name.clone().into()))
             .collect();
-        authors.sort_by_key(|(_, name)| name.to_lowercase());
+        authors.sort_by_cached_key(|(_, name)| sort_key(name));
         authors.insert(0, (String::new(), t("history.allAuthors")));
         let refs = vec![
             (RefFilter::All, t("history.allRefs")),
@@ -909,12 +990,12 @@ impl History {
             (RefFilter::None, t("history.withoutRefs")),
         ];
         let sorts = vec![
-            (Sort::Topology, t("history.sortTopology")),
-            (Sort::Newest, t("history.sortNewest")),
-            (Sort::Oldest, t("history.sortOldest")),
-            (Sort::Author, t("history.sortAuthor")),
-            (Sort::Subject, t("history.sortSubject")),
-            (Sort::Hash, t("history.sortHash")),
+            (HistorySort::Topology, t("history.sortTopology")),
+            (HistorySort::Newest, t("history.sortNewest")),
+            (HistorySort::Oldest, t("history.sortOldest")),
+            (HistorySort::Author, t("history.sortAuthor")),
+            (HistorySort::Subject, t("history.sortSubject")),
+            (HistorySort::Hash, t("history.sortHash")),
         ];
         let (by_author, by_ref, by_sort) = (this.clone(), this.clone(), this);
         h_flex()
@@ -967,7 +1048,7 @@ impl History {
             .child(
                 icon_button("clear-filters", "x", t("history.clearFilters")).on_click(cx.listener(
                     |this, _, window, cx| {
-                        this.filters = Filters::default();
+                        this.filters = HistoryFilters::default();
                         this.query.update(cx, |query, cx| {
                             query.set_value("", window, cx);
                             query.focus(window, cx);
@@ -983,23 +1064,7 @@ impl Render for History {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let widths = self.widths(cx);
         let total = widths.graph + widths.message + widths.author + widths.date + widths.hash + 32.;
-        let body = if let Some(error) = &self.failed {
-            empty_state("warning", error.clone(), cx).into_any_element()
-        } else if self.visible.is_empty() {
-            match self.loading {
-                true => loading(t("history.loading"), cx).into_any_element(),
-                false => empty_state("git-commit", t("history.empty"), cx).into_any_element(),
-            }
-        } else {
-            let mut list = uniform_list(
-                "commits",
-                self.visible.len(),
-                cx.processor(Self::render_rows),
-            )
-            .track_scroll(&self.scroll)
-            .size_full();
-            // Each direction moves only its own scrollbar.
-            list.style().restrict_scroll_to_axis = Some(true);
+        let table = |header: AnyElement, rows: AnyElement| {
             div()
                 .id("graph-scroll")
                 .size_full()
@@ -1011,10 +1076,47 @@ impl Render for History {
                         .min_w_full()
                         .w(px(total))
                         .h_full()
-                        .child(self.header(&widths, cx))
-                        .child(div().flex_1().min_h_0().child(list)),
+                        .child(header)
+                        .child(div().flex_1().min_h_0().child(rows)),
+                )
+        };
+        let message = if let Some(error) = &self.failed {
+            Some(empty_state("warning", error.clone(), cx).into_any_element())
+        } else if self.visible.is_empty() {
+            Some(match self.loading {
+                true => loading(t("history.loading"), cx).into_any_element(),
+                false => empty_state("git-commit", t("history.empty"), cx).into_any_element(),
+            })
+        } else {
+            None
+        };
+        let header = self.header(&widths, cx).into_any_element();
+        let body = if let Some(message) = message {
+            // The titles move sideways, the message stays in the middle.
+            div()
+                .relative()
+                .size_full()
+                .child(table(header, Empty.into_any_element()))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(36.))
+                        .bottom_0()
+                        .w_full()
+                        .child(message),
                 )
                 .into_any_element()
+        } else {
+            let mut list = uniform_list(
+                "commits",
+                self.visible.len(),
+                cx.processor(Self::render_rows),
+            )
+            .track_scroll(&self.scroll)
+            .size_full();
+            // Each direction moves only its own scrollbar.
+            list.style().restrict_scroll_to_axis = Some(true);
+            table(header, list.into_any_element()).into_any_element()
         };
         v_flex()
             .size_full()
@@ -1032,6 +1134,81 @@ impl Render for History {
                     .horizontal_scrollbar(&self.horizontal),
             )
     }
+}
+
+#[expect(clippy::cast_precision_loss, reason = "a pixel more or less")]
+fn row_top(place: usize) -> Pixels {
+    px(place as f32 * ROW)
+}
+
+/// The first page of the history, longer when `wanted` comes later. When the
+/// history is still the known one, the first page is enough.
+fn read_down_to(
+    repository: &gittree_core::git::Repository,
+    known: Option<&str>,
+    wanted: Option<&str>,
+) -> Result<GraphPage> {
+    let mut page = repository.graph_page(0, PAGE, None)?;
+    if known == Some(&page.snapshot) {
+        return Ok(page);
+    }
+    let Some(wanted) = wanted else {
+        return Ok(page);
+    };
+    let mut checked = 0;
+    while page.has_more && page.commits.len() < MAX_ANCHOR {
+        if page.commits[checked..].iter().any(|it| it.hash == wanted) {
+            break;
+        }
+        checked = page.commits.len();
+        let next = repository.graph_page(page.next_offset, RELOAD, Some(&page.snapshot))?;
+        // It moved again: what was read so far still fits together, and the
+        // next page starts over.
+        if next.snapshot != page.snapshot {
+            break;
+        }
+        page.commits.extend(next.commits);
+        page.next_offset = next.next_offset;
+        page.has_more = next.has_more;
+    }
+    Ok(page)
+}
+
+/// Letters without accents and case, so that É stands next to E.
+fn sort_key(text: &str) -> String {
+    let marks = '\u{300}'..='\u{36f}';
+    let letters = text.nfd().filter(|letter| !marks.contains(letter));
+    letters.flat_map(char::to_lowercase).collect()
+}
+
+fn commit_hint(hash: String, branches: SharedString, subject: String) -> Tooltip {
+    Tooltip::element(move |_, cx| {
+        let p = *cx.palette();
+        let part = |label: &str, text: SharedString| {
+            v_flex()
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(p.text_tertiary)
+                        .child(t(label)),
+                )
+                .child(div().text_size(px(12.)).child(text))
+        };
+        v_flex()
+            .max_w(px(320.))
+            .p(px(6.))
+            .gap(px(6.))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .font_family(mono(cx))
+                    .text_size(px(11.))
+                    .child(icon("git-commit").size(px(13.)))
+                    .child(hash.clone()),
+            )
+            .child(part("details.graphBranch", branches.clone()))
+            .child(part("details.graphMessage", subject.clone().into()))
+    })
 }
 
 /// Lines and node of one commit.
@@ -1059,7 +1236,7 @@ fn paint_row(
         bounds.bottom() + px(1.),
     );
     let mut line = |color: Hsla, draw: &dyn Fn(&mut PathBuilder)| {
-        let mut path = PathBuilder::stroke(px(2.));
+        let mut path = PathBuilder::stroke(px(1.65));
         draw(&mut path);
         if let Ok(path) = path.build() {
             window.paint_path(path, color);
@@ -1083,14 +1260,9 @@ fn paint_row(
             &straight(point(x(row.lane), top), point(x(row.lane), middle)),
         );
     }
-    for (index, &lane) in row.parents.iter().enumerate() {
+    for &lane in &row.parents {
         let (from, to) = (point(x(row.lane), middle), point(x(lane), bottom));
-        // The first parent keeps the color of the line it continues.
-        let color = p.lane(if index == 0 && lane != row.lane {
-            row.lane
-        } else {
-            lane
-        });
+        let color = p.lane(lane);
         if lane == row.lane {
             line(color, &straight(from, to));
         } else {

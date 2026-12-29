@@ -83,8 +83,9 @@ pub fn run() {
         cx.set_global(services);
         cx.set_global(Preferences::load(folders.data.join("preferences.json")));
         prepare(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+        cx.on_window_closed(|cx, closed| {
+            let main = cx.try_global::<shell::MainWindow>();
+            if cx.windows().is_empty() || main.is_some_and(|main| main.0 == closed) {
                 cx.quit();
             }
         })

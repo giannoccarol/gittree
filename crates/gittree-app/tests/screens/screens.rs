@@ -1,12 +1,15 @@
 //! What happens in every screen, and what it looks like.
 
 use super::fixture::{Stage, git};
-use gittree_app::preferences::{Appearance, LanguageCode, WorkspaceMode};
+use gittree_app::preferences::{
+    Appearance, InspectorState, LanguageCode, Preferences, WorkspaceMode,
+};
 use gittree_app::services::Services;
 use gittree_app::session::{Screen, Session, SessionEvent, Target};
 use gittree_app::views::menus;
 use gittree_app::views::new_pull_request::{self, NewRequest};
 use gittree_app::views::pull_requests::hosted_remotes;
+use gittree_app::views::search;
 use gittree_app::views::shell::can_leave;
 use gittree_core::git::{BranchKind, MergeStrategy};
 use gittree_core::remote_url::Provider;
@@ -55,7 +58,43 @@ fn history() {
         preferences.language = Some(LanguageCode::Italian);
     });
     stage.shot("history-italian");
+    stage.preferences(|preferences| preferences.language = Some(LanguageCode::English));
+    inspector_states(&mut stage);
+    search(&mut stage);
     slow_switch(&mut stage);
+}
+
+/// The inspector stays as the user left it.
+fn inspector_states(stage: &mut Stage) {
+    let read = |stage: &mut Stage| stage.window(|_, cx| Preferences::get(cx).inspector());
+    stage.click(1378., 146.);
+    stage.shot("inspector-full");
+    stage.click(1378., 146.);
+    assert_eq!(read(stage), InspectorState::Closed);
+    // Choosing a commit does not open it again.
+    stage.click(600., 405.);
+    stage.shot("inspector-closed");
+    assert_eq!(read(stage), InspectorState::Closed);
+    stage.click(1378., 76.);
+    assert_eq!(read(stage), InspectorState::Open);
+    stage.shot("inspector-open");
+    // Two clicks on its header give it the whole window, and back.
+    stage.double_click(1300., 200.);
+    assert_eq!(read(stage), InspectorState::Maximized);
+    stage.double_click(900., 200.);
+    assert_eq!(read(stage), InspectorState::Open);
+}
+
+/// Enter alone chooses nothing, and the same key closes the search.
+fn search(stage: &mut Stage) {
+    let open = |stage: &mut Stage| stage.window(|window, cx| window.has_active_dialog(cx));
+    stage.window(search::open);
+    stage.write("fluid");
+    stage.key("enter");
+    stage.shot("search-enter");
+    assert!(open(stage), "Enter chose something nobody had marked");
+    stage.window(search::open);
+    assert!(!open(stage), "the key of the search does not close it");
 }
 
 /// The row of a branch turns until the switch to it is over.
@@ -305,19 +344,19 @@ fn pull_requests() {
     stage.click(1356., 146.);
     stage.shot("pull-request-wide");
     // A comment on the third line, then the whole review.
-    stage.click(324., 642.);
+    stage.click(454., 642.);
     stage.write("too bright");
     stage.shot("pull-request-comment");
     stage.click(930., 560.);
-    stage.wheel(720., 780., 20.);
-    stage.click(720., 690.);
+    stage.wheel(850., 780., 20.);
+    stage.click(850., 690.);
     stage.write("nice work");
     stage.shot("pull-request-review");
     assert!(
         stage.github.sent().is_empty(),
         "the review was sent before the user asked"
     );
-    stage.click(1118., 809.);
+    stage.click(1248., 809.);
     let sent = stage.github.sent();
     let (path, review) = sent.first().expect("the review was not sent");
     assert_eq!((path.as_str(), sent.len()), ("/pulls/42/reviews", 1));

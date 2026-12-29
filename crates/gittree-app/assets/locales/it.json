@@ -548,6 +548,7 @@
   "search": {
     "trigger": "Cerca commit, branch e file",
     "placeholder": "Cerca branch, commit, file e tag",
+    "currentBranch": "Branch corrente",
     "empty": "Nessun risultato",
     "branches": "Branch",
     "commits": "Commit",

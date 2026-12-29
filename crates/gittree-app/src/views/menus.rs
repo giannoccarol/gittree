@@ -695,14 +695,15 @@ fn create_tag(hash: String, window: &mut Window, cx: &mut App) {
         .code()
         .area("message", t("commitMenu.tagMessage"), "")
         .placeholder(t("commitMenu.tagMessagePlaceholder"))
-        .open(window, cx, move |values, window, cx| {
-            let done = tr!("commitMenu.tagCreated", tag = values.text("name"));
-            Session::global(cx).update(cx, |session, cx| {
-                session.git_done(done, window, cx, move |repository| {
-                    repository.create_tag(&values.text("name"), &hash, &values.text("message"))
-                });
-            });
-        });
+        .attempt(
+            window,
+            cx,
+            Some(hash.clone()),
+            |values| tr!("commitMenu.tagCreated", tag = values.text("name")),
+            move |values, repository| {
+                repository.create_tag(&values.text("name"), &hash, &values.text("message"))
+            },
+        );
 }
 
 pub fn branch_at_commit(hash: String, window: &mut Window, cx: &mut App) {
@@ -710,15 +711,13 @@ pub fn branch_at_commit(hash: String, window: &mut Window, cx: &mut App) {
         .action(t("sidebar.createBranch"))
         .text("name", t("details.branchName"), "")
         .code()
-        .open(window, cx, move |values, window, cx| {
-            let name = values.text("name");
-            let done = tr!("details.branchCreated", branch = name);
-            Session::global(cx).update(cx, |session, cx| {
-                session.git_done(done, window, cx, move |repository| {
-                    repository.create_branch(&name, Some(&hash))
-                });
-            });
-        });
+        .attempt(
+            window,
+            cx,
+            None,
+            |values| tr!("details.branchCreated", branch = values.text("name")),
+            move |values, repository| repository.create_branch(&values.text("name"), Some(&hash)),
+        );
 }
 
 /// Shows a commit in the history and in the inspector.
@@ -835,25 +834,44 @@ fn next_update_step(window: &mut Window, cx: &mut App) {
     });
 }
 
-/// The inspector in a window of its own.
+/// The one window of the inspector, once it was opened.
+#[derive(Clone)]
+struct Popout(gpui::AnyWindowHandle, gpui::WeakEntity<Inspector>);
+
+impl gpui::Global for Popout {}
+
+/// The inspector in a window of its own, which follows the selection too.
 pub fn open_inspector_window(history: Entity<History>, target: Target, cx: &mut App) {
+    if let Some(Popout(window, inspector)) = cx.try_global::<Popout>().cloned() {
+        let again = target.clone();
+        let shown = window.update(cx, |_, window, cx| {
+            window.activate_window();
+            inspector.update(cx, |inspector, cx| inspector.show(again, window, cx))
+        });
+        if matches!(shown, Ok(Ok(()))) {
+            return;
+        }
+    }
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1200.), px(800.)),
+            size(px(1040.), px(760.)),
             cx,
         ))),
-        window_min_size: Some(size(px(620.), px(420.))),
+        window_min_size: Some(size(px(620.), px(440.))),
         app_id: Some(crate::app::APP_ID.to_owned()),
         window_decorations: Some(WindowDecorations::Client),
         ..TitleBar::window_options()
     };
     let opened = cx.open_window(options, move |window, cx| {
-        window.set_window_title(&t("details.title"));
         frame::hide_title_bar(window);
         let inspector =
             cx.new(|cx| Inspector::new(history, window, cx).detached(target, window, cx));
-        let frame = cx.new(|_| InspectorWindow(inspector, SmoothScroll::default()));
+        cx.set_global(Popout(window.window_handle(), inspector.downgrade()));
+        let frame = cx.new(|cx| {
+            cx.observe(&inspector, |_, _, cx| cx.notify()).detach();
+            InspectorWindow(inspector, SmoothScroll::default())
+        });
         cx.new(|cx| Root::new(frame, window, cx))
     });
     opened.detach_and_log_err(cx);
@@ -864,6 +882,8 @@ struct InspectorWindow(Entity<Inspector>, SmoothScroll);
 impl Render for InspectorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
+        let title = self.0.read(cx).title(cx);
+        window.set_window_title(&title);
         v_flex()
             .size_full()
             .bg(p.surface_primary)
@@ -873,7 +893,7 @@ impl Render for InspectorWindow {
                 TitleBar::new()
                     .window_controls(false)
                     .h(px(48.))
-                    .child(t("details.title"))
+                    .child(gpui::div().flex_1().min_w_0().truncate().child(title))
                     .child(
                         h_flex()
                             .occlude()

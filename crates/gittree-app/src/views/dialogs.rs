@@ -1,7 +1,8 @@
 //! Dialogs with more than a few fields.
 
 use gittree_core::git::{
-    ActionBlocker, BlameRow, CommitAction, CommitActionPreview, OperationKind, Repository,
+    ActionBlocker, BlameRow, BranchKind, CommitAction, CommitActionPreview, OperationKind,
+    Repository,
 };
 use gittree_services::ai::AiText;
 use gpui::prelude::*;
@@ -21,6 +22,7 @@ use crate::naming::{BranchType, Flow, finish_flow, slug};
 use crate::session::Session;
 use crate::theme::{ActivePalette, RADIUS, mono};
 use crate::tr;
+use crate::ui::attempt::{Attempt, Attempts, attempt, waiting};
 use crate::ui::{
     Disableable, Segment, Tone, badge, card, checkbox, code, danger, empty_state, eyebrow, field,
     list_row, loading, notice, pill, primary, secondary_text, segmented, show_view, title_block,
@@ -29,18 +31,23 @@ use crate::ui::{
 use crate::work::Work;
 
 /// Buttons at the bottom of a dialog.
-fn actions(cancel: SharedString, action: impl IntoElement) -> impl IntoElement {
+fn actions<A: IntoElement>(cancel: SharedString, action: A, cx: &App) -> impl IntoElement + use<A> {
     h_flex()
         .w_full()
         .justify_end()
         .gap(px(8.))
-        .child(pill("dialog-cancel", cancel).on_click(|_, window, cx| window.close_dialog(cx)))
+        .child(
+            pill("dialog-cancel", cancel)
+                .disabled(waiting(cx))
+                .on_click(|_, window, cx| window.close_dialog(cx)),
+        )
         .child(action)
 }
 
 // --- New branch -----------------------------------------------------------
 
 struct NewBranch {
+    attempt: Attempt,
     kind: BranchType,
     description: Entity<InputState>,
 }
@@ -58,12 +65,16 @@ pub fn new_branch(window: &mut Window, cx: &mut App) {
             window,
             |this: &mut NewBranch, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.create(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.attempt.error = None;
+                    cx.notify();
+                }
                 _ => {}
             },
         )
         .detach();
         NewBranch {
+            attempt: Attempt::default(),
             kind: BranchType::Feature,
             description,
         }
@@ -82,11 +93,23 @@ pub fn new_branch(window: &mut Window, cx: &mut App) {
     });
 }
 
+impl Attempts for NewBranch {
+    fn attempt(&mut self) -> &mut Attempt {
+        &mut self.attempt
+    }
+}
+
 impl NewBranch {
     fn name(&self, cx: &App) -> String {
         let branches = &Session::global(cx).read(cx).branches;
-        self.kind
-            .branch_name(&self.description.read(cx).value(), branches)
+        let description: String = self
+            .description
+            .read(cx)
+            .value()
+            .chars()
+            .take(160)
+            .collect();
+        self.kind.branch_name(&description, branches)
     }
 
     fn exists(name: &str, cx: &App) -> bool {
@@ -95,7 +118,8 @@ impl NewBranch {
             .branches
             .branches
             .iter()
-            .any(|branch| branch.name == name)
+            .filter(|branch| branch.kind == BranchKind::Local)
+            .any(|branch| branch.name.to_lowercase() == name.to_lowercase())
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -103,12 +127,9 @@ impl NewBranch {
         if name.is_empty() || Self::exists(&name, cx) {
             return;
         }
-        window.close_dialog(cx);
-        Session::global(cx).update(cx, |session, cx| {
-            let done = tr!("feedback.branchCreated", branch = name);
-            session.git_done(done, window, cx, move |repository| {
-                repository.create_branch(&name, None)
-            });
+        let done = tr!("feedback.branchCreated", branch = name);
+        attempt(self, done, None, window, cx, move |repository| {
+            repository.create_branch(&name, None)
         });
     }
 }
@@ -131,8 +152,14 @@ impl Render for NewBranch {
             move |kind, window, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.kind = kind;
-                    this.description
-                        .update(cx, |input, cx| input.focus(window, cx));
+                    this.description.update(cx, |input, cx| {
+                        let example = match kind {
+                            BranchType::Custom => "sidebar.customBranchPlaceholder",
+                            _ => "sidebar.branchDescriptionPlaceholder",
+                        };
+                        input.set_placeholder(t(example), window, cx);
+                        input.focus(window, cx);
+                    });
                     cx.notify();
                 });
             },
@@ -144,9 +171,10 @@ impl Render for NewBranch {
             _ => tr!("sidebar.detectedConvention", prefix = format!("{prefix}/")),
         };
         let blocked = name.is_empty() || exists;
+        let written = !self.description.read(cx).value().trim().is_empty();
         let preview = match (name.is_empty(), self.kind) {
             (false, _) => name.clone(),
-            (true, BranchType::Custom) => "—".to_owned(),
+            (true, BranchType::Custom) => t("sidebar.customBranchPlaceholder").to_string(),
             (true, _) => format!("{prefix}/"),
         };
         v_flex()
@@ -189,12 +217,19 @@ impl Render for NewBranch {
                 let text = tr!("sidebar.branchAlreadyExists", branch = name);
                 this.child(div().text_color(p.error_text).child(text))
             })
+            .when(name.is_empty() && written, |this| {
+                let text = t("sidebar.invalidBranchDescription");
+                this.child(div().text_color(p.error_text).child(text))
+            })
+            .children(self.attempt.problem(cx))
             .child(actions(
                 t("common.cancel"),
                 primary("create-branch", t("sidebar.createBranch"))
                     .icon(icon("git-branch"))
+                    .loading(self.attempt.running)
                     .disabled(blocked)
                     .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                cx,
             ))
     }
 }
@@ -246,6 +281,7 @@ pub fn choice_card(
 // --- GitFlow --------------------------------------------------------------
 
 struct GitFlow {
+    attempt: Attempt,
     finishing: bool,
     flow: Flow,
     description: Entity<InputState>,
@@ -264,18 +300,23 @@ pub fn open_gitflow(window: &mut Window, cx: &mut App) {
             window,
             |this: &mut GitFlow, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.start(window, cx),
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    this.attempt.error = None;
+                    cx.notify();
+                }
                 _ => {}
             },
         )
         .detach();
         GitFlow {
+            attempt: Attempt::default(),
             finishing: false,
             flow: Flow::Feature,
             description,
             finished: None,
         }
     });
+    let input = view.read(cx).description.clone();
     show_view(
         Some("GitFlow".into()),
         t("gitflow.title"),
@@ -284,6 +325,15 @@ pub fn open_gitflow(window: &mut Window, cx: &mut App) {
         window,
         cx,
     );
+    window.defer(cx, move |window, cx| {
+        input.update(cx, |input, cx| input.focus(window, cx));
+    });
+}
+
+impl Attempts for GitFlow {
+    fn attempt(&mut self) -> &mut Attempt {
+        &mut self.attempt
+    }
 }
 
 impl GitFlow {
@@ -294,14 +344,10 @@ impl GitFlow {
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.name(cx) else { return };
-        window.close_dialog(cx);
-        let flow = self.flow;
-        Session::global(cx).update(cx, |session, cx| {
-            let base = flow.base(&session.branches);
-            let done = tr!("gitflow.started", branch = name);
-            session.git_done(done, window, cx, move |repository| {
-                repository.create_branch(&name, Some(&base))
-            });
+        let base = self.flow.base(&Session::global(cx).read(cx).branches);
+        let done = tr!("gitflow.started", branch = name);
+        attempt(self, done, None, window, cx, move |repository| {
+            repository.create_branch(&name, Some(&base))
         });
     }
 
@@ -309,13 +355,10 @@ impl GitFlow {
         let Some(name) = self.finished.clone() else {
             return;
         };
-        window.close_dialog(cx);
-        Session::global(cx).update(cx, |session, cx| {
-            let branches = session.branches.clone();
-            let done = tr!("gitflow.finished", branch = name);
-            session.git_done(done, window, cx, move |repository| {
-                finish_flow(repository, &name, &branches)
-            });
+        let branches = Session::global(cx).read(cx).branches.clone();
+        let done = tr!("gitflow.finished", branch = name);
+        attempt(self, done, None, window, cx, move |repository| {
+            finish_flow(repository, &name, &branches)
         });
     }
 }
@@ -381,7 +424,7 @@ impl Render for GitFlow {
         let branches = &Session::global(cx).read(cx).branches;
         let body = if self.finishing {
             let names = branches.branches.iter().filter_map(|branch| {
-                let local = branch.kind == gittree_core::git::BranchKind::Local;
+                let local = branch.kind == BranchKind::Local;
                 Some((
                     branch.name.clone(),
                     Flow::of(&branch.name).filter(|_| local)?,
@@ -428,12 +471,15 @@ impl Render for GitFlow {
                         .children(rows)
                         .into_any_element()
                 })
+                .children(self.attempt.problem(cx))
                 .child(actions(
                     t("common.cancel"),
                     primary("gitflow-finish", t("gitflow.finishButton"))
                         .icon(icon("git-merge"))
+                        .loading(self.attempt.running)
                         .disabled(self.finished.is_none())
                         .on_click(cx.listener(|this, _, window, cx| this.finish(window, cx))),
+                    cx,
                 ))
         } else {
             let cards = Flow::ALL.into_iter().enumerate().map(|(index, flow)| {
@@ -497,12 +543,15 @@ impl Render for GitFlow {
                                 .truncate(),
                         ),
                 )
+                .children(self.attempt.problem(cx))
                 .child(actions(
                     t("common.cancel"),
                     primary("gitflow-start", t("gitflow.startButton"))
                         .icon(icon("plus"))
+                        .loading(self.attempt.running)
                         .disabled(name.is_none())
                         .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),
+                    cx,
                 ))
         };
         v_flex()
@@ -515,6 +564,7 @@ impl Render for GitFlow {
 // --- Tags of a commit -----------------------------------------------------
 
 struct DeleteTags {
+    attempt: Attempt,
     hash: String,
     tags: Vec<String>,
     selected: BTreeSet<String>,
@@ -531,11 +581,29 @@ pub fn delete_tags(hash: String, window: &mut Window, cx: &mut App) {
         return toast(Tone::Warning, t("commitMenu.noTagsAtCommit"), window, cx);
     }
     let view = cx.new(|_| DeleteTags {
+        attempt: Attempt::default(),
         hash,
         tags,
         selected: BTreeSet::new(),
     });
     show_view(None, t("commitMenu.deleteTagTitle"), 460., view, window, cx);
+}
+
+impl Attempts for DeleteTags {
+    fn attempt(&mut self) -> &mut Attempt {
+        &mut self.attempt
+    }
+}
+
+impl DeleteTags {
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tags = self.selected.clone();
+        let done = tr!("commitMenu.tagsDeleted", count = tags.len());
+        let select = Some(self.hash.clone());
+        attempt(self, done, select, window, cx, move |repository| {
+            tags.iter().try_for_each(|tag| repository.delete_tag(tag))
+        });
+    }
 }
 
 impl Render for DeleteTags {
@@ -566,21 +634,15 @@ impl Render for DeleteTags {
                     .gap(px(10.))
                     .children(rows),
             )
+            .children(self.attempt.problem(cx))
             .child(actions(
                 t("common.cancel"),
                 danger("delete-tags", t("commitMenu.deleteTagAction"))
                     .icon(icon("trash"))
+                    .loading(self.attempt.running)
                     .disabled(self.selected.is_empty())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let tags = std::mem::take(&mut this.selected);
-                        window.close_dialog(cx);
-                        Session::global(cx).update(cx, |session, cx| {
-                            let done = tr!("commitMenu.tagsDeleted", count = tags.len());
-                            session.git_done(done, window, cx, move |repository| {
-                                tags.iter().try_for_each(|tag| repository.delete_tag(tag))
-                            });
-                        });
-                    })),
+                    .on_click(cx.listener(|this, _, window, cx| this.delete(window, cx))),
+                cx,
             ))
     }
 }
@@ -588,6 +650,7 @@ impl Render for DeleteTags {
 // --- A file of a commit ---------------------------------------------------
 
 struct CheckoutFile {
+    attempt: Attempt,
     hash: String,
     files: Option<Vec<String>>,
     visible: Vec<usize>,
@@ -629,6 +692,7 @@ pub fn checkout_file(hash: String, window: &mut Window, cx: &mut App) {
             },
         );
         CheckoutFile {
+            attempt: Attempt::default(),
             hash,
             files: None,
             visible: Vec::new(),
@@ -637,6 +701,7 @@ pub fn checkout_file(hash: String, window: &mut Window, cx: &mut App) {
             scroll: UniformListScrollHandle::new(),
         }
     });
+    let filter = view.read(cx).filter.clone();
     show_view(
         None,
         t("commitMenu.checkoutFileTitle"),
@@ -645,6 +710,15 @@ pub fn checkout_file(hash: String, window: &mut Window, cx: &mut App) {
         window,
         cx,
     );
+    window.defer(cx, move |window, cx| {
+        filter.update(cx, |input, cx| input.focus(window, cx));
+    });
+}
+
+impl Attempts for CheckoutFile {
+    fn attempt(&mut self) -> &mut Attempt {
+        &mut self.attempt
+    }
 }
 
 impl CheckoutFile {
@@ -661,14 +735,9 @@ impl CheckoutFile {
             return;
         };
         let hash = self.hash.clone();
-        window.close_dialog(cx);
-        Session::global(cx).update(cx, |session, cx| {
-            session.git_done(
-                t("commitMenu.fileRestored"),
-                window,
-                cx,
-                move |repository| repository.restore_file(&hash, &path),
-            );
+        let (done, select) = (t("commitMenu.fileRestored"), Some(hash.clone()));
+        attempt(self, done, select, window, cx, move |repository| {
+            repository.restore_file(&hash, &path)
         });
     }
 }
@@ -695,15 +764,10 @@ impl Render for CheckoutFile {
                                 .gap(px(8.))
                                 .child(icon("file-code").size(px(14.)))
                                 .child(code(path.clone(), cx).flex_1().min_w_0().truncate())
-                                .on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, window, cx| {
-                                        this.selected = Some(path.clone());
-                                        if event.click_count() == 2 {
-                                            this.restore(window, cx);
-                                        }
-                                        cx.notify();
-                                    },
-                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.selected = Some(path.clone());
+                                    cx.notify();
+                                }))
                         })
                         .collect::<Vec<_>>()
                 }),
@@ -728,12 +792,15 @@ impl Render for CheckoutFile {
                     .child(list)
                     .vertical_scrollbar(&self.scroll),
             )
+            .children(self.attempt.problem(cx))
             .child(actions(
                 t("common.cancel"),
                 primary("restore-file", t("commitMenu.checkoutFileAction"))
                     .icon(icon("arrow-counter-clockwise"))
+                    .loading(self.attempt.running)
                     .disabled(self.selected.is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
+                cx,
             ))
     }
 }
@@ -923,6 +990,7 @@ impl Render for Preview {
                     }))
                     .disabled(preview.blocker.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx))),
+                cx,
             ))
     }
 }

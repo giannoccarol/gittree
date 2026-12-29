@@ -3,6 +3,8 @@
 use gittree_core::Result;
 use gittree_core::git::{BranchKind, BranchList, MergeStrategy, Repository};
 use std::cmp::Ordering;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::format::split_remote;
 
@@ -62,15 +64,13 @@ impl BranchType {
 /// `Pagina d'accesso` becomes `pagina-d-accesso`.
 pub fn slug(text: &str) -> String {
     let mut slug = String::new();
-    for character in text.trim().to_lowercase().chars() {
+    // The accents become characters of their own, which are left out.
+    let letters = text
+        .trim()
+        .nfkd()
+        .filter(|letter| !is_combining_mark(*letter));
+    for character in letters.flat_map(char::to_lowercase) {
         let character = match character {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-            'è' | 'é' | 'ê' | 'ë' => 'e',
-            'ì' | 'í' | 'î' | 'ï' => 'i',
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
-            'ù' | 'ú' | 'û' | 'ü' => 'u',
-            'ñ' => 'n',
-            'ç' => 'c',
             character if character.is_ascii_alphanumeric() || character == '.' => character,
             _ => '-',
         };
@@ -81,14 +81,15 @@ pub fn slug(text: &str) -> String {
     slug.trim_matches(['.', '-']).to_owned()
 }
 
-/// The latest tag and a proposal for the next one.
+/// The latest tag and a proposal for the next one, empty where no tag shows
+/// how they are numbered here.
 pub fn next_tag(tags: &[String]) -> (Option<&str>, String) {
     let latest = tags
         .iter()
         .map(String::as_str)
         .max_by(|a, b| compare_tags(a, b));
     let Some(tag) = latest else {
-        return (None, "v1.0.0".to_owned());
+        return (None, String::new());
     };
     let end = tag
         .rfind(|character: char| character.is_ascii_digit())
@@ -107,7 +108,7 @@ pub fn next_tag(tags: &[String]) -> (Option<&str>, String) {
             &tag[end..]
         ))
     });
-    (Some(tag), next.unwrap_or_else(|| format!("{tag}-1")))
+    (Some(tag), next.unwrap_or_default())
 }
 
 /// Order of releases: numbers count as numbers, and `v1.0.0-rc.1` comes
@@ -185,9 +186,16 @@ fn main_branches(branches: &BranchList) -> (String, String) {
             .iter()
             .any(|branch| branch.kind == BranchKind::Local && branch.name == **name)
     };
+    let first = branches.branches.iter();
+    let first = first
+        .filter(|branch| branch.kind == BranchKind::Local)
+        .map(|branch| branch.name.as_str())
+        .next();
     let production = ["main", "master"]
         .into_iter()
         .find(exists)
+        .or(branches.current.as_deref())
+        .or(first)
         .unwrap_or("main");
     let integration = ["develop"].into_iter().find(exists).unwrap_or(production);
     (production.to_owned(), integration.to_owned())
@@ -285,8 +293,8 @@ mod tests {
         let names = tags(&["v1.9.0", "v1.10.0-rc.1", "v1.10.0", "v0.99.9"]);
         assert_eq!(next_tag(&names), (Some("v1.10.0"), "v1.10.1".to_owned()));
         assert_eq!(next_tag(&tags(&["build-009"])).1, "build-010");
-        assert_eq!(next_tag(&tags(&["nightly"])).1, "nightly-1");
-        assert_eq!(next_tag(&[]), (None, "v1.0.0".to_owned()));
+        assert_eq!(next_tag(&tags(&["nightly"])).1, "");
+        assert_eq!(next_tag(&[]), (None, String::new()));
     }
 
     #[test]
@@ -295,6 +303,7 @@ mod tests {
         assert_eq!(Flow::Feature.base(&list), "develop");
         assert_eq!(Flow::Hotfix.base(&list), "master");
         assert_eq!(Flow::Release.base(&branches(&["main"])), "main");
+        assert_eq!(Flow::Hotfix.base(&branches(&["trunk"])), "trunk");
         assert_eq!(Flow::of("feature/a"), Some(Flow::Feature));
         assert_eq!(Flow::of("feature"), None);
     }

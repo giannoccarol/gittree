@@ -17,7 +17,7 @@ use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::theme::{ActivePalette, RADIUS, mono};
 use crate::tr;
-use crate::ui::{caret, empty_state, loading, menu_item, small_icon_button, small_pill};
+use crate::ui::{caret, empty_state, hint, loading, menu_item, small_icon_button, small_pill};
 
 #[derive(Debug, Clone)]
 pub enum DiffEvent {
@@ -55,7 +55,10 @@ pub struct DiffView {
     state: ListState,
     digits: usize,
     split: bool,
-    force_split: bool,
+    /// It has the whole window.
+    wide: bool,
+    /// The file somebody jumped to, marked for a moment.
+    marked: Option<usize>,
     /// Text of the button of each hunk.
     pub hunk_action: Option<SharedString>,
     pub explain: bool,
@@ -67,11 +70,7 @@ pub struct DiffView {
 impl DiffView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         cx.observe_global::<Preferences>(|this, cx| {
-            let split = this.force_split || Preferences::get(cx).split_diff;
-            if split != this.split {
-                this.split = split;
-                this.rebuild(cx);
-            }
+            this.update_layout(cx);
             cx.notify();
         })
         .detach();
@@ -83,7 +82,8 @@ impl DiffView {
             state: ListState::new(0, ListAlignment::Top, px(400.)),
             digits: 2,
             split: Preferences::get(cx).split_diff,
-            force_split: false,
+            wide: false,
+            marked: None,
             hunk_action: None,
             explain: false,
             comments: false,
@@ -120,16 +120,15 @@ impl DiffView {
             .iter()
             .enumerate()
             .filter(|(_, file)| file.is_generated());
-        self.closed = match files.len() {
-            1 => HashSet::new(),
-            _ => generated.map(|(index, _)| index).collect(),
-        };
+        self.closed = generated.map(|(index, _)| index).collect();
+        self.marked = None;
         let numbers = files
             .iter()
             .flat_map(|file| &file.rows)
             .filter_map(|row| row.old.max(row.new));
         self.digits = numbers.max().unwrap_or(0).to_string().len().max(2);
         self.files = files;
+        self.split = self.wants_split(cx);
         self.content = Content::Files;
         self.rebuild(cx);
         self.state.scroll_to(ListOffset {
@@ -140,8 +139,17 @@ impl DiffView {
 
     /// Side by side whatever the preference says, for a wide view.
     pub fn set_wide(&mut self, wide: bool, cx: &mut Context<Self>) {
-        self.force_split = wide;
-        let split = wide || Preferences::get(cx).split_diff;
+        self.wide = wide;
+        self.update_layout(cx);
+    }
+
+    /// The hunks of a changed file, with their buttons, are never split.
+    fn wants_split(&self, cx: &App) -> bool {
+        self.headers && (self.wide || Preferences::get(cx).split_diff)
+    }
+
+    fn update_layout(&mut self, cx: &mut Context<Self>) {
+        let split = self.wants_split(cx);
         if split != self.split {
             self.split = split;
             self.rebuild(cx);
@@ -208,6 +216,19 @@ impl DiffView {
                 item_ix,
                 offset_in_item: px(0.),
             });
+            self.marked = Some(file);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.marked == Some(file) {
+                        this.marked = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
             cx.notify();
         }
     }
@@ -293,17 +314,31 @@ impl DiffView {
             None => (String::new(), file.path.clone()),
         };
         let path = file.path.clone();
-        let tooltip = path.clone();
+        let tooltip = match &file.old_path {
+            Some(old) => format!("{old} → {path}"),
+            None => path.clone(),
+        };
+        let marked = self.marked == Some(index);
         h_flex()
             .id(("file", index))
+            .tab_index(0)
+            .focus_visible(move |style| style.border_color(p.border_focus))
             .group("file")
             .h(px(36.))
             .px(px(12.))
             .gap(px(8.))
             .border_1()
-            .border_color(p.border_subtle)
+            .border_color(if marked {
+                p.border_focus
+            } else {
+                p.border_subtle
+            })
             .rounded_t(RADIUS)
-            .bg(p.surface_secondary)
+            .bg(if marked {
+                p.primary_soft
+            } else {
+                p.surface_secondary
+            })
             .cursor_pointer()
             .hover(move |style| style.bg(p.surface_hover))
             .child(caret(open).text_color(p.text_tertiary))
@@ -334,13 +369,16 @@ impl DiffView {
                         .child(tr!("details.renamedFrom", path = old)),
                 )
             })
-            .when(file.mode_change, |this| {
+            .when_some(file.mode_change.clone(), |this, (old, new)| {
                 this.child(
                     div()
+                        .id("mode")
                         .flex_none()
+                        .font_family(mono(cx))
                         .text_size(px(11.))
                         .text_color(p.text_tertiary)
-                        .child(t("details.modeChanged")),
+                        .child(format!("{old} → {new}"))
+                        .tooltip(hint(t("details.modeChanged"))),
                 )
             })
             .child(line_counts(file.additions, file.deletions, cx))
@@ -497,7 +535,7 @@ impl DiffView {
         old: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let text = row.text.clone();
+        let text = row.tabs.as_ref().unwrap_or(&row.text).clone();
         let number = if old { row.old } else { row.new };
         let line = line.when(self.comments && number.is_some(), |this| {
             let path = self.files[file].path.clone();
@@ -556,18 +594,42 @@ impl DiffView {
             .items_start()
             .px(px(8.))
             .font_family(mono(cx))
-            .text_size(px(12.))
+            .text_size(px(if self.wide { 13. } else { 12. }))
             .text_color(color)
             .child(div().flex_none().w(px(8.)).child(sign))
             .child(div().flex_1().min_w_0().child(text))
     }
 
-    /// The header of the file whose lines fill the top of the view.
-    fn pinned_header(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if !self.headers {
+    /// The hunk at the top of the view, with its button.
+    fn pinned_hunk(&self, top: ListOffset, cx: &Context<Self>) -> Option<AnyElement> {
+        let hunk = |line: &Line| match line {
+            Line::Row(file, row, Some(place)) => Some((*file, row.clone(), *place)),
+            _ => None,
+        };
+        let shown = self.lines.get(..=top.item_ix)?;
+        if hunk(shown.last()?).is_some() && top.offset_in_item <= px(12.) {
             return None;
         }
+        let (file, row, place) = shown.iter().rev().find_map(hunk)?;
+        let p = *cx.palette();
+        let header = div()
+            .absolute()
+            .top_0()
+            .left(px(12.))
+            .right(px(12.))
+            .occlude()
+            .border_1()
+            .border_color(p.border_subtle)
+            .child(self.hunk(file, &row, Some(place), cx));
+        Some(header.into_any_element())
+    }
+
+    /// The header of the file whose lines fill the top of the view.
+    fn pinned_header(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let top = self.state.logical_scroll_top();
+        if !self.headers {
+            return self.pinned_hunk(top, cx);
+        }
         let file = match self.lines.get(top.item_ix)? {
             Line::Row(file, ..) | Line::Split(file, _) => *file,
             Line::File(file) if top.offset_in_item > px(2.) => *file,
@@ -607,10 +669,18 @@ pub fn state_icon(state: FileState, cx: &App) -> impl IntoElement + use<> {
     let (name, background, color) = match state {
         FileState::Added => ("plus", p.success_soft, p.success_text),
         FileState::Removed => ("minus", p.error_soft, p.error_text),
-        FileState::Renamed => ("arrow-right", p.warning_soft, p.warning_text),
+        FileState::Renamed => ("arrows-left-right", p.warning_soft, p.warning_text),
         FileState::Modified => ("pencil-simple", p.surface_tertiary, p.text_tertiary),
     };
+    let label = t(match state {
+        FileState::Added => "details.fileAdded",
+        FileState::Removed => "details.fileDeleted",
+        FileState::Renamed => "details.fileRenamed",
+        FileState::Modified => "details.fileModified",
+    });
     div()
+        .id("state")
+        .tooltip(hint(label))
         .flex_none()
         .size(px(22.))
         .flex()

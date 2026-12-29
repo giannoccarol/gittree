@@ -14,7 +14,7 @@ use super::changes::Changes;
 use super::compare::{CompareBranches, CompareCommits, CompareMatrix, Reflog};
 use super::conflicts::{Conflicts, discard_question};
 use super::history::History;
-use super::inspector::{Inspector, ToggleMaximized};
+use super::inspector::Inspector;
 use super::merge::Merge;
 use super::pull_requests::PullRequests;
 use super::sidebar::Sidebar;
@@ -22,9 +22,9 @@ use super::tabs;
 use crate::assets::icon;
 use crate::frame;
 use crate::i18n::{self, t};
-use crate::preferences::{Appearance, LanguageCode, Preferences, WorkspaceMode};
+use crate::preferences::{Appearance, InspectorState, LanguageCode, Preferences, WorkspaceMode};
 use crate::services::{Services, open_terminal};
-use crate::session::{RemoteAction, Screen, Session, SessionEvent, Target};
+use crate::session::{RemoteAction, Screen, Session, SessionEvent};
 use crate::theme::{self, ActivePalette, mono};
 use crate::tr;
 use crate::ui::{
@@ -88,6 +88,11 @@ pub fn bind_keys(cx: &mut App) {
 /// Width of the window without the shadow that Linux windows draw themselves.
 fn inner_width(window: &Window) -> Pixels {
     window.viewport_size().width - window.client_inset().unwrap_or_default() * 2.
+}
+
+/// Next to it, the history would have no room in a narrow window.
+fn inspector_fits(window: &Window) -> bool {
+    inner_width(window) > px(1120.)
 }
 
 /// Closes the program, after a question when something would be lost.
@@ -170,15 +175,20 @@ pub struct Shell {
     drawer: Entity<AgentDrawer>,
     focus: FocusHandle,
     scroll: SmoothScroll,
-    maximized: bool,
     banner_hidden: bool,
     /// The view of the open screen, unless it is the workspace.
     page: Option<(Screen, AnyView)>,
     conflicts: Option<Entity<Conflicts>>,
 }
 
+/// The other windows end with this one.
+pub struct MainWindow(pub gpui::WindowId);
+
+impl gpui::Global for MainWindow {}
+
 impl Shell {
     pub fn create(window: &mut Window, cx: &mut App) -> Entity<Self> {
+        cx.set_global(MainWindow(window.window_handle().window_id()));
         let session = Session::create(window, cx);
         let shell = cx.new(|cx| {
             cx.observe_in(&session, window, |this: &mut Self, _, window, cx| {
@@ -192,14 +202,10 @@ impl Shell {
             cx.subscribe_in(
                 &session,
                 window,
-                |this: &mut Self, _, event, _, cx| match event {
-                    SessionEvent::Inspect(target) if *target != Target::Nothing => {
-                        Self::set_inspector(true, cx);
-                    }
+                |this: &mut Self, _, event, _, _| match event {
                     // A closed banner is only out of the way until then.
                     SessionEvent::History { .. } => this.banner_hidden = false,
                     SessionEvent::Opened => {
-                        this.restore_inspector(cx);
                         this.banner_hidden = false;
                         this.conflicts = None;
                         this.page = None;
@@ -228,14 +234,6 @@ impl Shell {
             let history = cx.new(|cx| History::new(window, cx));
             let pull_requests = cx.new(|cx| PullRequests::new(window, cx));
             let inspector = cx.new(|cx| Inspector::new(history.clone(), window, cx));
-            cx.subscribe(
-                &inspector,
-                |this: &mut Self, inspector, _: &ToggleMaximized, cx| {
-                    this.maximized = inspector.read(cx).maximized();
-                    cx.notify();
-                },
-            )
-            .detach();
             Self {
                 drawer: cx.new(AgentDrawer::new),
                 sidebar: cx.new(|cx| Sidebar::new(window, cx)),
@@ -246,7 +244,6 @@ impl Shell {
                 focus: cx.focus_handle(),
                 scroll: SmoothScroll::default(),
                 session: session.clone(),
-                maximized: false,
                 banner_hidden: false,
                 page: None,
                 conflicts: None,
@@ -308,11 +305,26 @@ impl Shell {
         self.page = Some((screen, view));
     }
 
-    pub fn set_inspector(open: bool, cx: &mut App) {
-        if Preferences::get(cx).inspector_open != open {
-            Preferences::update(cx, |preferences| preferences.inspector_open = open);
+    pub fn set_inspector(state: InspectorState, cx: &mut App) {
+        if Preferences::get(cx).inspector() != state {
+            Preferences::update(cx, |preferences| {
+                preferences.inspector_open = state != InspectorState::Closed;
+                preferences.inspector_maximized = state == InspectorState::Maximized;
+            });
             cx.refresh_windows();
         }
+    }
+
+    /// Where it has no room next to the history, it opens over it.
+    fn toggle_inspector(window: &Window, cx: &mut App) {
+        let state = Preferences::get(cx).inspector();
+        let narrow = !inspector_fits(window);
+        let next = match state {
+            InspectorState::Closed | InspectorState::Open if narrow => InspectorState::Maximized,
+            InspectorState::Closed => InspectorState::Open,
+            InspectorState::Open | InspectorState::Maximized => InspectorState::Closed,
+        };
+        Self::set_inspector(next, cx);
     }
 
     fn set_sidebar(open: bool, cx: &mut App) {
@@ -500,7 +512,7 @@ impl Shell {
                     cx,
                 )
                 .disabled(!open)
-                .on_click(move |_, _, cx| Self::set_inspector(!inspector, cx)),
+                .on_click(|_, window, cx| Self::toggle_inspector(window, cx)),
             )
     }
 
@@ -683,7 +695,7 @@ impl Shell {
         match edge {
             Edge::Sidebar => preferences.sidebar_width = (x - left - 5.).clamp(220., 380.),
             Edge::Inspector => {
-                let limit = (space * 0.6).max(300.);
+                let limit = (space * 0.6).clamp(300., 620.);
                 preferences.inspector_width = (right - x - 5.).clamp(300., limit);
             }
             Edge::Drawer => {
@@ -698,11 +710,10 @@ impl Shell {
     fn workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let preferences = Preferences::get(cx);
         let (sidebar, sidebar_width) = (preferences.sidebar_open, px(preferences.sidebar_width));
-        let (inspector, inspector_width) =
-            (preferences.inspector_open, px(preferences.inspector_width));
-        let maximized = inspector && self.maximized;
-        // Next to it, the history would have no room in a narrow window.
-        let inspector = maximized || (inspector && inner_width(window) > px(1120.));
+        let inspector_width = px(preferences.inspector_width);
+        let state = preferences.inspector();
+        let maximized = state == InspectorState::Maximized;
+        let inspector = maximized || (state == InspectorState::Open && inspector_fits(window));
         h_flex()
             .id("panels")
             .flex_1()
@@ -734,11 +745,6 @@ impl Shell {
                 }
             })
             .into_any_element()
-    }
-
-    fn restore_inspector(&mut self, cx: &mut Context<Self>) {
-        self.inspector
-            .update(cx, |inspector, cx| inspector.set_maximized(false, cx));
     }
 
     fn banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -895,9 +901,10 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &PreviousRepository, window, cx| {
                 this.step_repository(false, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &RestoreInspector, window, cx| {
-                if this.maximized && !window.has_active_dialog(cx) {
-                    this.restore_inspector(cx);
+            .on_action(cx.listener(|_, _: &RestoreInspector, window, cx| {
+                let maximized = Preferences::get(cx).inspector() == InspectorState::Maximized;
+                if maximized && !window.has_active_dialog(cx) {
+                    Self::set_inspector(InspectorState::Open, cx);
                 } else {
                     cx.propagate();
                 }

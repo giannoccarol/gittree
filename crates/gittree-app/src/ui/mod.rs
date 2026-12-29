@@ -1,5 +1,6 @@
 //! Building blocks shared by the views.
 
+pub mod attempt;
 mod form;
 mod menu;
 mod picker;
@@ -24,6 +25,8 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::menu::{DropdownMenu, PopupMenu};
 use gpui_component::notification::{Notification, NotificationType};
 use gpui_component::{Icon, Sizable, Size, WindowExt, h_flex, v_flex};
+
+use attempt::waiting;
 
 use crate::assets::icon;
 use crate::i18n::t;
@@ -325,6 +328,14 @@ pub fn badge(text: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
         .font_weight(FontWeight::MEDIUM)
         .truncate()
         .child(text.into())
+}
+
+/// A tooltip with a text that may not fit in its place.
+pub fn hint(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let text = text.into();
+    move |window, cx| gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
 }
 
 /// Commits to push and to pull.
@@ -715,6 +726,8 @@ pub fn framed(
         .close_button(false)
         // Enter in a text field would close it, with what was written.
         .on_ok(|_, _, _| false)
+        .overlay_closable(!waiting(cx))
+        .keyboard(!waiting(cx))
         .title(
             h_flex()
                 .w_full()
@@ -729,6 +742,7 @@ pub fn framed(
                 )
                 .child(
                     icon_button("dialog-close", "x", t("common.close"))
+                        .disabled(waiting(cx))
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 ),
         )

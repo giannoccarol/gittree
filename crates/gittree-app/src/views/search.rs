@@ -4,7 +4,7 @@ use gittree_core::git::BranchKind;
 use gpui::prelude::*;
 use gpui::{
     App, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle, SharedString,
-    StyledText, Window, div, px,
+    StyledText, WeakEntity, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{WindowExt, h_flex, v_flex};
@@ -82,22 +82,35 @@ struct Search {
     input: Entity<InputState>,
     items: Vec<Item>,
     results: Vec<Item>,
-    selected: usize,
+    /// Nothing before an arrow key: Enter alone must not check out a branch.
+    selected: Option<usize>,
     asking: bool,
     scroll: ScrollHandle,
 }
 
+/// The search that is on screen, if there is one.
+struct Opened(WeakEntity<Search>);
+
+impl gpui::Global for Opened {}
+
 pub fn open(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
+        // The same key closes it.
+        let open = cx.try_global::<Opened>();
+        if open.is_some_and(|open| open.0.upgrade().is_some()) {
+            window.close_dialog(cx);
+        }
         return;
     }
     let view = cx.new(|cx| Search::new(window, cx));
+    cx.set_global(Opened(view.downgrade()));
     let input = view.read(cx).input.clone();
     window.open_dialog(cx, move |dialog, _, _| {
         dialog
             .w(px(640.))
             .margin_top(px(125.))
             .close_button(false)
+            .on_ok(|_, _, _| false)
             .p(px(0.))
             .child(view.clone())
     });
@@ -113,8 +126,15 @@ impl Search {
             &input,
             window,
             |this: &mut Self, _, event, window, cx| match event {
-                InputEvent::Change => this.search(cx),
-                InputEvent::PressEnter { .. } => this.choose(this.selected, window, cx),
+                InputEvent::Change => {
+                    this.selected = None;
+                    this.search(cx);
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some(selected) = this.selected {
+                        this.choose(selected, window, cx);
+                    }
+                }
                 _ => {}
             },
         )
@@ -128,6 +148,7 @@ impl Search {
                 label: branch.name.clone(),
                 note: String::new(),
                 detail: match branch.kind {
+                    BranchKind::Local if branch.current => t("search.currentBranch").to_string(),
                     BranchKind::Local => t("sidebar.local").to_string(),
                     BranchKind::Remote => t("sidebar.remote").to_string(),
                 },
@@ -192,7 +213,7 @@ impl Search {
             input,
             items,
             results: Vec::new(),
-            selected: 0,
+            selected: None,
             asking: false,
             scroll: ScrollHandle::new(),
         }
@@ -201,23 +222,26 @@ impl Search {
     fn search(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().trim().to_lowercase();
         self.results = find(&self.items, &query);
-        self.selected = 0;
         cx.notify();
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let last = self.results.len().saturating_sub(1);
-        self.selected = match event.keystroke.key.as_str() {
-            "down" => (self.selected + 1).min(last),
-            "up" => self.selected.saturating_sub(1),
+        let selected = match event.keystroke.key.as_str() {
+            "down" => self.selected.map_or(0, |selected| (selected + 1).min(last)),
+            "up" => self.selected.unwrap_or_default().saturating_sub(1),
             _ => return,
         };
         cx.stop_propagation();
+        if self.results.is_empty() {
+            return;
+        }
+        self.selected = Some(selected);
         // Titles of the groups are rows too.
-        let titles = self.results[..=self.selected.min(last)]
+        let titles = self.results[..=selected]
             .chunk_by(|a, b| a.group == b.group)
             .count();
-        self.scroll.scroll_to_item(self.selected + titles);
+        self.scroll.scroll_to_item(selected + titles);
         cx.notify();
     }
 
@@ -275,7 +299,7 @@ impl Search {
                         action: Action::Commit(found.commit.hash.clone()),
                     });
                     this.results = found.collect();
-                    this.selected = 0;
+                    this.selected = None;
                 }
                 Err(error) => toast_error(&error, window, cx),
             }
@@ -297,14 +321,16 @@ impl Search {
             ..Default::default()
         };
         // Positions in the lower case text are only valid for ASCII.
-        let found = item
-            .label
-            .is_ascii()
-            .then(|| item.label.to_ascii_lowercase().find(query));
-        let found = found.flatten().filter(|_| !query.is_empty());
-        let label = StyledText::new(item.label.clone())
-            .with_highlights(found.map(|start| (start..start + query.len(), marks)));
-        list_row(("result", index), index == self.selected, cx)
+        let lower = match item.label.is_ascii() && !query.is_empty() {
+            true => item.label.to_ascii_lowercase(),
+            false => String::new(),
+        };
+        let found = lower.match_indices(query).filter(|_| !lower.is_empty());
+        let found: Vec<_> = found
+            .map(|(start, found)| (start..start + found.len(), marks))
+            .collect();
+        let label = StyledText::new(item.label.clone()).with_highlights(found);
+        list_row(("result", index), Some(index) == self.selected, cx)
             .flex_none()
             .h(px(44.))
             .px(px(10.))

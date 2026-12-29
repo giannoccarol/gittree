@@ -33,6 +33,48 @@ pub enum LanguageCode {
     Italian,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RefFilter {
+    #[default]
+    All,
+    Branches,
+    Tags,
+    Head,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HistorySort {
+    #[default]
+    Topology,
+    Newest,
+    Oldest,
+    Author,
+    Subject,
+    Hash,
+}
+
+/// What the history of a repository shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryFilters {
+    pub query: String,
+    /// Email of the author, or empty.
+    pub author: String,
+    pub refs: RefFilter,
+    pub sort: HistorySort,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorState {
+    Closed,
+    Open,
+    /// It fills the window.
+    Maximized,
+}
+
 /// An author the user can assign to repositories.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitProfile {
@@ -52,6 +94,7 @@ pub struct RepositoryPreferences {
     pub auto_fetch_interval: Option<u32>,
     pub auto_fetch_remote: Option<String>,
     pub commit_draft: Option<(String, String)>,
+    pub history: HistoryFilters,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117,6 +160,10 @@ pub struct Preferences {
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub inspector_open: bool,
+    /// The inspector fills the window.
+    pub inspector_maximized: bool,
+    /// The list of changed files in the inspector is open.
+    pub inspector_files: bool,
     pub inspector_width: f32,
     /// Of the agent session under the main view.
     pub drawer_height: f32,
@@ -147,6 +194,8 @@ impl Default for Preferences {
             sidebar_open: true,
             sidebar_width: 250.,
             inspector_open: true,
+            inspector_maximized: false,
+            inspector_files: true,
             inspector_width: 340.,
             drawer_height: 280.,
             collapsed: BTreeSet::from(["stashes".to_owned()]),
@@ -210,6 +259,14 @@ impl Preferences {
         Self::update(cx, |this| {
             change(this.repositories.entry(path.to_path_buf()).or_default())
         });
+    }
+
+    pub fn inspector(&self) -> InspectorState {
+        match (self.inspector_open, self.inspector_maximized) {
+            (false, _) => InspectorState::Closed,
+            (true, false) => InspectorState::Open,
+            (true, true) => InspectorState::Maximized,
+        }
     }
 
     pub fn tone(&self, appearance: Appearance) -> &str {

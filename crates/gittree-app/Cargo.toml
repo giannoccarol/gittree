@@ -37,6 +37,7 @@ dirs = "6"
 blocking = "1"
 async-channel = "2"
 sys-locale = "0.3"
+unicode-normalization = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 raw-window-handle = "0.6"

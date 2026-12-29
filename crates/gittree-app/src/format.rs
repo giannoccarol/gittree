@@ -12,6 +12,27 @@ pub fn date_time(seconds: i64) -> String {
     in_zone(seconds, TimeZone::system(), true)
 }
 
+/// With the name of the month, where there is room for it.
+pub fn long_date_time(seconds: i64) -> String {
+    long(seconds, TimeZone::system())
+}
+
+fn long(seconds: i64, zone: TimeZone) -> String {
+    let Ok(timestamp) = Timestamp::from_second(seconds) else {
+        return String::new();
+    };
+    let time = timestamp.to_zoned(zone);
+    if i18n::language() == Language::English {
+        return time.strftime("%b %-d, %Y, %-I:%M %p").to_string();
+    }
+    let months = [
+        "gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic",
+    ];
+    let month = months[usize::from(time.month().unsigned_abs()) - 1];
+    let (day, clock) = (time.strftime("%-d"), time.strftime("%Y, %H:%M"));
+    format!("{day} {month} {clock}")
+}
+
 pub fn date(seconds: i64) -> String {
     in_zone(seconds, TimeZone::system(), false)
 }
@@ -81,6 +102,7 @@ mod tests {
             in_zone(1_700_000_000, TimeZone::UTC, true),
             "11/14/23, 10:13 PM"
         );
+        assert_eq!(long(1_700_000_000, TimeZone::UTC), "Nov 14, 2023, 10:13 PM");
         assert_eq!(split_remote("origin/feature/a"), ("origin", "feature/a"));
         assert_eq!(file_name("src/a/"), "a");
         assert_eq!(short_hash("abc"), "abc");

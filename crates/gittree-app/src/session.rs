@@ -55,6 +55,8 @@ pub enum RemoteAction {
 pub enum SessionEvent {
     /// Another repository is open, or none.
     Opened,
+    /// Another branch is checked out: its history starts at the top.
+    Switched,
     /// Commits or references may have changed. The commit gets selected.
     History {
         select: Option<String>,
@@ -590,6 +592,19 @@ impl Session {
         );
     }
 
+    /// Like `git`, but `then` hears of an error too.
+    pub fn try_git<T: Send + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&Repository) -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        if let Some(repository) = self.repository.clone() {
+            cx.work(window, move || job(&repository), then);
+        }
+    }
+
     /// An operation that ends with a message and a refresh.
     pub fn git_done(
         &mut self,
@@ -605,6 +620,8 @@ impl Session {
         });
     }
 
+    /// Without a message: the branch that turns, and then its name in the
+    /// list, say enough.
     pub fn checkout(
         &mut self,
         kind: BranchKind,
@@ -634,7 +651,7 @@ impl Session {
             }
             if result.is_ok() {
                 Preferences::update(cx, |preferences| preferences.onboarding.branch = true);
-                toast(Tone::Success, t("branchMenu.operationComplete"), window, cx);
+                cx.emit(SessionEvent::Switched);
             }
             this.read(None, true, window, cx);
         });

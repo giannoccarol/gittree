@@ -20,6 +20,8 @@ pub struct DiffRow {
     pub kind: RowKind,
     /// Without the leading `+`, `-` or space.
     pub text: String,
+    /// The line as it is in the file, if it has tabs.
+    pub tabs: Option<String>,
     pub old: Option<u32>,
     pub new: Option<u32>,
     /// Bytes that differ from the line on the other side.
@@ -41,7 +43,8 @@ pub struct DiffFile {
     pub state: FileState,
     pub additions: usize,
     pub deletions: usize,
-    pub mode_change: bool,
+    /// The permissions before and after.
+    pub mode_change: Option<(String, String)>,
     pub rows: Vec<Arc<DiffRow>>,
     /// Identifier of each hunk row, to stage it alone.
     pub hunks: Vec<String>,
@@ -55,7 +58,7 @@ impl DiffFile {
             state: FileState::Modified,
             additions: 0,
             deletions: 0,
-            mode_change: false,
+            mode_change: None,
             rows: Vec::new(),
             hunks: Vec::new(),
         }
@@ -77,6 +80,11 @@ impl DiffFile {
             "uv.lock",
             "go.sum",
             "bun.lock",
+            "bun.lockb",
+            "npm-shrinkwrap.json",
+            "Pipfile.lock",
+            "flake.lock",
+            "packages.lock.json",
         ];
         lock.contains(&name)
             || more.contains(&name)
@@ -133,9 +141,11 @@ impl DiffFile {
             _ => line,
         };
         // The text system has no tab stops.
-        let text = text.trim_end_matches('\r').replace('\t', "    ");
+        let line = text.trim_end_matches('\r');
+        let text = line.replace('\t', "    ");
         self.rows.push(Arc::new(DiffRow {
             kind,
+            tabs: line.contains('\t').then(|| line.to_owned()),
             text,
             old,
             new,
@@ -248,8 +258,12 @@ pub fn parse_patch(patch: &str) -> Vec<DiffFile> {
                 if let Some(path) = unquote(path.trim_end_matches('\t')).strip_prefix("b/") {
                     file.path = path.to_owned();
                 }
-            } else if line.starts_with("new mode ") {
-                file.mode_change = true;
+            } else if let Some(mode) = line.strip_prefix("old mode ") {
+                file.mode_change = Some((mode.to_owned(), String::new()));
+            } else if let Some(mode) = line.strip_prefix("new mode ") {
+                if let Some((_, new)) = &mut file.mode_change {
+                    *new = mode.to_owned();
+                }
             } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
                 file.push(RowKind::Binary, "", &mut counter);
             }

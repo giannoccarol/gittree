@@ -2232,6 +2232,7 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "tempfile",
+ "unicode-normalization",
  "x11rb",
 ]
 

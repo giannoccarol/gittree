@@ -10,12 +10,17 @@ use gpui_component::select::Select;
 use gpui_component::{WindowExt, h_flex, v_flex};
 use std::collections::HashMap;
 
+use super::attempt::{Attempt, Attempts, attempt, waiting};
 use super::{
-    Picker, branch_picker, checkbox, dropdown, field, framed, picker_value, pill, primary,
-    with_height,
+    Disableable, Picker, branch_picker, checkbox, dropdown, field, framed, picker_value, pill,
+    primary, with_height,
 };
 use crate::i18n::t;
 use crate::theme::{ActivePalette, mono};
+use gittree_core::Result;
+use gittree_core::git::Repository;
+use std::rc::Rc;
+use std::sync::Arc;
 
 /// What the user entered, by field name.
 #[derive(Debug, Clone, Default)]
@@ -213,9 +218,31 @@ impl Form {
         cx: &mut App,
         on_submit: impl FnOnce(Values, &mut Window, &mut App) + 'static,
     ) {
+        self.show(Submit::Once(Some(Box::new(on_submit))), window, cx);
+    }
+
+    /// Opens a dialog that waits for `job`, and closes when it succeeded.
+    /// Then `done` is the message, and the commit `select` the chosen one.
+    pub fn attempt(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        select: Option<String>,
+        done: impl Fn(&Values) -> SharedString + 'static,
+        job: impl Fn(&Values, &Repository) -> Result<()> + Send + Sync + 'static,
+    ) {
+        let submit = Submit::Attempt {
+            select,
+            done: Rc::new(done),
+            job: Arc::new(job),
+        };
+        self.show(submit, window, cx);
+    }
+
+    fn show(self, on_submit: Submit, window: &mut Window, cx: &mut App) {
         let (note, action, danger) = (self.note.clone(), self.action.clone(), self.danger);
         let (caption, title) = (self.eyebrow.clone(), self.title.clone());
-        let view = cx.new(|cx| FormView::new(self.fields, Box::new(on_submit), window, cx));
+        let view = cx.new(|cx| FormView::new(self.fields, on_submit, window, cx));
         window.open_dialog(cx, move |dialog, _, cx| {
             let submit = view.clone();
             let ok = view.clone();
@@ -224,6 +251,7 @@ impl Form {
             } else {
                 primary("form-submit", action.clone())
             };
+            let button = button.loading(waiting(cx));
             framed(dialog, 520., caption.clone(), title.clone(), cx)
                 .on_ok(move |_, window, cx| {
                     ok.update(cx, |form, cx| form.submit(window, cx));
@@ -250,6 +278,7 @@ impl Form {
                         .gap(px(8.))
                         .child(
                             pill("form-cancel", t("common.cancel"))
+                                .disabled(waiting(cx))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(button.on_click(move |_, window, cx| {
@@ -276,13 +305,31 @@ enum Control {
     Flag(bool),
 }
 
-type Submit = Box<dyn FnOnce(Values, &mut Window, &mut App)>;
+type OnSubmit = Box<dyn FnOnce(Values, &mut Window, &mut App)>;
+type Done = Rc<dyn Fn(&Values) -> SharedString>;
+type Job = Arc<dyn Fn(&Values, &Repository) -> Result<()> + Send + Sync>;
+
+enum Submit {
+    Once(Option<OnSubmit>),
+    Attempt {
+        select: Option<String>,
+        done: Done,
+        job: Job,
+    },
+}
 
 struct FormView {
     fields: Vec<(&'static str, SharedString, Control)>,
-    on_submit: Option<Submit>,
+    on_submit: Submit,
+    attempt: Attempt,
     missing: bool,
     _subscriptions: Vec<Subscription>,
+}
+
+impl Attempts for FormView {
+    fn attempt(&mut self) -> &mut Attempt {
+        &mut self.attempt
+    }
 }
 
 impl FormView {
@@ -349,7 +396,8 @@ impl FormView {
         }
         Self {
             fields: controls,
-            on_submit: Some(on_submit),
+            on_submit,
+            attempt: Attempt::default(),
             missing: false,
             _subscriptions: subscriptions,
         }
@@ -366,6 +414,7 @@ impl FormView {
             InputEvent::PressEnter { .. } => self.submit(window, cx),
             InputEvent::Change => {
                 self.missing = false;
+                self.attempt.error = None;
                 cx.notify();
             }
             _ => {}
@@ -395,11 +444,21 @@ impl FormView {
             };
             values.0.insert(name, value);
         }
-        if let Some(on_submit) = self.on_submit.take() {
-            window.defer(cx, move |window, cx| {
-                window.close_dialog(cx);
-                on_submit(values, window, cx);
-            });
+        match &mut self.on_submit {
+            Submit::Once(on_submit) => {
+                if let Some(on_submit) = on_submit.take() {
+                    window.defer(cx, move |window, cx| {
+                        window.close_dialog(cx);
+                        on_submit(values, window, cx);
+                    });
+                }
+            }
+            Submit::Attempt { select, done, job } => {
+                let (select, done, job) = (select.clone(), done(&values), job.clone());
+                attempt(self, done, select, window, cx, move |repository| {
+                    job(&values, repository)
+                });
+            }
         }
     }
 
@@ -462,6 +521,10 @@ impl Render for FormView {
                 };
                 field(label.clone(), control, cx).into_any_element()
             });
-        v_flex().gap(px(14.)).children(fields.collect::<Vec<_>>())
+        let fields: Vec<_> = fields.collect();
+        v_flex()
+            .gap(px(14.))
+            .children(fields)
+            .children(self.attempt.problem(cx))
     }
 }
