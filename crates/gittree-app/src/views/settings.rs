@@ -7,8 +7,9 @@ use gittree_services::ai::{AiProvider, AiSettings, LanguageChoice};
 use gittree_services::updates::UpdateStatus;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, DragMoveEvent, Entity, FontWeight, Global, Pixels, SharedString,
-    Size, Window, div, px, relative, size,
+    AnyElement, App, Context, Div, DragMoveEvent, Entity, Focusable, FontWeight, Global, Hsla,
+    Pixels, SharedString, Size, StatefulInteractiveElement, Styled, Window, black, div, point, px,
+    rgb, size, white,
 };
 use gpui_component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_component::scroll::ScrollableElement;
@@ -22,11 +23,15 @@ use crate::i18n::t;
 use crate::preferences::{Appearance, GitProfile, Preferences, keep_author};
 use crate::services::Services;
 use crate::session::{Session, SessionEvent};
-use crate::theme::{self, ActivePalette, RADIUS, mono};
+use crate::theme::{
+    self, ActivePalette, FONT_BUTTON, Height, RADIUS, RADIUS_COVER, RADIUS_PANEL, RADIUS_SMALL,
+    mono,
+};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Question, Tone, badge, dropdown, eyebrow, heading, icon_button, primary,
-    reachable, small_pill, switch, toast, toast_error, with_height,
+    Button, Disableable, Form, GRIP_CENTER, Grip, Question, Tone, badge, dialog_frame, eyebrow,
+    field_dropdown, grip, icon_button, page_head, pill, primary, reachable, ring, ringed,
+    small_pill, switch, text_field, toast, toast_error, topic,
 };
 use crate::work::Work;
 
@@ -106,14 +111,8 @@ impl Default for LastTime {
     }
 }
 
-/// Dragged from the corner of the dialog.
-struct ResizeCorner;
-
-impl Render for ResizeCorner {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
+/// The corner of the dialog.
+const CORNER: &str = "resize-settings";
 
 /// The room around a dialog.
 const MARGIN: Pixels = px(48.);
@@ -124,6 +123,8 @@ struct Settings {
     /// No repository is open: there is only the page about GitTree.
     about_only: bool,
     size: Size<Pixels>,
+    /// Too narrow for a name and its control in the same row.
+    narrow: bool,
     author: Option<Author>,
     agents: Option<Vec<AgentInfo>>,
     git_warning: Option<SharedString>,
@@ -181,14 +182,8 @@ pub fn open(page: Option<&'static str>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| Settings::new(page, window, cx));
     window.open_dialog(cx, move |dialog, window, cx| {
         let size = view.read(cx).fitting(window);
-        dialog
-            .w(size.width)
+        dialog_frame(dialog, size.width.as_f32(), cx)
             .h(size.height)
-            .p_0()
-            .centered()
-            .rounded(px(20.))
-            .close_button(false)
-            .on_ok(|_, _, _| false)
             .child(view.clone())
     });
 }
@@ -269,6 +264,7 @@ impl Settings {
             page,
             about_only,
             size: wanted,
+            narrow: false,
             author: None,
             agents: None,
             git_warning: None,
@@ -326,19 +322,18 @@ impl Settings {
         )
     }
 
-    fn resize(
-        &mut self,
-        event: &DragMoveEvent<ResizeCorner>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn resize(&mut self, event: &DragMoveEvent<Grip>, window: &mut Window, cx: &mut Context<Self>) {
+        if event.drag(cx).0 != CORNER {
+            return;
+        }
         let room = window.viewport_size();
         let smallest = match self.about_only {
             true => size(px(520.), px(380.)),
             false => size(px(560.), px(420.)),
         };
         // The dialog stays in the middle, so it grows on both sides.
-        let from_center = event.event.position - (room / 2.).into();
+        let held = point(px(GRIP_CENTER), px(GRIP_CENTER));
+        let from_center = event.event.position + held - (room / 2.).into();
         let fit = |wanted: Pixels, smallest: Pixels, room: Pixels| {
             wanted.max(smallest).min(room - MARGIN)
         };
@@ -363,6 +358,7 @@ impl Settings {
                     .gap(px(12.))
                     .rounded(RADIUS)
                     .cursor_pointer()
+                    .font_family(FONT_BUTTON)
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if selected {
@@ -370,15 +366,26 @@ impl Settings {
                     } else {
                         p.text_secondary
                     })
-                    .when(selected, |this| this.bg(p.surface_primary).shadow_xs())
-                    .when(!selected, |this| {
-                        this.hover(move |style| style.bg(p.surface_hover))
+                    .when(selected, |this| {
+                        this.bg(p.surface_primary).shadow(p.shadow(Height::Low))
                     })
-                    .child(icon(name).size(px(17.)).text_color(if selected {
-                        p.text_link
-                    } else {
-                        p.text_tertiary
-                    }))
+                    .when(!selected, |this| {
+                        this.hover(move |style| {
+                            style.bg(p.surface_hover).text_color(p.text_primary)
+                        })
+                    })
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .w(px(20.))
+                            .justify_center()
+                            .text_color(if selected {
+                                p.text_link
+                            } else {
+                                p.text_tertiary
+                            })
+                            .child(icon(name).size(px(16.))),
+                    )
                     .child(div().truncate().child(t(label)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.page = page;
@@ -392,9 +399,9 @@ impl Settings {
                 .when(index == PAGES.len() - 1, |this| this.mt_auto())
                 .child(
                     eyebrow(t(title).to_uppercase(), cx)
-                        .text_size(px(9.5))
+                        .line_height(px(14.))
                         .px(px(12.))
-                        .py(px(4.)),
+                        .pb(px(4.)),
                 )
                 .children(pages.collect::<Vec<_>>())
         });
@@ -402,12 +409,13 @@ impl Settings {
         v_flex()
             .id("settings-navigation")
             .flex_none()
-            .w(px(225.))
+            .w(px(224.))
             .h_full()
             .overflow_y_scroll()
-            .p(px(12.))
-            .gap(px(16.))
-            .rounded_bl(px(19.))
+            .px(px(12.))
+            .py(px(20.))
+            .gap(px(20.))
+            .rounded_bl(RADIUS_COVER - px(1.))
             .bg(p.surface_secondary)
             .border_r_1()
             .border_color(p.border_subtle)
@@ -425,38 +433,37 @@ impl Settings {
         ];
         let themes = themes.map(|(appearance, label)| {
             let selected = appearance == current;
-            let sample = theme::Palette::new(appearance, Preferences::get(cx).tone(appearance));
+            let (bar, edge) = match appearance {
+                Appearance::Light => (rgb(0x00e9_eef5), black().opacity(0.05)),
+                Appearance::Dark => (rgb(0x001e_1e21), white().opacity(0.03)),
+            };
             reachable(v_flex().id(label), cx)
                 .flex_1()
                 .p(px(12.))
                 .gap(px(8.))
                 .items_center()
-                .rounded(px(16.))
+                .rounded(RADIUS_PANEL)
                 .border_1()
-                .border_color(if selected {
-                    p.border_focus
-                } else {
-                    p.border_default
-                })
-                .when(selected, |this| this.bg(p.surface_primary).shadow_xs())
-                .cursor_pointer()
-                .hover(move |style| style.border_color(p.border_focus))
+                .bg(p.surface_primary)
+                .font_family(FONT_BUTTON)
+                .map(|this| chosen(this, selected, p.border_default, cx))
                 .child(
                     h_flex()
                         .w_full()
                         .h(px(88.))
                         .p(px(6.))
                         .gap(px(6.))
-                        .rounded(px(10.))
+                        .rounded(RADIUS)
                         .border_1()
-                        .border_color(sample.border_default)
-                        .bg(sample.surface_primary)
+                        .border_color(p.border_default)
                         .child(
                             div()
                                 .w(px(26.))
                                 .h_full()
                                 .rounded(px(6.))
-                                .bg(sample.surface_tertiary),
+                                .border_1()
+                                .border_color(edge)
+                                .bg(bar),
                         )
                         .child(
                             div()
@@ -464,8 +471,8 @@ impl Settings {
                                 .h_full()
                                 .rounded(px(6.))
                                 .border_1()
-                                .border_color(sample.border_subtle)
-                                .bg(sample.surface_secondary),
+                                .border_color(p.border_default)
+                                .bg(p.surface_secondary),
                         ),
                 )
                 .child(
@@ -484,18 +491,22 @@ impl Settings {
             (Appearance::Dark, "settings.tonesDark"),
         ];
         let tones = tones.map(|(appearance, label)| {
-            let chosen = Preferences::get(cx).tone(appearance).to_owned();
+            let current = Preferences::get(cx).tone(appearance).to_owned();
+            let edge = match appearance {
+                Appearance::Light => black().opacity(0.12),
+                Appearance::Dark => white().opacity(0.16),
+            };
             let swatches = theme::tones(appearance).map(|(name, colors)| {
-                let selected = name == chosen;
+                let selected = name == current;
                 let mut shown = name.to_owned();
                 shown[..1].make_ascii_uppercase();
                 let samples = colors.map(|color| {
                     div()
                         .flex_1()
                         .h(px(26.))
-                        .rounded(px(5.))
+                        .rounded(px(4.))
                         .border_1()
-                        .border_color(p.border_subtle)
+                        .border_color(edge)
                         .bg(color)
                 });
                 reachable(v_flex().id(name), cx)
@@ -505,17 +516,24 @@ impl Settings {
                     .items_center()
                     .rounded(RADIUS)
                     .border_1()
-                    .border_color(if selected {
-                        p.border_focus
-                    } else {
-                        p.border_default
-                    })
-                    .cursor_pointer()
-                    .hover(move |style| style.border_color(p.border_focus))
-                    .child(h_flex().w_full().gap(px(3.)).children(samples))
+                    .bg(p.surface_primary)
+                    .font_family(FONT_BUTTON)
+                    .map(|this| chosen(this, selected, p.border_subtle, cx))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .p(px(3.))
+                            .gap(px(3.))
+                            .rounded(RADIUS_SMALL)
+                            .border_1()
+                            .border_color(p.border_subtle)
+                            .bg(p.surface_secondary)
+                            .children(samples),
+                    )
                     .child(
                         div()
                             .text_size(px(10.))
+                            .when(selected, |this| this.font_weight(FontWeight::MEDIUM))
                             .text_color(if selected {
                                 p.text_primary
                             } else {
@@ -536,7 +554,11 @@ impl Settings {
             });
             v_flex()
                 .gap(px(8.))
-                .child(eyebrow(t(label).to_uppercase(), cx).font_weight(FontWeight::MEDIUM))
+                .child(
+                    eyebrow(t(label).to_uppercase(), cx)
+                        .text_size(px(11.))
+                        .line_height(px(15.95)),
+                )
                 .child(
                     h_flex()
                         .flex_wrap()
@@ -586,7 +608,7 @@ impl Settings {
                     });
                     cx.refresh_windows();
                 });
-                setting(t(label), t(detail), toggle, cx).into_any_element()
+                self.setting(t(label), t(detail), toggle, cx)
             });
         group(rows.collect(), cx)
     }
@@ -610,32 +632,44 @@ impl Settings {
         let column = |name: &'static str, title: &str, rows: &[(&str, &str, &str)]| {
             let rows = rows.iter().map(|&(label, help, keys)| {
                 h_flex()
+                    .min_h(px(56.))
                     .px(px(16.))
-                    .py(px(10.))
+                    .py(px(12.))
                     .gap(px(12.))
                     .border_t_1()
                     .border_color(p.border_subtle)
-                    .child(copy(t(label), t(help), cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .child(div().font_weight(FontWeight::BOLD).child(t(label)))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(p.text_tertiary)
+                                    .child(t(help)),
+                            ),
+                    )
                     .child(key_hint(shortcut(keys), cx))
             });
             v_flex()
                 .flex_1()
                 .min_w(px(260.))
-                .rounded(px(16.))
+                .rounded(RADIUS_PANEL)
                 .border_1()
                 .border_color(p.border_subtle)
-                .overflow_hidden()
                 .child(
                     h_flex()
-                        .h(px(44.))
+                        .h(px(43.))
                         .px(px(16.))
                         .gap(px(8.))
                         // The corners of the box do not cut what is in it.
-                        .rounded_t(px(15.))
+                        .rounded_t(RADIUS_PANEL - px(1.))
                         .bg(p.surface_secondary)
                         .text_size(px(12.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(icon(name).size(px(15.)).text_color(p.text_link))
+                        .child(icon(name).size(px(16.)).text_color(p.text_link))
                         .child(t(title)),
                 )
                 .children(rows.collect::<Vec<_>>())
@@ -653,8 +687,9 @@ impl Settings {
             .child(
                 icon("info")
                     .flex_none()
-                    .size(px(15.))
-                    .text_color(p.text_link),
+                    .mt(px(2.))
+                    .size(px(12.))
+                    .text_color(p.info),
             )
             .child(div().min_w_0().child(t("settings.shortcutsGuide")));
         let columns = h_flex()
@@ -701,25 +736,31 @@ impl Settings {
             .unwrap_or_default();
         let choices = [1, 5, 10, 15, 30, 60];
         let choices = choices
-            .map(|minutes| (minutes, tr!("settings.minutes", count = minutes)))
+            .map(|minutes| (minutes, tr!("settings.minutes", count = minutes), None))
             .to_vec();
         let options = remotes
             .iter()
-            .map(|name| (name.clone(), name.clone().into()))
+            .map(|name| (name.clone(), name.clone().into(), None))
             .collect();
         let (for_switch, for_time) = (path.clone(), path.clone());
-        let label = |key: &str| {
-            div()
+        let interval = |key: &str| {
+            h_flex()
                 .flex_none()
+                .gap(px(8.))
                 .text_size(px(11.))
                 .text_color(p.text_tertiary)
                 .child(t(key))
         };
+        // As wide as the longest name, like the choice of 1.x.
+        let longest = remotes.iter().map(|name| name.chars().count()).max();
+        let width = (46. + 7.2 * longest.unwrap_or(0) as f32).min(180.);
+        let shape = (36., px(18.), 13.33);
         h_flex()
-            .flex_wrap()
-            .p(px(16.))
-            .gap(px(12.))
-            .rounded(px(16.))
+            .when(self.narrow, |this| this.flex_wrap())
+            .px(px(20.))
+            .py(px(16.))
+            .gap(px(16.))
+            .rounded(RADIUS_PANEL)
             .border_1()
             .border_color(p.border_subtle)
             .bg(p.surface_secondary)
@@ -741,28 +782,33 @@ impl Settings {
                     t("settings.projectFetchDetail"),
                     cx,
                 )
+                .flex_1()
                 .min_w(px(160.)),
             )
-            .child(label("settings.every"))
-            .child(div().w(px(124.)).child(dropdown(
-                "fetch-every",
-                choices,
-                &every,
-                move |minutes, _, cx| {
-                    Preferences::update_repository(&for_time, cx, |repository| {
-                        repository.auto_fetch_interval = Some(minutes);
-                        if repository.auto_fetch.is_some() {
-                            repository.auto_fetch = Some(minutes);
-                        }
-                        repository.plan_fetch();
-                    });
-                    cx.refresh_windows();
-                },
-            )))
+            .child(
+                interval("settings.every").child(div().w(px(111.5)).child(field_dropdown(
+                    "fetch-every",
+                    shape,
+                    choices,
+                    &every,
+                    move |minutes, _, cx| {
+                        Preferences::update_repository(&for_time, cx, |repository| {
+                            repository.auto_fetch_interval = Some(minutes);
+                            if repository.auto_fetch.is_some() {
+                                repository.auto_fetch = Some(minutes);
+                            }
+                            repository.plan_fetch();
+                        });
+                        cx.refresh_windows();
+                    },
+                    cx,
+                ))),
+            )
             .when(!remotes.is_empty(), |this| {
-                this.child(label("settings.remote"))
-                    .child(div().w(px(110.)).child(dropdown(
+                this.child(interval("settings.remote").child(div().w(px(width)).child(
+                    field_dropdown(
                         "fetch-remote",
+                        shape,
                         options,
                         &remote,
                         move |remote, _, cx| {
@@ -772,7 +818,9 @@ impl Settings {
                             });
                             cx.refresh_windows();
                         },
-                    )))
+                        cx,
+                    ),
+                )))
             })
             .into_any_element()
     }
@@ -810,7 +858,7 @@ impl Settings {
         });
     }
 
-    fn remotes(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn remotes(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = *cx.palette();
         let session = self.session.read(cx);
         if session.repository.is_none() {
@@ -827,78 +875,127 @@ impl Settings {
             let (renamed, moved, removed) = (name.clone(), name.clone(), name.clone());
             let shown = SharedString::from(url.clone());
             h_flex()
+                .min_h(px(60.))
                 .px(px(16.))
                 .py(px(12.))
                 .gap(px(12.))
-                .child(icon("cloud").size(px(18.)).text_color(p.text_tertiary))
-                .child(copy(name.into(), shown, cx))
+                .rounded(RADIUS)
+                .border_1()
+                .border_color(p.border_subtle)
+                .bg(p.surface_secondary)
                 .child(
-                    icon_button(
-                        ("rename-remote", index),
-                        "pencil-simple",
-                        t("settings.renameRemote"),
-                    )
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        let (this, old) = (cx.weak_entity(), renamed.clone());
-                        Form::new(t("settings.renameRemote"))
-                            .prompt()
-                            .text("name", t("settings.remoteName"), old.clone())
-                            .open(window, cx, move |values, window, cx| {
-                                let name = values.text("name");
-                                let done = tr!("settings.remoteRenamed", remote = name);
-                                let _ = this.update(cx, |this, cx| {
-                                    this.change_remotes(done, window, cx, move |repository| {
-                                        repository.rename_remote(&old, &name)
-                                    });
-                                });
-                            });
-                    })),
+                    icon("cloud")
+                        .flex_none()
+                        .size(px(16.))
+                        .text_color(p.text_tertiary),
                 )
                 .child(
-                    icon_button(
-                        ("move-remote", index),
-                        "link",
-                        t("settings.changeRemoteUrl"),
-                    )
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        let (this, name) = (cx.weak_entity(), moved.clone());
-                        Form::new(t("settings.changeRemoteUrl"))
-                            .prompt()
-                            .eyebrow(name.clone())
-                            .text("url", t("settings.remoteUrl"), url.clone())
-                            .open(window, cx, move |values, window, cx| {
-                                let done = tr!("settings.remoteUrlChanged", remote = name);
-                                let _ = this.update(cx, |this, cx| {
-                                    this.change_remotes(done, window, cx, move |repository| {
-                                        repository.set_remote_url(&name, &values.text("url"))
-                                    });
-                                });
-                            });
-                    })),
+                    who(name.into(), shown, cx)
+                        .gap(px(2.))
+                        .font_family(mono(cx)),
                 )
                 .child(
-                    icon_button(
-                        ("remove-remote", index),
-                        "trash",
-                        t("settings.removeRemote"),
-                    )
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        let (this, name) = (cx.weak_entity(), removed.clone());
-                        Question {
-                            title: t("settings.removeRemoteTitle"),
-                            message: tr!("settings.removeRemoteConfirm", remote = name),
-                            action: t("settings.removeRemote"),
-                            danger: true,
-                        }
-                        .ask(window, cx, move |window, cx| {
-                            let done = tr!("settings.remoteRemoved", remote = name);
-                            let _ = this.update(cx, |this, cx| {
-                                this.change_remotes(done, window, cx, move |repository| {
-                                    repository.remove_remote(&name)
-                                });
-                            });
-                        });
-                    })),
+                    h_flex()
+                        .flex_none()
+                        .gap(px(4.))
+                        .child(
+                            icon_pill(
+                                ("rename-remote", index),
+                                "pencil-simple",
+                                t("settings.renameRemote"),
+                            )
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
+                                    let (this, old) = (cx.weak_entity(), renamed.clone());
+                                    Form::new(t("settings.renameRemote"))
+                                        .prompt()
+                                        .text("name", t("settings.remoteName"), old.clone())
+                                        .open(window, cx, move |values, window, cx| {
+                                            let name = values.text("name");
+                                            let done = tr!("settings.remoteRenamed", remote = name);
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.change_remotes(
+                                                    done,
+                                                    window,
+                                                    cx,
+                                                    move |repository| {
+                                                        repository.rename_remote(&old, &name)
+                                                    },
+                                                );
+                                            });
+                                        });
+                                },
+                            )),
+                        )
+                        .child(
+                            icon_pill(
+                                ("move-remote", index),
+                                "link",
+                                t("settings.changeRemoteUrl"),
+                            )
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
+                                    let (this, name) = (cx.weak_entity(), moved.clone());
+                                    Form::new(t("settings.changeRemoteUrl"))
+                                        .prompt()
+                                        .eyebrow(name.clone())
+                                        .text("url", t("settings.remoteUrl"), url.clone())
+                                        .open(window, cx, move |values, window, cx| {
+                                            let done =
+                                                tr!("settings.remoteUrlChanged", remote = name);
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.change_remotes(
+                                                    done,
+                                                    window,
+                                                    cx,
+                                                    move |repository| {
+                                                        repository.set_remote_url(
+                                                            &name,
+                                                            &values.text("url"),
+                                                        )
+                                                    },
+                                                );
+                                            });
+                                        });
+                                },
+                            )),
+                        )
+                        .child(
+                            icon_pill(
+                                ("remove-remote", index),
+                                "trash",
+                                t("settings.removeRemote"),
+                            )
+                            .discards()
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
+                                    let (this, name) = (cx.weak_entity(), removed.clone());
+                                    Question {
+                                        title: t("settings.removeRemoteTitle"),
+                                        message: tr!("settings.removeRemoteConfirm", remote = name),
+                                        action: t("settings.removeRemote"),
+                                        danger: true,
+                                    }
+                                    .ask(
+                                        window,
+                                        cx,
+                                        move |window, cx| {
+                                            let done = tr!("settings.remoteRemoved", remote = name);
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.change_remotes(
+                                                    done,
+                                                    window,
+                                                    cx,
+                                                    move |repository| {
+                                                        repository.remove_remote(&name)
+                                                    },
+                                                );
+                                            });
+                                        },
+                                    );
+                                },
+                            )),
+                        ),
                 )
                 .into_any_element()
         });
@@ -906,7 +1003,7 @@ impl Settings {
         let list = if rows.is_empty() {
             nothing(t("settings.noRemotes"), cx)
         } else {
-            group(rows, cx)
+            v_flex().gap(px(8.)).children(rows).into_any_element()
         };
         v_flex()
             .gap(px(20.))
@@ -914,22 +1011,13 @@ impl Settings {
             .child(
                 footer(cx).child(
                     h_flex()
-                        .flex_wrap()
+                        .when(self.narrow, |this| this.flex_wrap())
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(168.))
-                                .child(entry(&self.remote[0], cx)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(160.))
-                                .child(entry(&self.remote[1], cx)),
-                        )
+                        .child(self.column(&self.remote[0], 1., window, cx))
+                        .child(self.column(&self.remote[1], 2., window, cx))
                         .child(
                             primary("add-remote", t("settings.addRemote"))
+                                .h(px(36.))
                                 .icon(icon("plus"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.add_remote(window, cx)),
@@ -981,7 +1069,7 @@ impl Settings {
         });
     }
 
-    fn accounts(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn accounts(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = *cx.palette();
         let author = self.author.clone();
         let is_author = |profile: &GitProfile| {
@@ -1003,17 +1091,16 @@ impl Settings {
             let applied = profile.clone();
             let detected = profile.detected;
             h_flex()
-                .flex_wrap()
-                .p(px(16.))
+                .when(self.narrow, |this| this.flex_wrap())
+                .min_h(px(64.))
+                .px(px(16.))
+                .py(px(12.))
                 .gap(px(12.))
-                .rounded(px(16.))
-                .border_1()
-                .border_color(p.border_subtle)
-                .bg(p.surface_secondary)
+                .when(assigned, |this| this.bg(p.surface_secondary))
                 .child(
                     h_flex()
                         .flex_none()
-                        .size(px(34.))
+                        .size(px(36.))
                         .justify_center()
                         .rounded_full()
                         .bg(p.primary_soft)
@@ -1021,14 +1108,11 @@ impl Settings {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(letter),
                 )
-                .child(
-                    copy(
-                        profile.label.into(),
-                        format!("{} · {}", profile.name, profile.email).into(),
-                        cx,
-                    )
-                    .min_w(px(160.)),
-                )
+                .child(who(
+                    profile.label.into(),
+                    format!("{} · {}", profile.name, profile.email).into(),
+                    cx,
+                ))
                 .when(detected, |this| {
                     this.child(badge(t("settings.detected"), Tone::Info, cx))
                 })
@@ -1050,6 +1134,7 @@ impl Settings {
                             "trash",
                             t("settings.deleteProfile"),
                         )
+                        .h(px(30.))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             Preferences::update(cx, |preferences| {
                                 if place < preferences.profiles.len() {
@@ -1060,45 +1145,49 @@ impl Settings {
                         })),
                     )
                 })
-                .into_any_element()
         });
         let rows: Vec<_> = rows.collect();
-        let inputs = self
-            .profile
-            .iter()
-            .map(|input| div().flex_1().min_w(px(140.)).child(entry(input, cx)));
+        let inputs = self.profile.iter().zip([0.8, 1., 1.2]);
+        let inputs = inputs.map(|(input, share)| self.column(input, share, window, cx));
         v_flex()
-            .gap(px(12.))
-            .map(|this| match rows.is_empty() {
-                true => this.child(nothing(t("settings.noProfiles"), cx)),
-                false => this.children(rows),
+            .gap(px(20.))
+            .child(match rows.is_empty() {
+                true => nothing(t("settings.noProfiles"), cx),
+                false => group(rows, cx),
             })
             .child(
                 footer(cx)
                     .gap(px(16.))
                     .child(
-                        h_flex().flex_wrap().gap(px(8.)).children(inputs).child(
-                            primary("add-profile", t("settings.addProfile"))
-                                .icon(icon("plus"))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.add_profile(window, cx)),
-                                ),
-                        ),
+                        h_flex()
+                            .when(self.narrow, |this| this.flex_wrap())
+                            .gap(px(8.))
+                            .children(inputs)
+                            .child(
+                                primary("add-profile", t("settings.addProfile"))
+                                    .h(px(36.))
+                                    .icon(icon("plus"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.add_profile(window, cx)
+                                    })),
+                            ),
                     )
                     .child(
                         h_flex()
                             .pt(px(16.))
-                            .gap(px(12.))
+                            .gap(px(16.))
                             .border_t_1()
                             .border_color(p.border_subtle)
-                            .child(copy(
-                                t("settings.credentialsTitle"),
-                                t("settings.credentialsHelp"),
-                                cx,
-                            ))
                             .child(
-                                small_pill("reset-vault", t("settings.resetVault"))
-                                    .h(px(32.))
+                                copy(
+                                    t("settings.credentialsTitle"),
+                                    t("settings.credentialsHelp"),
+                                    cx,
+                                )
+                                .flex_1(),
+                            )
+                            .child(
+                                pill("reset-vault", t("settings.resetVault"))
                                     .icon(icon("key"))
                                     .on_click(|_, window, cx| reset_credentials(window, cx)),
                             ),
@@ -1133,7 +1222,19 @@ impl Settings {
         }
     }
 
-    fn agents(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn step_limit(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let service = Services::get(cx).agents.clone();
+        let wanted = service.settings().max_concurrent.saturating_add_signed(by);
+        let wanted = wanted.clamp(1, 32);
+        if let Err(error) = service.set_concurrency(wanted) {
+            return toast_error(&error, window, cx);
+        }
+        self.limit.update(cx, |limit, cx| {
+            limit.set_value(wanted.to_string(), window, cx);
+        });
+    }
+
+    fn agents(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let service = Services::get(cx).agents.clone();
         let settings = service.settings();
         let on = settings.agents_enabled;
@@ -1162,39 +1263,68 @@ impl Settings {
                 });
             },
         ));
-        let concurrency = div().flex_none().w(px(124.)).child(
-            NumberInput::new(&self.limit)
-                .accessibility_label(t("agents.concurrency"))
-                .h(px(34.))
-                .rounded_full()
-                .bg(cx.palette().surface_input),
-        );
+        let p = *cx.palette();
+        let handle = self.limit.focus_handle(cx);
+        let field = NumberInput::new(&self.limit)
+            .stepper(false)
+            .accessibility_label(t("agents.concurrency"))
+            .h(px(36.))
+            .px(px(12.))
+            .rounded_full()
+            .border_color(p.border_default)
+            .bg(p.surface_input)
+            .font_family(FONT_BUTTON)
+            .text_size(px(13.));
+        let step = |name: &'static str, sign: &'static str, by: isize| {
+            div()
+                .id(name)
+                .flex_1()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .child(icon(sign).size(px(9.)))
+                .on_click(cx.listener(move |this, _, window, cx| this.step_limit(by, window, cx)))
+        };
+        // They are only there under the pointer.
+        let steps = v_flex()
+            .absolute()
+            .right(px(10.))
+            .top(px(6.))
+            .bottom(px(6.))
+            .w(px(14.))
+            .invisible()
+            .group_hover("limit", |style| style.visible())
+            .child(step("limit-more", "caret-up", 1))
+            .child(step("limit-less", "caret-down", -1));
+        let concurrency = ringed(field, px(18.), &handle, window, cx)
+            .flex_none()
+            .w(px(76.))
+            .group("limit")
+            .child(steps);
         let mut rows = vec![
-            setting(
+            self.setting(
                 t("agents.featureEnabled"),
                 t("agents.featureEnabledHelp"),
                 enable,
                 cx,
-            )
-            .into_any_element(),
-            setting(t("agents.worktreeRoot"), root, choose, cx).into_any_element(),
-            setting(
+            ),
+            self.setting(t("agents.worktreeRoot"), root, choose, cx),
+            self.setting(
                 t("agents.concurrency"),
                 t("agents.concurrencyHelp"),
                 concurrency,
                 cx,
-            )
-            .into_any_element(),
+            ),
         ];
         let Some(found) = &self.agents else {
             rows.push(
-                crate::ui::loading(t("common.loading"), cx)
+                div()
                     .h(px(64.))
-                    .into_any_element(),
+                    .child(crate::ui::loading(t("common.loading"), cx)),
             );
             return group(rows, cx);
         };
-        rows.extend(found.iter().map(|agent| {
+        rows.extend(found.iter().enumerate().map(|(index, agent)| {
             let kind = agent.kind;
             let on = settings.enabled_adapters.contains(&kind);
             let service = service.clone();
@@ -1203,9 +1333,9 @@ impl Settings {
                 (true, true) => t("agents.detected"),
                 (true, false) => agent.version.clone().into(),
             };
-            let (state, tone) = match agent.available {
-                true => (t("agents.detected"), Tone::Success),
-                false => (t("agents.unavailable"), Tone::Neutral),
+            let (state, back, text) = match agent.available {
+                true => (t("agents.detected"), p.success_soft, p.success_text),
+                false => (t("agents.unavailable"), p.error_soft, p.error_text),
             };
             let toggle = switch(kind.label(), on, kind.label().into(), cx).on_click(cx.listener(
                 move |_, _, _, cx| {
@@ -1220,12 +1350,21 @@ impl Settings {
                     cx.notify();
                 },
             ));
-            let control = h_flex()
+            let state = div()
                 .flex_none()
-                .gap(px(16.))
-                .child(badge(state, tone, cx))
-                .child(toggle);
-            setting(kind.label().into(), detail, control, cx).into_any_element()
+                .px(px(8.))
+                .py(px(4.))
+                .rounded_full()
+                .bg(back)
+                .text_size(px(11.))
+                .text_color(text)
+                .font_weight(FontWeight::MEDIUM)
+                .child(state);
+            // Between the name and the switch, not next to one of them.
+            self.setting(kind.label().into(), detail, state, cx)
+                .child(toggle)
+                // 1.x had one more line over the agents.
+                .when(index == 0, |this| this.min_h(px(65.)))
         }));
         group(rows, cx)
     }
@@ -1298,7 +1437,7 @@ impl Settings {
         );
     }
 
-    fn ai(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn ai(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let p = *cx.palette();
         let provider = self.provider;
         let status = match (provider, &self.agents) {
@@ -1315,19 +1454,26 @@ impl Settings {
             _ => SharedString::default(),
         };
         let providers = vec![
-            (AiProvider::OpenCode, t("ai.providerOpencode")),
-            (AiProvider::OpenAi, t("ai.providerOpenai")),
-            (AiProvider::Anthropic, t("ai.providerAnthropic")),
+            (AiProvider::OpenCode, t("ai.providerOpencode"), None),
+            (AiProvider::OpenAi, t("ai.providerOpenai"), None),
+            (AiProvider::Anthropic, t("ai.providerAnthropic"), None),
         ];
         let languages = vec![
-            (LanguageChoice::Auto, t("ai.languageAuto")),
-            (LanguageChoice::En, t("ai.languageEn")),
-            (LanguageChoice::It, t("ai.languageIt")),
+            (LanguageChoice::Auto, t("ai.languageAuto"), None),
+            (LanguageChoice::En, t("ai.languageEn"), None),
+            (LanguageChoice::It, t("ai.languageIt"), None),
         ];
         let (for_provider, for_language) = (cx.weak_entity(), cx.weak_entity());
-        let wide = |control: AnyElement| div().flex_none().w(px(340.)).max_w_full().child(control);
-        let provider_choice = dropdown(
+        // A choice takes the room that its name leaves.
+        let choice = |control: AnyElement| div().w_full().min_w(px(240.)).child(control);
+        let field = |state: &Entity<InputState>, cx: &App| {
+            let input = entry(state, 34.8, window, cx).rounded(RADIUS);
+            ringed(input, RADIUS, &state.focus_handle(cx), window, cx)
+        };
+        let shape = (35., RADIUS, 13.);
+        let provider_choice = field_dropdown(
             "ai-provider",
+            shape,
             providers,
             &provider,
             move |provider, _, cx| {
@@ -1337,9 +1483,11 @@ impl Settings {
                     cx.notify();
                 });
             },
+            cx,
         );
-        let language_choice = dropdown(
+        let language_choice = field_dropdown(
             "ai-language",
+            shape,
             languages,
             &self.language,
             move |language, _, cx| {
@@ -1348,26 +1496,27 @@ impl Settings {
                     cx.notify();
                 });
             },
+            cx,
         );
         let model_help = match provider {
             AiProvider::OpenCode => t("ai.modelOpencodeHelp"),
             _ => t("ai.modelHelp"),
         };
-        let mut rows = vec![
-            setting(
-                t("ai.provider"),
-                status,
-                wide(provider_choice.into_any_element()),
-                cx,
-            )
-            .into_any_element(),
-        ];
+        let mut rows = vec![self.setting(
+            t("ai.provider"),
+            status,
+            choice(provider_choice.into_any_element()),
+            cx,
+        )];
         if provider == AiProvider::OpenAi {
-            let input = wide(entry(&self.base_url, cx).into_any_element());
-            rows.push(setting(t("ai.baseUrl"), t("ai.baseUrlHelp"), input, cx).into_any_element());
+            let input = field(&self.base_url, cx)
+                .flex_none()
+                .w(px(340.))
+                .max_w_full();
+            rows.push(self.setting(t("ai.baseUrl"), t("ai.baseUrlHelp"), input, cx));
         }
-        let input = wide(entry(&self.model, cx).into_any_element());
-        rows.push(setting(t("ai.model"), model_help, input, cx).into_any_element());
+        let input = field(&self.model, cx).flex_none().w(px(340.)).max_w_full();
+        rows.push(self.setting(t("ai.model"), model_help, input, cx));
         if provider != AiProvider::OpenCode {
             let state = if self.has_key {
                 "ai.apiKeySaved"
@@ -1379,7 +1528,7 @@ impl Settings {
                 .max_w_full()
                 .flex_wrap()
                 .gap(px(8.))
-                .child(div().w(px(200.)).child(entry(&self.key, cx)))
+                .child(field(&self.key, cx).w(px(178.5)))
                 .child(
                     small_pill("save-key", t("ai.apiKeySave")).on_click(cx.listener(
                         |this, _, window, cx| {
@@ -1395,18 +1544,18 @@ impl Settings {
                             cx.listener(|this, _, window, cx| this.change_key(None, window, cx)),
                         ),
                 );
-            rows.push(setting(t("ai.apiKey"), t(state), controls, cx).into_any_element());
+            rows.push(self.setting(t("ai.apiKey"), t(state), controls, cx));
         }
-        let language = wide(language_choice.into_any_element());
+        let language = choice(language_choice.into_any_element());
         let none = SharedString::default();
-        rows.push(setting(t("ai.language"), none, language, cx).into_any_element());
+        rows.push(self.setting(t("ai.language"), none, language, cx));
         if provider != AiProvider::OpenCode {
             let button = small_pill("test-ai", t("ai.testConnection"))
                 .loading(self.testing)
                 .disabled(self.testing)
                 .on_click(cx.listener(|this, _, window, cx| this.test_ai(window, cx)));
             let result = self.test.clone().unwrap_or_default();
-            rows.push(setting(t("ai.testConnection"), result, button, cx).into_any_element());
+            rows.push(self.setting(t("ai.testConnection"), result, button, cx));
         }
         v_flex()
             .gap(px(20.))
@@ -1564,8 +1713,9 @@ impl Settings {
                 .child(text)
         };
         v_flex()
-            .gap(px(14.))
+            .gap(px(12.))
             .text_size(px(12.))
+            .line_height(px(18.6))
             .text_color(p.text_secondary)
             .when_some(self.git_warning.clone(), |this, text| {
                 this.child(div().text_color(p.warning_text).child(text))
@@ -1579,7 +1729,7 @@ impl Settings {
                     .child(
                         div()
                             .text_color(p.text_primary)
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::BOLD)
                             .child("Lorenzo Giannoccaro"),
                     )
                     .child("<lorenzo.giannoccaro998@gmail.com>"),
@@ -1594,7 +1744,8 @@ impl Settings {
             )
             .child(
                 h_flex()
-                    .mt(px(12.))
+                    .mt(px(8.))
+                    .min_h(px(44.))
                     .gap(px(12.))
                     .child(update)
                     .child(note(failed.unwrap_or(text))),
@@ -1602,7 +1753,8 @@ impl Settings {
             .when(!self.about_only, |this| {
                 this.child(
                     h_flex()
-                        .mt(px(12.))
+                        .mt(px(8.))
+                        .min_h(px(44.))
                         .gap(px(12.))
                         .child(
                             small_pill("export-diagnostics", t("settings.exportDiagnostics"))
@@ -1616,6 +1768,8 @@ impl Settings {
                 )
                 .child(
                     div()
+                        .text_size(px(11.))
+                        .line_height(px(17.05))
                         .text_color(p.text_tertiary)
                         .child(t("settings.exportDiagnosticsHelp")),
                 )
@@ -1651,53 +1805,91 @@ fn reset_credentials(window: &mut Window, cx: &mut App) {
 
 /// Name and explanation of a setting.
 fn copy(title: SharedString, detail: SharedString, cx: &App) -> Div {
-    let p = cx.palette();
     v_flex()
-        .flex_1()
         .min_w_0()
-        .gap(px(2.))
         .child(
             div()
                 .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::BOLD)
                 .child(title),
         )
         .when(!detail.is_empty(), |this| {
             this.child(
                 div()
+                    .mt(px(4.))
+                    .max_w(px(520.))
                     .text_size(px(11.))
-                    .line_height(relative(1.45))
-                    .text_color(p.text_tertiary)
+                    .line_height(px(15.4))
+                    .text_color(cx.palette().text_tertiary)
                     .child(detail),
             )
         })
 }
 
-fn setting(title: SharedString, detail: SharedString, control: impl IntoElement, cx: &App) -> Div {
-    h_flex()
-        .w_full()
-        .flex_wrap()
-        .min_h(px(64.))
-        .px(px(20.))
-        .py(px(12.))
-        .gap(px(16.))
-        // The control goes under its name in a narrow window.
-        .child(copy(title, detail, cx).min_w(px(160.)))
-        .child(control)
+/// A remote or an author, with what belongs to it below.
+fn who(name: SharedString, detail: SharedString, cx: &App) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w(px(120.))
+        .child(
+            div()
+                .truncate()
+                .text_size(px(11.))
+                .font_weight(FontWeight::BOLD)
+                .child(name),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(px(10.))
+                .text_color(cx.palette().text_tertiary)
+                .child(detail),
+        )
+}
+
+/// A small button that is only an icon.
+fn icon_pill(id: (&'static str, usize), name: &'static str, label: SharedString) -> Button {
+    Button::new(id)
+        .icon(icon(name))
+        .h(px(28.))
+        .w(px(42.))
+        .accessibility_label(label.clone())
+        .tooltip(label)
+}
+
+/// The edge of a card, which says whether it is the chosen one.
+fn chosen<E: Styled + StatefulInteractiveElement + FluentBuilder>(
+    card: E,
+    selected: bool,
+    edge: Hsla,
+    cx: &App,
+) -> E {
+    let p = *cx.palette();
+    card.cursor_pointer().map(|this| match selected {
+        true => this
+            .border_color(p.border_focus)
+            .shadow(ring(p.border_focus)),
+        false => this
+            .border_color(edge)
+            .hover(move |style| style.border_color(p.border_strong)),
+    })
 }
 
 /// Rows with a line between them.
-fn group(rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+fn group(rows: Vec<Div>, cx: &App) -> AnyElement {
     let p = *cx.palette();
+    let last = rows.len().saturating_sub(1);
     let rows = rows.into_iter().enumerate().map(|(index, row)| {
-        div()
-            .when(index > 0, |this| {
-                this.border_t_1().border_color(p.border_subtle)
-            })
-            .child(row)
+        // The corners of the box do not cut what is in it.
+        let round = RADIUS_PANEL - px(1.);
+        row.when(index > 0, |this| {
+            this.border_t_1().border_color(p.border_subtle)
+        })
+        .when(index == 0, |this| this.rounded_t(round))
+        .when(index == last, |this| this.rounded_b(round))
     });
     v_flex()
-        .rounded(px(16.))
+        .rounded(RADIUS_PANEL)
         .border_1()
         .border_color(p.border_subtle)
         .children(rows)
@@ -1708,7 +1900,7 @@ fn footer(cx: &App) -> Div {
     let p = cx.palette();
     v_flex()
         .p(px(16.))
-        .rounded(px(16.))
+        .rounded(RADIUS_PANEL)
         .border_1()
         .border_color(p.border_subtle)
         .bg(p.surface_secondary)
@@ -1716,22 +1908,55 @@ fn footer(cx: &App) -> Div {
 
 fn nothing(text: SharedString, cx: &App) -> AnyElement {
     h_flex()
-        .h(px(80.))
+        .px(px(20.))
+        .py(px(32.))
         .justify_center()
+        .text_size(px(12.))
         .text_color(cx.palette().text_tertiary)
         .child(text)
         .into_any_element()
 }
 
-fn entry(state: &Entity<InputState>, cx: &App) -> Input {
-    with_height(Input::new(state), 34.)
-        .rounded(RADIUS)
-        .bg(cx.palette().surface_input)
+fn entry(state: &Entity<InputState>, height: f32, window: &Window, cx: &App) -> Input {
+    text_field(state, height, None, window, cx)
+        .rounded_full()
+        .text_size(px(13.))
+}
+
+impl Settings {
+    fn setting(
+        &self,
+        title: SharedString,
+        detail: SharedString,
+        control: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        h_flex()
+            .w_full()
+            .min_h(px(64.))
+            .px(px(20.))
+            .py(px(12.))
+            .gap(px(12.))
+            .justify_between()
+            // The control goes under its name in a narrow window.
+            .when(self.narrow, |this| this.flex_wrap())
+            .child(copy(title, detail, cx))
+            .child(control)
+    }
+
+    /// A field that takes its share of a row.
+    fn column(&self, state: &Entity<InputState>, share: f32, window: &Window, cx: &App) -> Div {
+        let input = entry(state, 36., window, cx);
+        ringed(input, px(18.), &state.focus_handle(cx), window, cx)
+            .flex_basis(px(0.))
+            .flex_grow(share)
+            .min_w(px(if self.narrow { 160. } else { 0. }))
+    }
 }
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = *cx.palette();
+        self.narrow = self.fitting(window).width < px(760.);
         let pages = PAGES.iter().flat_map(|(_, pages)| pages.iter());
         let (_, name, title) = pages
             .clone()
@@ -1758,63 +1983,23 @@ impl Render for Settings {
             Page::Toolbar => self.toolbar(cx),
             Page::Shortcuts => self.shortcuts(cx),
             Page::AutoFetch => self.auto_fetch(cx),
-            Page::Remotes => self.remotes(cx),
-            Page::Accounts => self.accounts(cx),
-            Page::Agents => self.agents(cx),
-            Page::Ai => self.ai(cx),
+            Page::Remotes => self.remotes(window, cx),
+            Page::Accounts => self.accounts(window, cx),
+            Page::Agents => self.agents(window, cx),
+            Page::Ai => self.ai(window, cx),
             Page::About => self.about(cx),
         };
-        let about = self.page == Page::About;
-        let corner = div()
-            .id("resize-settings")
-            .absolute()
-            .right_0()
-            .bottom_0()
-            .size(px(18.))
-            .occlude()
-            .cursor_nwse_resize()
-            .child(
-                div()
-                    .absolute()
-                    .right(px(6.))
-                    .bottom(px(6.))
-                    .size(px(8.))
-                    .border_r_2()
-                    .border_b_2()
-                    .rounded_br(px(6.))
-                    .border_color(p.border_strong),
-            )
-            .on_drag(ResizeCorner, |_, _, _, cx| cx.new(|_| ResizeCorner));
+        let heading = topic(name, t(title), div().child(help), cx);
+        // The border of the dialog is not part of its content.
+        let height = self.fitting(window).height - px(2.);
         v_flex()
             .relative()
             .w_full()
             // The dialog would let it grow with its content and scroll.
-            .h(self.fitting(window).height)
-            .rounded(px(20.))
-            .overflow_hidden()
+            .h(height)
+            .rounded(RADIUS_COVER - px(1.))
             .on_drag_move(cx.listener(Self::resize))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(px(80.))
-                    .px(px(24.))
-                    .border_b_1()
-                    .border_color(p.border_subtle)
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .child(eyebrow(t("settings.eyebrow").to_uppercase(), cx))
-                            .child(
-                                heading(t("settings.title"))
-                                    .text_size(px(20.))
-                                    .line_height(px(28.)),
-                            ),
-                    )
-                    .child(
-                        icon_button("settings-close", "x", t("common.close"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
-            )
+            .child(page_head(t("settings.eyebrow"), t("settings.title"), cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -1823,44 +2008,23 @@ impl Render for Settings {
                     .when(!self.about_only, |this| this.child(self.navigation(cx)))
                     .child(
                         div().flex_1().min_w_0().h_full().child(
-                            v_flex()
+                            div()
                                 .id("settings-page")
                                 .size_full()
-                                .px(px(36.))
-                                .py(px(32.))
-                                .gap(px(20.))
+                                .p(px(32.))
                                 .child(
-                                    h_flex()
-                                        .flex_none()
-                                        .pb(px(20.))
-                                        .gap(px(12.))
-                                        .border_b_1()
-                                        .border_color(p.border_subtle)
-                                        .child(
-                                            h_flex()
-                                                .flex_none()
-                                                .size(px(40.))
-                                                .justify_center()
-                                                .rounded(RADIUS)
-                                                .bg(p.primary_soft)
-                                                .text_color(p.text_link)
-                                                .child(icon(name).size(px(20.))),
-                                        )
-                                        .child(
-                                            v_flex().min_w_0().child(heading(t(title))).child(
-                                                div()
-                                                    .text_size(px(12.))
-                                                    .text_color(p.text_secondary)
-                                                    .when(about, |this| this.font_family(mono(cx)))
-                                                    .child(help),
-                                            ),
-                                        ),
+                                    v_flex()
+                                        .w_full()
+                                        .max_w(px(680.))
+                                        .mx_auto()
+                                        .gap(px(20.))
+                                        .child(heading)
+                                        .child(body),
                                 )
-                                .child(body)
                                 .overflow_y_scrollbar(),
                         ),
                     ),
             )
-            .child(corner)
+            .child(grip(CORNER, true, cx))
     }
 }
