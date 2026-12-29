@@ -157,6 +157,7 @@ pub fn prepare(cx: &mut App) {
     let language = Preferences::get(cx).language();
     i18n::set_language(language, cx);
     shell::bind_keys(cx);
+    crate::ui::bind_keys(cx);
 }
 
 fn open_window(cx: &mut App) -> gpui::Task<gpui::Result<WindowHandle<Root>>> {

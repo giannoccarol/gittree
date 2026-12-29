@@ -7,7 +7,6 @@ use gpui::{
     FontWeight, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, Pixels, SharedString,
     Window, actions, div, point, px,
 };
-use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Root, TitleBar, WindowExt, h_flex, v_flex, window_corner_radii};
 
 use super::agents::{self, AgentDrawer};
@@ -29,8 +28,9 @@ use crate::session::{RemoteAction, Screen, Session, SessionEvent};
 use crate::theme::{self, ActivePalette, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, enter, eyebrow, icon_button,
-    panel, segmented, small_icon_button, small_pill, title_block, toast, toast_error, turning,
+    Button, Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, enter, eyebrow,
+    icon_button, menu_layer, panel, segmented, small_icon_button, small_pill, strong_bar_pill,
+    title_block, toast, toast_error, turning,
 };
 
 actions!(
@@ -436,7 +436,7 @@ impl Shell {
                 Some((last, false)) if last == action => icon("warning-circle").text_color(p.error),
                 _ => icon(name),
             };
-            bar_pill(id, t(key))
+            strong_bar_pill(id, t(key))
                 .icon(sign)
                 .loading(session.is_running(action))
                 .disabled(!open || busy)
@@ -1036,6 +1036,7 @@ impl Render for Shell {
             .when(open, |this| this.child(self.status_bar(window, cx)))
             .children(window_over(self.page.as_ref(), cx))
             .children(frame::resize_edges(window))
+            .child(menu_layer(window, cx))
     }
 }
 

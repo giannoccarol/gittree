@@ -5,7 +5,6 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, EventEmitter, FontWeight, HighlightStyle, Hsla,
     ListAlignment, ListOffset, ListState, SharedString, StyledText, Window, div, list, px,
 };
-use gpui_component::menu::ContextMenuExt;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 use std::collections::HashSet;
@@ -17,7 +16,9 @@ use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::theme::{ActivePalette, RADIUS, mono};
 use crate::tr;
-use crate::ui::{caret, empty_state, hint, loading, menu_item, small_icon_button, small_pill};
+use crate::ui::{
+    ContextMenu, caret, empty_state, hint, loading, menu_item, small_icon_button, small_pill,
+};
 
 #[derive(Debug, Clone)]
 pub enum DiffEvent {

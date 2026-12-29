@@ -10,7 +10,6 @@ use gpui::{
     size,
 };
 use gpui::{PathPromptOptions, Window};
-use gpui_component::menu::PopupMenu;
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -32,7 +31,8 @@ use crate::session::{Screen, Session, SessionEvent, Target};
 use crate::theme::ActivePalette;
 use crate::tr;
 use crate::ui::{
-    Form, Question, SmoothScroll, Tone, danger_item, menu_icon, menu_item, noted_item, toast,
+    Form, Menu, MenuPanel, Question, SmoothScroll, Tone, danger_item, menu_item, menu_layer,
+    noted_item, toast,
 };
 use crate::work::Work;
 
@@ -40,10 +40,6 @@ pub use super::dialogs::{new_branch, open_gitflow};
 pub use super::open_repository::{add_repository, open_folder, welcome};
 pub use super::search::open as open_search;
 pub use super::settings::open as open_settings;
-
-/// A menu shows all its entries as long as the window has the room. Above
-/// twenty the library would stop at half of it.
-const WHOLE: gpui::Pixels = px(4000.);
 
 /// Runs an operation, shows the usual message and reads the repository again.
 fn run(
@@ -56,12 +52,7 @@ fn run(
     });
 }
 
-pub fn branch_menu(
-    menu: PopupMenu,
-    branch: &Branch,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+pub fn branch_menu(menu: Menu, branch: &Branch, cx: &mut Context<MenuPanel>) -> Menu {
     let session = Session::global(cx).read(cx);
     let pending = session.pending_operation();
     let current = session
@@ -170,9 +161,8 @@ pub fn branch_menu(
         }
     };
     let mut menu = menu
-        .min_w(px(340.))
-        .max_w(px(340.))
-        .max_h(WHOLE)
+        .width(340.)
+        .picked()
         .item(menu_item(
             "arrow-circle-right",
             tr!("branchMenu.checkout", branch = name),
@@ -217,8 +207,8 @@ pub fn branch_menu(
             pull,
         ));
     if local {
-        menu = push_menu(menu, branch, remotes.clone(), pending.clone(), window, cx);
-        menu = track_menu(menu, &name, remote_branches, pending.clone(), window, cx);
+        menu = push_menu(menu, branch, &remotes, pending.clone());
+        menu = track_menu(menu, &name, remote_branches, pending.clone());
         if dirty.is_some() {
             let name = name.clone();
             menu = menu.item(menu_item(
@@ -264,7 +254,6 @@ pub fn branch_menu(
         "trash",
         tr!("branchMenu.delete", branch = name),
         when(branch.current, "branchMenu.deleteCurrent").or_else(|| pending.clone()),
-        cx,
         move |window, cx| delete_branch(deleted.clone(), window, cx),
     ));
     let base = name.clone();
@@ -308,105 +297,73 @@ pub fn branch_menu(
     ))
 }
 
+/// What opens at the side of an entry.
+fn side_menu() -> Menu {
+    Menu::default().width(250.).max_height(420.)
+}
+
 fn push_menu(
-    menu: PopupMenu,
+    menu: Menu,
     branch: &Branch,
-    remotes: Vec<String>,
+    remotes: &[String],
     pending: Option<SharedString>,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    let (name, upstream) = (branch.name.clone(), branch.upstream.clone());
-    let key = if upstream.is_some() {
-        "branchMenu.pushTracked"
-    } else {
-        "branchMenu.pushTo"
-    };
+) -> Menu {
+    let (name, upstream) = (&branch.name, &branch.upstream);
+    let label = t(match upstream {
+        Some(_) => "branchMenu.pushTracked",
+        None => "branchMenu.pushTo",
+    });
     if remotes.is_empty() {
         let reason = Some(t("branchMenu.noRemotes"));
-        return menu.item(menu_item("upload-simple", t(key), reason, |_, _| {}));
+        return menu.item(menu_item("upload-simple", label, reason, |_, _| {}));
     }
-    menu.submenu_with_icon(
-        Some(menu_icon("upload-simple")),
-        t(key),
-        window,
-        cx,
-        move |menu, _, _| {
-            let menu = menu.min_w(px(250.));
-            let menu = match &upstream {
-                Some(upstream) => {
-                    let (name, remote) = (name.clone(), split_remote(upstream).0.to_owned());
-                    let push = move |window: &mut Window, cx: &mut App| {
-                        let (name, remote) = (name.clone(), remote.clone());
-                        run(window, cx, move |repository| {
-                            repository.push(&remote, Some(&name), false)
-                        });
-                    };
-                    menu.item(menu_item(
-                        "arrow-up",
-                        upstream.clone(),
-                        pending.clone(),
-                        push,
-                    ))
-                }
-                None => menu,
-            };
-            remotes.iter().fold(menu, |menu, remote| {
-                let (name, remote_name) = (name.clone(), remote.clone());
-                let track = upstream.is_none();
-                menu.item(menu_item(
-                    "cloud",
-                    remote.clone(),
-                    pending.clone(),
-                    move |window, cx| {
-                        let (name, remote) = (name.clone(), remote_name.clone());
-                        run(window, cx, move |repository| {
-                            repository.push(&remote, Some(&name), track)
-                        });
-                    },
-                ))
-            })
-        },
-    )
+    let entry = |icon, label: &String, remote: &str, track| {
+        let (name, remote) = (name.clone(), remote.to_owned());
+        let push = move |window: &mut Window, cx: &mut App| {
+            let (name, remote) = (name.clone(), remote.clone());
+            run(window, cx, move |repository| {
+                repository.push(&remote, Some(&name), track)
+            });
+        };
+        menu_item(icon, label.clone(), pending.clone(), push)
+    };
+    let side = match upstream {
+        Some(upstream) => {
+            let remote = split_remote(upstream).0;
+            side_menu().item(entry("arrow-up", upstream, remote, false))
+        }
+        None => side_menu(),
+    };
+    let side = remotes.iter().fold(side, |side, remote| {
+        side.item(entry("cloud", remote, remote, upstream.is_none()))
+    });
+    menu.submenu("upload-simple", label, side)
 }
 
 fn track_menu(
-    menu: PopupMenu,
+    menu: Menu,
     name: &str,
     remote_branches: Vec<String>,
     pending: Option<SharedString>,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+) -> Menu {
     let label = t("branchMenu.trackRemote");
     if remote_branches.is_empty() {
         let reason = Some(t("branchMenu.noRemoteBranches"));
         return menu.item(menu_item("link", label, reason, |_, _| {}));
     }
-    let name = name.to_owned();
-    menu.submenu_with_icon(
-        Some(menu_icon("link")),
-        label,
-        window,
-        cx,
-        move |menu, _, _| {
-            let menu = menu.min_w(px(250.)).scrollable(true).max_h(px(420.));
-            remote_branches.iter().fold(menu, |menu, remote| {
-                let (name, remote_name) = (name.clone(), remote.clone());
-                menu.item(menu_item(
-                    "cloud",
-                    remote.clone(),
-                    pending.clone(),
-                    move |window, cx| {
-                        let (name, remote) = (name.clone(), remote_name.clone());
-                        run(window, cx, move |repository| {
-                            repository.track_branch(&name, &remote)
-                        });
-                    },
-                ))
-            })
-        },
-    )
+    let side = remote_branches
+        .into_iter()
+        .fold(side_menu(), |side, remote| {
+            let (name, label) = (name.to_owned(), remote.clone());
+            let track = move |window: &mut Window, cx: &mut App| {
+                let (name, remote) = (name.clone(), remote.clone());
+                run(window, cx, move |repository| {
+                    repository.track_branch(&name, &remote)
+                });
+            };
+            side.item(menu_item("cloud", label, pending.clone(), track))
+        });
+    menu.submenu("link", label, side)
 }
 
 pub fn show_screen(screen: Screen, cx: &mut App) {
@@ -635,12 +592,12 @@ type Preview = std::result::Result<Rc<CommitActionPreview>, SharedString>;
 /// `hashes` go from the oldest to the newest commit; `pair` are the two of
 /// them to compare, in the order in which they were chosen.
 pub fn commit_menu(
-    menu: PopupMenu,
+    menu: Menu,
     hashes: Vec<String>,
     pair: Option<(String, String)>,
     window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+    cx: &mut Context<MenuPanel>,
+) -> Menu {
     let single = hashes.len() == 1;
     let actions = [
         (CommitAction::Rebase, single),
@@ -655,26 +612,23 @@ pub fn commit_menu(
         let (chosen, previews) = (hashes.clone(), previews.clone());
         let (shown, pair) = (hashes.clone(), pair.clone());
         let job = move || repository.preview_commit_action(action, &chosen);
-        cx.work(
-            window,
-            job,
-            move |menu: &mut PopupMenu, answer, window, cx| {
-                let answer = answer
-                    .map(Rc::new)
-                    .map_err(|error| error_text(&error).into());
-                {
-                    let mut previews = previews.borrow_mut();
-                    match action {
-                        CommitAction::Rebase => previews.rebase = Some(answer),
-                        CommitAction::CherryPick => previews.cherry_pick = Some(answer),
-                    }
+        cx.work(window, job, move |menu: &mut MenuPanel, answer, _, cx| {
+            let answer = answer
+                .map(Rc::new)
+                .map_err(|error| error_text(&error).into());
+            {
+                let mut previews = previews.borrow_mut();
+                match action {
+                    CommitAction::Rebase => previews.rebase = Some(answer),
+                    CommitAction::CherryPick => previews.cherry_pick = Some(answer),
                 }
-                let previews = previews.borrow().clone();
-                menu.rebuild(window, cx, |menu, _, cx| {
-                    commit_entries(menu, shown, pair, &previews, cx)
-                });
-            },
-        );
+            }
+            let previews = previews.borrow().clone();
+            menu.replace(
+                commit_entries(Menu::default(), shown, pair, &previews, cx),
+                cx,
+            );
+        });
     }
     commit_entries(menu, hashes, pair, &Previews::default(), cx)
 }
@@ -694,12 +648,12 @@ fn allowed(
 }
 
 fn commit_entries(
-    menu: PopupMenu,
+    menu: Menu,
     hashes: Vec<String>,
     pair: Option<(String, String)>,
     previews: &Previews,
     cx: &App,
-) -> PopupMenu {
+) -> Menu {
     let agents = Services::get(cx).agents.settings().agents_enabled;
     let single = |key: &str| (hashes.len() != 1).then(|| t(key));
     let first = hashes.first().cloned().unwrap_or_default();
@@ -708,9 +662,7 @@ fn commit_entries(
         move |window: &mut Window, cx: &mut App| action(hash.clone(), window, cx)
     };
     let menu = menu
-        .min_w(px(330.))
-        .max_w(px(330.))
-        .max_h(WHOLE)
+        .width(330.)
         .item(menu_item(
             "arrows-left-right",
             t("commitMenu.compareCommits"),
@@ -1023,5 +975,6 @@ impl Render for InspectorWindow {
             )
             .child(gpui::div().flex_1().min_h_0().child(self.0.clone()))
             .children(frame::resize_edges(window))
+            .child(menu_layer(window, cx))
     }
 }
