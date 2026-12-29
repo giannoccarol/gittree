@@ -25,12 +25,31 @@ fn long(seconds: i64, zone: TimeZone) -> String {
     if i18n::language() == Language::English {
         return time.strftime("%b %-d, %Y, %-I:%M %p").to_string();
     }
+    let (day, clock) = (time.strftime("%-d"), time.strftime("%Y, %H:%M"));
+    format!("{day} {} {clock}", italian_month(time.month()))
+}
+
+fn italian_month(month: i8) -> &'static str {
     let months = [
         "gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic",
     ];
-    let month = months[usize::from(time.month().unsigned_abs()) - 1];
-    let (day, clock) = (time.strftime("%-d"), time.strftime("%Y, %H:%M"));
-    format!("{day} {month} {clock}")
+    months[usize::from(month.unsigned_abs()) - 1]
+}
+
+/// Day and month, where there is room for little else.
+pub fn day(seconds: i64) -> String {
+    day_in(seconds, TimeZone::system())
+}
+
+fn day_in(seconds: i64, zone: TimeZone) -> String {
+    let Ok(timestamp) = Timestamp::from_second(seconds) else {
+        return String::new();
+    };
+    let time = timestamp.to_zoned(zone);
+    match i18n::language() {
+        Language::English => time.strftime("%b %-d").to_string(),
+        Language::Italian => format!("{} {}", time.strftime("%-d"), italian_month(time.month())),
+    }
 }
 
 pub fn date(seconds: i64) -> String {
@@ -103,6 +122,7 @@ mod tests {
             "11/14/23, 10:13 PM"
         );
         assert_eq!(long(1_700_000_000, TimeZone::UTC), "Nov 14, 2023, 10:13 PM");
+        assert_eq!(day_in(1_700_000_000, TimeZone::UTC), "Nov 14");
         assert_eq!(split_remote("origin/feature/a"), ("origin", "feature/a"));
         assert_eq!(file_name("src/a/"), "a");
         assert_eq!(short_hash("abc"), "abc");

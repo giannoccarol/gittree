@@ -18,7 +18,7 @@ use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
 use gittree_services::ai::{AiProvider, AiSettings};
 use gpui_component::WindowExt;
 
-pub const ALL: [(&str, fn()); 10] = [
+pub const ALL: [(&str, fn()); 11] = [
     ("history", history),
     ("changes", changes),
     ("dialogs", dialogs),
@@ -28,6 +28,7 @@ pub const ALL: [(&str, fn()); 10] = [
     ("comparisons", comparisons),
     ("agents", agents),
     ("commit_composer", commit_composer),
+    ("merge_window", merge_window),
     ("resolver", resolver),
 ];
 
@@ -609,6 +610,69 @@ fn output(folder: &std::path::Path, arguments: &[&str]) -> String {
 
 fn screen(stage: &mut Stage) -> Screen {
     stage.window(|_, cx| Session::global(cx).read(cx).screen.clone())
+}
+
+fn merge_window() {
+    let mut stage = Stage::new();
+    let path = stage.path();
+    let remote = path.with_file_name("remote.git");
+    git(&path, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    git(
+        &path,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&path, &["push", "-q", "origin", "main"]);
+    let pushed = || output(&remote, &["rev-parse", "main"]);
+    let head = || output(&path, &["rev-parse", "main"]);
+    session(&mut stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    let open = |stage: &mut Stage, source: &str| {
+        let (source, target) = (source.to_owned(), "main".to_owned());
+        stage.window(|_, cx| menus::show_screen(Screen::Merge { source, target }, cx));
+    };
+    open(&mut stage, "feature/known-branch");
+    stage.shot("merge-nothing");
+    stage.key("escape");
+    // The staged file is in the way until it is put aside.
+    open(&mut stage, "feature/palette");
+    stage.shot("merge-dirty");
+    stage.drag((1267., 818.), (1187., 758.));
+    stage.shot("merge-smaller");
+    let staged = || output(&path, &["diff", "--cached", "--name-only"]);
+    assert_eq!(staged(), "src/staged.js");
+    stage.click(487., 612.);
+    stage.shot("merge-stashed");
+    assert_eq!(staged(), "");
+    assert_eq!(output(&path, &["stash", "list"]).lines().count(), 2);
+    // The merge stops; the push it asked for comes after its last step.
+    let before = head();
+    stage.click(1122., 736.);
+    assert_eq!(screen(&mut stage), Screen::Conflicts);
+    assert_eq!(pushed(), before);
+    stage.key("i");
+    stage.click(1334., 126.);
+    stage.click(889., 482.);
+    stage.shot("merge-solved");
+    stage.click(1375., 856.);
+    stage.shot("merge-pushed");
+    assert_eq!(screen(&mut stage), Screen::Workspace);
+    assert!(head() != before, "nothing was merged");
+    assert_eq!(pushed(), head());
+    // Without conflicts both happen at once.
+    git(&path, &["switch", "-q", "-c", "more"]);
+    git(&path, &["commit", "-q", "--allow-empty", "-m", "More"]);
+    git(&path, &["switch", "-q", "main"]);
+    session(&mut stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    open(&mut stage, "more");
+    let before = head();
+    stage.click(1202., 800.);
+    stage.shot("merge-and-push");
+    assert_eq!(screen(&mut stage), Screen::Workspace);
+    assert!(head() != before, "nothing was merged");
+    assert_eq!(pushed(), head());
 }
 
 fn resolver() {

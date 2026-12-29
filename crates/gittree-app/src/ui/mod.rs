@@ -192,6 +192,8 @@ pub struct Segment<T> {
     label: SharedString,
     icon: Option<&'static str>,
     count: usize,
+    hint: Option<SharedString>,
+    disabled: bool,
 }
 
 impl<T> Segment<T> {
@@ -201,7 +203,20 @@ impl<T> Segment<T> {
             label: label.into(),
             icon: None,
             count: 0,
+            hint: None,
+            disabled: false,
         }
+    }
+
+    /// Says more under the pointer.
+    pub fn hint(mut self, text: impl Into<SharedString>) -> Self {
+        self.hint = Some(text.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 
     pub fn icon(mut self, name: &'static str) -> Self {
@@ -240,6 +255,8 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
             .when(selected, |this| this.bg(p.surface_primary).shadow_xs())
             .aria_selected(selected)
             .accessibility_label(option.label.clone())
+            .disabled(option.disabled)
+            .when_some(option.hint, |this, hint| this.tooltip(hint))
             .child(
                 h_flex()
                     .gap(px(6.))
