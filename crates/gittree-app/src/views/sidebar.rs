@@ -4,7 +4,8 @@ use gittree_core::git::{Branch, BranchDeletion, BranchKind, RefKind, Repository}
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle,
-    KeyDownEvent, Pixels, ScrollStrategy, SharedString, Size, Stateful, Window, div, px, size,
+    Hsla, KeyDownEvent, Pixels, ScrollStrategy, SharedString, Size, Stateful, Window, div, px,
+    size,
 };
 use gpui_component::animation::cubic_bezier;
 use gpui_component::input::{InputEvent, InputState};
@@ -25,13 +26,14 @@ use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::session::{RemoteAction, Screen, Session, SessionEvent};
 use crate::theme::{
-    ActivePalette, FONT_BUTTON, FONT_CAPTION, Height, RADIUS_PANEL, RADIUS_SMALL, mono,
+    ActivePalette, FONT_BUTTON, FONT_CAPTION, Height, Palette, RADIUS_PANEL, RADIUS_SMALL, mono,
 };
 use crate::tr;
+use crate::ui::motion::{Reveal, Touched, mix};
 use crate::ui::{
     ContextMenu, Disableable, Question, Tone, Translated, badge, caret, counter, danger_item, hint,
-    icon_button, menu_item, menu_open, search_field, small_icon_button, small_pill, title_block,
-    toast, turning,
+    icon_button, menu_item, menu_open, reacting, search_field, small_icon_button, small_pill,
+    title_block, toast, turning,
 };
 use crate::work::Work;
 
@@ -112,6 +114,9 @@ pub struct Sidebar {
     current: Option<(String, f32)>,
     slide: Option<Slide>,
     slides: usize,
+    /// The rows of another repository are about to come in.
+    changed: bool,
+    reveal: Reveal,
     scroll: VirtualListScrollHandle,
     focus: FocusHandle,
     agents: Entity<AgentPanel>,
@@ -130,6 +135,7 @@ impl Sidebar {
                 for filter in [&this.filter, &this.stash_filter] {
                     filter.update(cx, |filter, cx| filter.set_value("", window, cx));
                 }
+                this.changed = true;
                 this.rebuild(cx);
             }
         })
@@ -158,6 +164,8 @@ impl Sidebar {
             current: None,
             slide: None,
             slides: 0,
+            changed: false,
+            reveal: Reveal::default(),
             scroll: VirtualListScrollHandle::new(),
             focus: cx.focus_handle(),
             agents: cx.new(AgentPanel::new),
@@ -190,6 +198,10 @@ impl Sidebar {
             Some((branches[*index].full_name.clone(), f32::from(top)))
         });
         self.sizes = Rc::new(sizes);
+        if self.changed && !self.items.is_empty() {
+            self.changed = false;
+            self.reveal = Reveal::start(cx);
+        }
         let was = std::mem::replace(&mut self.current, current);
         if let (Some((old, from)), Some((new, to))) = (was, &self.current)
             && old != *new
@@ -348,12 +360,25 @@ impl Sidebar {
     fn rows(
         &mut self,
         range: Range<usize>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        range
-            .filter_map(|index| self.items.get(index).map(|item| self.row(index, item, cx)))
-            .collect()
+        let first = range.start;
+        let row = |index: usize| {
+            let row = self.row(index, self.items.get(index)?, cx);
+            let part = self.reveal.part(index - first, window, cx);
+            Some(match part < 1. {
+                true => div()
+                    .relative()
+                    .w_full()
+                    .top(px(6. * (1. - part)))
+                    .opacity(part)
+                    .child(row)
+                    .into_any_element(),
+                false => row,
+            })
+        };
+        range.filter_map(row).collect()
     }
 
     fn row(&self, place: usize, item: &Item, cx: &Context<Self>) -> AnyElement {
@@ -366,7 +391,7 @@ impl Sidebar {
                     BranchKind::Remote => ("branches:remote", t("sidebar.remote")),
                 };
                 let header = h_flex()
-                    .id(place)
+                    .id(key)
                     .h(px(28.))
                     .px(px(8.))
                     .gap(px(8.))
@@ -374,12 +399,15 @@ impl Sidebar {
                     .font_family(FONT_CAPTION)
                     .text_size(px(10.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(p.text_tertiary)
                     .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface_secondary).text_color(p.text_secondary))
                     .child(arrow(*open))
                     .child(text.to_uppercase())
                     .on_click(cx.listener(|this, _, _, cx| this.toggle(key.to_owned(), cx)));
+                let header = reacting(key, header, move |row, touched| {
+                    let faint = p.surface_secondary.opacity(0.);
+                    row.bg(mix(faint, p.surface_secondary, touched.color))
+                        .text_color(mix(p.text_tertiary, p.text_secondary, touched.color))
+                });
                 v_flex()
                     .w_full()
                     .h(px(item.height(place == 0)))
@@ -395,13 +423,12 @@ impl Sidebar {
                 open,
             } => {
                 let key = folder_key(*kind, path);
-                row(place)
+                let id = SharedString::from(key.clone());
+                let folder = row(id.clone())
                     .h(px(30.))
                     .px(px(8.))
                     .gap(px(8.))
                     .text_size(px(11.))
-                    .text_color(p.text_secondary)
-                    .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
                     .child(arrow(*open))
                     .child(icon("folder-simple").flex_none().size(px(11.)))
                     .child(
@@ -419,8 +446,8 @@ impl Sidebar {
                             .text_color(p.text_tertiary)
                             .child(count.to_string()),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
-                    .into_any_element()
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
+                reacting(id, folder, lit(p)).into_any_element()
             }
             Item::Branch {
                 index,
@@ -454,124 +481,123 @@ impl Sidebar {
         let remote = branch.kind == BranchKind::Remote;
         let this = cx.weak_entity();
         let menu_branch = branch.clone();
-        let row =
-            div()
-                .id(("branch", place))
-                .w_full()
-                .h(px(ROW + GAP))
-                .child(
-                    row(("branch-row", place))
-                        .relative()
-                        .h(px(ROW))
-                        .px(px(8.))
-                        .when(nested, |this| this.pl(px(32.)))
-                        .gap(px(8.))
-                        .text_color(if current || selected {
-                            p.text_primary
-                        } else {
-                            p.text_secondary
-                        })
-                        // Always there: without it the row would not see the
-                        // pointer leave while it is selected.
-                        .hover(move |style| match selected || marked {
-                            true => style,
-                            false => style.bg(p.surface_hover).text_color(p.text_primary),
-                        })
-                        .when(marked, |this| this.bg(p.primary_soft))
-                        .when(selected && !current, |this| this.bg(p.surface_active))
-                        .when(several, |this| {
-                            this.bg(p.surface_active.blend(p.primary.opacity(0.08)))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .top_0()
-                                        .bottom_0()
-                                        .w(px(2.))
-                                        .rounded_l(RADIUS_SMALL)
-                                        .bg(p.primary),
-                                )
-                        })
-                        .when(switching, |this| this.opacity(0.7))
-                        .child(h_flex().flex_none().w(px(20.)).justify_center().child(
-                            if switching {
-                                turning(p.primary).into_any_element()
+        let resting = if current || selected {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        let held = selected || marked;
+        let content = row(("branch-row", place))
+            .relative()
+            .h(px(ROW))
+            .px(px(8.))
+            .when(nested, |this| this.pl(px(32.)))
+            .gap(px(8.))
+            .text_color(resting)
+            .when(marked, |this| this.bg(p.primary_soft))
+            .when(selected && !current, |this| this.bg(p.surface_active))
+            .when(several, |this| {
+                this.bg(p.surface_active.blend(p.primary.opacity(0.08)))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(2.))
+                            .rounded_l(RADIUS_SMALL)
+                            .bg(p.primary),
+                    )
+            })
+            .when(switching, |this| this.opacity(0.7))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .w(px(20.))
+                    .justify_center()
+                    .child(if switching {
+                        turning(p.primary).into_any_element()
+                    } else {
+                        icon(if remote { "cloud" } else { "git-branch" })
+                            .size(px(14.))
+                            .text_color(if current || selected {
+                                p.text_link
                             } else {
-                                icon(if remote { "cloud" } else { "git-branch" })
-                                    .size(px(14.))
-                                    .text_color(if current || selected {
-                                        p.text_link
-                                    } else {
-                                        p.text_tertiary
-                                    })
-                                    .into_any_element()
+                                p.text_tertiary
+                            })
+                            .into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono(cx))
+                    .text_size(px(11.5))
+                    .when(current, |this| this.font_weight(gpui::FontWeight::SEMIBOLD))
+                    .child(label),
+            )
+            .children(sync_summary(place, branch, cx))
+            .when(remote, |this| {
+                this.child(badge(t("sidebar.remote"), Tone::Info, cx))
+            })
+            .when(marked, |this| {
+                this.child(div().flex_none().size(px(7.)).rounded_full().bg(p.primary))
+            })
+            .when(!menu_open(cx), |this| {
+                this.tooltip(hint(shown_name(branch)))
+            })
+            .on_click(cx.listener({
+                let name = name.clone();
+                move |this, event, window, cx| this.click(name.clone(), event, window, cx)
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    if !this.selected.contains(&name) {
+                        this.select(name.clone());
+                        cx.notify();
+                    }
+                }),
+            );
+        let content = reacting(("branch-touch", place), content, move |row, touched| {
+            if held { row } else { lit(p)(row, touched) }
+        });
+        let row = div()
+            .id(("branch", place))
+            .w_full()
+            .h(px(ROW + GAP))
+            .child(content.shift(3.))
+            .context_menu(move |menu, _, cx| {
+                let selection = this
+                    .read_with(cx, |this, cx| this.selection(cx))
+                    .unwrap_or_default();
+                if selection.len() > 1 {
+                    let (delete, compare) = (this.clone(), selection.clone());
+                    let pending = Session::global(cx).read(cx).pending_operation();
+                    return menu
+                        .item(danger_item(
+                            "trash",
+                            tr!(
+                                "branchMenu.deleteMultiple",
+                                count = deletable(&selection).count()
+                            ),
+                            undeletable(&selection).or(pending),
+                            move |window, cx| {
+                                let _ =
+                                    delete.update(cx, |this, cx| this.delete_selected(window, cx));
                             },
                         ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(mono(cx))
-                                .text_size(px(11.5))
-                                .when(current, |this| this.font_weight(gpui::FontWeight::SEMIBOLD))
-                                .child(label),
-                        )
-                        .children(sync_summary(place, branch, cx))
-                        .when(remote, |this| {
-                            this.child(badge(t("sidebar.remote"), Tone::Info, cx))
-                        })
-                        .when(marked, |this| {
-                            this.child(div().flex_none().size(px(7.)).rounded_full().bg(p.primary))
-                        })
-                        .when(!menu_open(cx), |this| {
-                            this.tooltip(hint(shown_name(branch)))
-                        })
-                        .on_click(cx.listener({
-                            let name = name.clone();
-                            move |this, event, window, cx| {
-                                this.click(name.clone(), event, window, cx)
-                            }
-                        }))
-                        .on_mouse_down(
-                            gpui::MouseButton::Right,
-                            cx.listener(move |this, _, _, cx| {
-                                if !this.selected.contains(&name) {
-                                    this.select(name.clone());
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                )
-                .context_menu(move |menu, _, cx| {
-                    let selection = this
-                        .read_with(cx, |this, cx| this.selection(cx))
-                        .unwrap_or_default();
-                    if selection.len() > 1 {
-                        let (delete, compare) = (this.clone(), selection.clone());
-                        let pending = Session::global(cx).read(cx).pending_operation();
-                        return menu
-                            .item(danger_item(
-                                "trash",
-                                tr!(
-                                    "branchMenu.deleteMultiple",
-                                    count = deletable(&selection).count()
-                                ),
-                                undeletable(&selection).or(pending),
-                                move |window, cx| {
-                                    let _ = delete
-                                        .update(cx, |this, cx| this.delete_selected(window, cx));
-                                },
-                            ))
-                            .item(menu_item(
-                                "arrows-left-right",
-                                tr!("branchMenu.compareMultiple", count = compare.len()),
-                                None,
-                                move |_, cx| compare_branches(&compare, cx),
-                            ));
-                    }
-                    menus::branch_menu(menu, &menu_branch, cx)
-                });
+                        .item(menu_item(
+                            "arrows-left-right",
+                            tr!("branchMenu.compareMultiple", count = compare.len()),
+                            None,
+                            move |_, cx| compare_branches(&compare, cx),
+                        ));
+                }
+                menus::branch_menu(menu, &menu_branch, cx)
+            });
         row.into_any_element()
     }
 
@@ -965,27 +991,24 @@ impl Sidebar {
     ) -> gpui::Div {
         let p = *cx.palette();
         let open = !Preferences::get(cx).collapsed.contains(key);
+        let header = h_flex()
+            .id(key)
+            .h(px(34.))
+            .px(px(12.))
+            .gap(px(8.))
+            .font_family(FONT_BUTTON)
+            .text_size(px(11.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .cursor_pointer()
+            .child(side_arrow(open))
+            .child(title)
+            .children(count.map(|count| counter(count, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.to_owned(), cx)));
         v_flex()
             .flex_none()
             .border_t_1()
             .border_color(p.border_subtle)
-            .child(
-                h_flex()
-                    .id(key)
-                    .h(px(34.))
-                    .px(px(12.))
-                    .gap(px(8.))
-                    .font_family(FONT_BUTTON)
-                    .text_size(px(11.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(p.text_secondary)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
-                    .child(side_arrow(open))
-                    .child(title)
-                    .children(count.map(|count| counter(count, cx)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.to_owned(), cx))),
-            )
+            .child(reacting(key, header, lit(p)))
             .when(open, |this| this.children(body))
     }
 
@@ -1014,17 +1037,13 @@ impl Sidebar {
                     .child(icon(name).size(px(14.)))
                     .on_click(move |_, window, cx| stash_action(action, index, window, cx))
             };
-            row(("stash", place))
+            let content = row(("stash", place))
                 .group("stash")
-                .relative()
                 .flex_none()
                 .cursor_default()
-                .bg(p.surface_primary)
-                .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
                 .h(px(34.))
                 .px(px(8.))
                 .gap(px(8.))
-                .text_color(p.text_secondary)
                 .child(
                     h_flex()
                         .flex_none()
@@ -1058,7 +1077,10 @@ impl Sidebar {
                         .child(action("play", "sidebar.stashPop", StashAction::Pop))
                         .child(action("copy", "sidebar.stashApply", StashAction::Apply))
                         .child(action("trash", "sidebar.stashDrop", StashAction::Drop)),
-                )
+                );
+            let look = lit_from(p.surface_primary, p);
+            reacting(("stash-touch", place), content, look)
+                .shift(3.)
                 .into_any_element()
         };
         let stashes = self.session.read(cx).stashes.iter();
@@ -1073,14 +1095,11 @@ impl Sidebar {
         let p = *cx.palette();
         let row = |(place, tag): (usize, &gittree_core::git::Tag)| {
             let commit = tag.commit.clone();
-            row(("tag", place))
+            let tag = row(("tag", place))
                 .flex_none()
                 .h(px(34.))
                 .px(px(8.))
                 .gap(px(8.))
-                .bg(p.surface_primary)
-                .text_color(p.text_secondary)
-                .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
                 .child(
                     h_flex()
                         .flex_none()
@@ -1090,7 +1109,9 @@ impl Sidebar {
                 )
                 .child(div().flex_1().min_w_0().truncate().child(tag.name.clone()))
                 .tooltip(hint(format!("{} · {}", tag.name, date_time(tag.date))))
-                .on_click(move |_, window, cx| menus::show_commit(commit.clone(), window, cx))
+                .on_click(move |_, window, cx| menus::show_commit(commit.clone(), window, cx));
+            reacting(("tag-touch", place), tag, lit_from(p.surface_primary, p))
+                .shift(3.)
                 .into_any_element()
         };
         self.session
@@ -1114,14 +1135,24 @@ fn row(id: impl Into<ElementId>) -> Stateful<gpui::Div> {
         .cursor_pointer()
 }
 
-/// The arrow of a group of rows. The closed one was turned in 1.x, around a
-/// point that was not its center.
+/// The colors of a row that the pointer lights.
+fn lit(p: Palette) -> impl FnOnce(Stateful<gpui::Div>, &Touched) -> Stateful<gpui::Div> {
+    lit_from(p.surface_hover.opacity(0.), p)
+}
+
+fn lit_from(
+    back: Hsla,
+    p: Palette,
+) -> impl FnOnce(Stateful<gpui::Div>, &Touched) -> Stateful<gpui::Div> {
+    move |row, touched| {
+        row.bg(mix(back, p.surface_hover, touched.color))
+            .text_color(mix(p.text_secondary, p.text_primary, touched.color))
+    }
+}
+
+/// The arrow of a group of rows.
 fn side_arrow(open: bool) -> gpui::Div {
-    h_flex()
-        .flex_none()
-        .w(px(14.))
-        .when(!open, |this| this.pt(px(1.)).pl(px(1.)))
-        .child(caret(open))
+    h_flex().flex_none().w(px(14.)).child(caret(open))
 }
 
 /// The rows of a section, which scroll when there are many. The worktrees are

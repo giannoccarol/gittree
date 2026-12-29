@@ -21,6 +21,9 @@ pub const FAST: Duration = Duration::from_millis(180);
 /// Panels, windows and pages.
 pub const NORMAL: Duration = Duration::from_millis(280);
 
+/// The screens that cover the window.
+pub const SLOW: Duration = Duration::from_millis(420);
+
 /// How a movement speeds up and slows down.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Curve {
@@ -30,6 +33,8 @@ pub enum Curve {
     Settle,
     /// Goes a little too far and comes back.
     Spring,
+    /// For what has its own curve.
+    Straight,
 }
 
 impl Curve {
@@ -38,6 +43,7 @@ impl Curve {
             Self::Smooth => (0.25, 0.1, 0.25, 1.),
             Self::Settle => (0., 0., 0.2, 1.),
             Self::Spring => (0.22, 1.2, 0.36, 1.),
+            Self::Straight => return passed,
         };
         Easing::CubicBezier { x1, y1, x2, y2 }.sample(passed)
     }
@@ -130,6 +136,35 @@ pub fn arrival(
     glide.now(window, cx)
 }
 
+/// The first rows of a list come in one after the other, once.
+#[derive(Clone, Copy, Default)]
+pub struct Reveal(Option<Instant>);
+
+impl Reveal {
+    /// Between a row and the next one.
+    const STEP: Duration = Duration::from_millis(12);
+    const STEPS: u32 = 5;
+
+    pub fn start(cx: &App) -> Self {
+        Self(Some(cx.background_executor().now()))
+    }
+
+    /// How much of the row with this place on the screen is there.
+    pub fn part(self, place: usize, window: &mut Window, cx: &App) -> f32 {
+        let Some(since) = self.0.filter(|_| !cx.reduce_motion()) else {
+            return 1.;
+        };
+        let passed = cx.background_executor().now() - since;
+        if passed >= FAST + Self::STEP * Self::STEPS {
+            return 1.;
+        }
+        window.request_animation_frame();
+        let place = u32::try_from(place).unwrap_or(u32::MAX).min(Self::STEPS);
+        let passed = passed.saturating_sub(Self::STEP * place);
+        Curve::Settle.at((passed.as_secs_f32() / FAST.as_secs_f32()).min(1.))
+    }
+}
+
 /// Follows a value of 0 or 1: the first one is taken at once.
 pub fn follow(
     id: impl Into<ElementId>,
@@ -144,6 +179,34 @@ pub fn follow(
     let mut glide = state.get();
     glide.aim(to, time, curve, cx);
     state.set(glide);
+    glide.now(window, cx)
+}
+
+/// Starts again each time `value` becomes another one: from 0 to 1, in a
+/// straight line. `first` is for the first one that is seen.
+pub fn since_change<T: Copy + PartialEq + 'static>(
+    id: impl Into<ElementId>,
+    value: T,
+    first: bool,
+    time: Duration,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    let start = |cx: &App| {
+        let mut glide = Glide::still(0.);
+        glide.aim(1., time, Curve::Straight, cx);
+        glide
+    };
+    let state = window.use_keyed_state(id, cx, |_, cx| {
+        let glide = if first { start(cx) } else { Glide::still(1.) };
+        Rc::new(Cell::new((value, glide)))
+    });
+    let state = state.read(cx).clone();
+    let (seen, mut glide) = state.get();
+    if seen != value {
+        glide = start(cx);
+        state.set((value, glide));
+    }
     glide.now(window, cx)
 }
 

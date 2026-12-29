@@ -14,7 +14,7 @@ use gittree_services::ai::AiText;
 use gpui::{App, SharedString, Window};
 use std::time::{Duration, Instant};
 
-pub const ALL: [(&str, fn()); 12] = [
+pub const ALL: [(&str, fn()); 13] = [
     ("reference_menus", menus_of_branches),
     ("reference_dialogs", small_windows),
     ("reference_windows", windows),
@@ -23,6 +23,7 @@ pub const ALL: [(&str, fn()); 12] = [
     ("reference_inspector", inspector),
     ("commit_comes_in", commit_comes_in),
     ("frames", frames),
+    ("movements", movements),
     ("reference_changes", changes),
     ("reference_merge", merge),
     ("reference_conflicts", conflicts),
@@ -434,4 +435,37 @@ fn comparisons() {
     stage.shot("r-commits");
     stage.click(150., 110.);
     stage.shot("r-commits-file");
+}
+
+/// What moves has to end exactly where it is without movements.
+fn movements() {
+    let mut stage = stage();
+    let ends = |stage: &mut Stage, name: &str, times: &[u64], action: &dyn Fn(&mut Stage)| {
+        let end = stage.film(name, times, action);
+        let still = stage.shot(&format!("film-{name}-still"));
+        let other = end.pixels().zip(still.pixels()).filter(|(a, b)| a != b);
+        assert_eq!(other.count(), 0, "{name} does not end in place");
+    };
+    let quick = [0, 40, 80, 120, 180];
+    let slow = [0, 60, 120, 180, 280];
+    ends(&mut stage, "menu", &quick, &|stage| {
+        stage.right_click(PALETTE.0, PALETTE.1);
+    });
+    stage.key("escape");
+    ends(&mut stage, "sidebar-out", &slow, &|stage| {
+        stage.click(64., 77.)
+    });
+    ends(&mut stage, "sidebar-in", &slow, &|stage| {
+        stage.click(64., 77.)
+    });
+    ends(&mut stage, "modes", &quick, &|stage| {
+        stage.click(455., 151.)
+    });
+    ends(&mut stage, "dialog", &slow, &|stage| {
+        stage.window(menus::open_search)
+    });
+    stage.close_dialogs();
+    ends(&mut stage, "toast", &quick, &|stage| {
+        stage.window(|window, cx| toast(Tone::Success, "Repository refreshed", window, cx));
+    });
 }

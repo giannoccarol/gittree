@@ -10,7 +10,7 @@ use gpui::{
 };
 use gpui_component::{Icon, Selectable, h_flex};
 
-use super::motion::{Touched, mix};
+use super::motion::{self, Curve, Touched, mix, since_change};
 use super::{Disableable, hint, menu_open, turning_of};
 use crate::assets::icon;
 use crate::theme::{ActivePalette, FONT_BUTTON, Height, Palette};
@@ -374,6 +374,17 @@ impl RenderOnce for Button {
             }
         };
 
+        // What it was busy with has ended.
+        let ended = ElementId::from((self.id.clone(), "ended"));
+        let ended = since_change(ended, self.loading, false, motion::NORMAL, window, cx);
+        let ended = if self.loading { 1. } else { ended };
+        let settle = match ended {
+            1.0.. => 0.,
+            0.55.. => 0.035 * (1. - Curve::Smooth.at((ended - 0.55) / 0.45)),
+            _ => -0.04 + 0.075 * Curve::Settle.at(ended / 0.55),
+        };
+        let faint = 0.72 + 0.28 * (ended / 0.55).min(1.);
+
         let border = if self.border { 1. } else { 0. };
         let (place, press) = (touched.place, touched.press);
         // A circle grows by 6% and shrinks to 92%. The others rise by a point
@@ -389,7 +400,11 @@ impl RenderOnce for Button {
                 let grow = (scale - 1.) * 17.;
                 (grow, grow, 0.)
             }
-            _ => (-1.5 * press, -0.5 * press, place * (1. - press)),
+            _ => (
+                -1.5 * press + 44. * settle,
+                -0.5 * press + 16. * settle,
+                place * (1. - press),
+            ),
         };
         let lifts = live && !self.flat && !look.is_round() && look != Look::Bare;
         let shadow = if self.raised {
@@ -468,6 +483,7 @@ impl RenderOnce for Button {
                 true => this.cursor_not_allowed(),
                 false => this.cursor_pointer(),
             })
+            .when(faint < 1., |this| this.opacity(faint))
             .when(self.disabled && look.is_round(), |this| this.opacity(0.4))
             .text_color(colors.text)
             .track_focus(&focus)
