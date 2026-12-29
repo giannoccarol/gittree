@@ -23,7 +23,7 @@ use crate::assets::icon;
 use crate::frame;
 use crate::i18n::{self, t};
 use crate::preferences::{Appearance, LanguageCode, Preferences, WorkspaceMode};
-use crate::services::{Services, open_terminal};
+use crate::services::open_terminal;
 use crate::session::{RemoteAction, Screen, Session, SessionEvent, Target};
 use crate::theme::{self, ActivePalette, mono};
 use crate::tr;
@@ -970,9 +970,4 @@ pub fn toggle_language(cx: &mut App) {
     };
     Preferences::update(cx, |preferences| preferences.language = Some(code));
     i18n::set_language(language, cx);
-}
-
-/// Used by views that need the services while the window is not theirs.
-pub fn services(cx: &App) -> Services {
-    Services::get(cx).clone()
 }

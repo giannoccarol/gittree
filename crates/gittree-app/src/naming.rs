@@ -298,4 +298,62 @@ mod tests {
         assert_eq!(Flow::of("feature/a"), Some(Flow::Feature));
         assert_eq!(Flow::of("feature"), None);
     }
+
+    /// A repository with `main`, `develop` and the given branch one commit ahead.
+    fn flow_repository(
+        branch: &str,
+    ) -> (tempfile::TempDir, Repository, impl Fn(&[&str]) -> String) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_owned();
+        let git = move |args: &[&str]| {
+            let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&path)
+                .args(identity)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "Start"]);
+        git(&["branch", "develop"]);
+        git(&["switch", "-q", "-c", branch]);
+        git(&["commit", "-q", "--allow-empty", "-m", "Work"]);
+        let repository = Repository::new(folder.path());
+        (folder, repository, git)
+    }
+
+    #[test]
+    fn finishing_a_release_merges_twice_and_tags_production() {
+        let (_folder, repository, git) = flow_repository("release/1.4.0");
+        let list = repository.branches().unwrap();
+        finish_flow(&repository, "release/1.4.0", &list).unwrap();
+        let subject = |name: &str| git(&["log", "-1", "--format=%s", name]);
+        assert_eq!(subject("develop^2"), "Work");
+        assert_eq!(subject("main^2"), "Work");
+        assert_eq!(
+            git(&["rev-parse", "v1.4.0^{commit}"]),
+            git(&["rev-parse", "main"])
+        );
+        assert_eq!(git(&["cat-file", "-t", "v1.4.0"]), "tag");
+        assert_eq!(git(&["branch", "--list", "release/*"]), "");
+    }
+
+    #[test]
+    fn finishing_a_hotfix_ends_on_the_integration_branch() {
+        let (_folder, repository, git) = flow_repository("hotfix/1.4.1");
+        let list = repository.branches().unwrap();
+        finish_flow(&repository, "hotfix/1.4.1", &list).unwrap();
+        assert_eq!(
+            git(&["rev-parse", "v1.4.1^{commit}"]),
+            git(&["rev-parse", "main"])
+        );
+        assert_eq!(git(&["branch", "--show-current"]), "develop");
+        assert_eq!(git(&["log", "-1", "--format=%s", "develop^2"]), "Work");
+    }
 }

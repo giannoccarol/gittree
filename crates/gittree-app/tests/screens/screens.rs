@@ -1,0 +1,281 @@
+//! What happens in every screen, and what it looks like.
+
+use super::fixture::{Stage, git};
+use gittree_app::preferences::{Appearance, LanguageCode, WorkspaceMode};
+use gittree_app::services::Services;
+use gittree_app::session::{Screen, Session, SessionEvent, Target};
+use gittree_app::views::menus;
+use gittree_app::views::new_pull_request::{self, NewRequest};
+use gittree_app::views::pull_requests::hosted_remotes;
+use gittree_core::git::MergeStrategy;
+use gittree_core::remote_url::Provider;
+use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
+
+pub const ALL: [(&str, fn()); 8] = [
+    ("history", history),
+    ("changes", changes),
+    ("dialogs", dialogs),
+    ("settings", settings),
+    ("merge_and_conflicts", merge_and_conflicts),
+    ("pull_requests", pull_requests),
+    ("comparisons", comparisons),
+    ("agents", agents),
+];
+
+fn session(
+    stage: &mut Stage,
+    action: impl FnOnce(&mut Session, &mut gpui::Window, &mut gpui::Context<Session>),
+) {
+    stage.window(|window, cx| {
+        Session::global(cx).update(cx, |session, cx| action(session, window, cx));
+    });
+}
+
+fn history() {
+    let mut stage = Stage::new();
+    let still = stage.shot("history-light");
+    // The table is wider than its panel, but the wheel only moves it down.
+    stage.wheel(620., 700., 3.);
+    assert!(
+        stage.shot("history-wheel") == still,
+        "the wheel moved the history sideways"
+    );
+    stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
+    stage.shot("history-dark");
+    stage.preferences(|preferences| {
+        preferences.appearance = Appearance::Light;
+        preferences.language = Some(LanguageCode::Italian);
+    });
+    stage.shot("history-italian");
+}
+
+fn changes() {
+    let mut stage = Stage::new();
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+        let path = "README.md".to_owned();
+        session.inspect(
+            Target::WorkingFile {
+                path,
+                staged: false,
+            },
+            cx,
+        );
+    });
+    stage.shot("changes");
+    stage.preferences(|preferences| preferences.split_diff = true);
+    stage.shot("changes-split");
+}
+
+fn dialogs() {
+    let mut stage = Stage::new();
+    type Open = fn(&mut gpui::Window, &mut gpui::App);
+    let dialogs: [(&str, Open); 4] = [
+        ("new-branch", menus::new_branch),
+        ("gitflow", menus::open_gitflow),
+        ("search", menus::open_search),
+        ("add-repository", menus::add_repository),
+    ];
+    let plain = stage.shot("dialogs");
+    for (name, open) in dialogs {
+        stage.window(open);
+        assert!(stage.shot(name) != plain, "{name} is not on the screen");
+        stage.close_dialogs();
+    }
+}
+
+fn settings() {
+    let mut stage = Stage::new();
+    let plain = stage.shot("settings");
+    let pages = [
+        "appearance",
+        "toolbar",
+        "shortcuts",
+        "auto-fetch",
+        "remotes",
+        "accounts",
+        "agents",
+        "ai",
+        "about",
+    ];
+    let mut shown = vec![plain];
+    for page in pages {
+        stage.window(|window, cx| menus::open_settings(Some(page), window, cx));
+        let picture = stage.shot(&format!("settings-{page}"));
+        assert!(!shown.contains(&picture), "{page} is not on the screen");
+        shown.push(picture);
+        stage.close_dialogs();
+    }
+}
+
+fn merge_and_conflicts() {
+    let mut stage = Stage::new();
+    let (source, target) = ("feature/palette".to_owned(), "main".to_owned());
+    stage.window(|_, cx| menus::show_screen(Screen::Merge { source, target }, cx));
+    stage.shot("merge-blocked");
+    git(&stage.path(), &["reset", "-q"]);
+    session(&mut stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    stage.shot("merge");
+    let repository = stage.window(|_, cx| Session::global(cx).read(cx).repository.clone().unwrap());
+    let merged = repository.merge("feature/palette", MergeStrategy::NoFastForward);
+    let state = repository.operation_state().unwrap();
+    assert!(
+        state.is_some_and(|state| !state.conflicts.is_empty()),
+        "no conflict: {merged:?}"
+    );
+    session(&mut stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+    let conflict = stage.shot("conflicts");
+    stage.key("c");
+    let solved = stage.shot("conflicts-solved");
+    assert!(
+        solved != conflict,
+        "the shortcut of the current version does nothing"
+    );
+    stage.preferences(|preferences| preferences.vertical_merge = true);
+    stage.shot("conflicts-vertical");
+    // Mark as resolved, then continue the merge.
+    stage.click(1334., 126.);
+    stage.shot("conflicts-confirm");
+    stage.key("enter");
+    let left = repository
+        .operation_state()
+        .unwrap()
+        .map(|state| state.conflicts);
+    assert_eq!(left, Some(Vec::new()));
+    stage.shot("conflicts-ready");
+    stage.click(1375., 856.);
+    assert!(
+        repository.operation_state().unwrap().is_none(),
+        "the merge is still there"
+    );
+    stage.shot("conflicts-finished");
+}
+
+fn pull_requests() {
+    let mut stage = Stage::new();
+    let url = "https://github.com/acme/gittree.git";
+    git(&stage.path(), &["remote", "add", "origin", url]);
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::PullRequests, window, cx);
+        session.refresh(None, window, cx);
+    });
+    let signed_out = stage.shot("pulls-signed-out");
+    stage.window(|_, cx| {
+        let hosting = Services::get(cx).hosting.clone();
+        hosting
+            .set_token(Provider::GitHub, "a-token-for-the-tests", None)
+            .unwrap();
+        Session::global(cx).update(cx, |_, cx| cx.emit(SessionEvent::Accounts));
+    });
+    let list = stage.shot("pulls");
+    assert!(list != signed_out, "no pull request is listed");
+    // The first row.
+    stage.click(600., 325.);
+    stage.shot("pull-request");
+    // The inspector takes the whole window.
+    stage.click(1356., 146.);
+    stage.shot("pull-request-wide");
+    // A comment on the third line, then the whole review.
+    stage.click(324., 642.);
+    stage.write("too bright");
+    stage.shot("pull-request-comment");
+    stage.click(930., 560.);
+    stage.wheel(720., 780., 20.);
+    stage.click(720., 690.);
+    stage.write("nice work");
+    stage.shot("pull-request-review");
+    assert!(
+        stage.github.sent().is_empty(),
+        "the review was sent before the user asked"
+    );
+    stage.click(1118., 809.);
+    let sent = stage.github.sent();
+    let (path, review) = sent.first().expect("the review was not sent");
+    assert_eq!((path.as_str(), sent.len()), ("/pulls/42/reviews", 1));
+    assert_eq!(review["body"], "nice work");
+    let comment = serde_json::json!({
+        "path": "src/theme.js", "line": 3, "side": "RIGHT", "body": "too bright",
+    });
+    assert_eq!(review["comments"], serde_json::json!([comment]));
+    stage.click(1356., 146.);
+    stage.window(|window, cx| {
+        let hosted = hosted_remotes(Session::global(cx).read(cx)).remove(0);
+        let source = Some("feature/palette".to_owned());
+        new_pull_request::open(
+            NewRequest {
+                source,
+                ..NewRequest::new(hosted)
+            },
+            window,
+            cx,
+        );
+    });
+    stage.write("A new palette");
+    stage.shot("pull-request-new");
+    // Without the push, which would reach the network.
+    stage.click(471., 730.);
+    stage.click(902., 798.);
+    let sent = stage.github.sent();
+    assert_eq!(sent.len(), 2, "the pull request was not created: {sent:?}");
+    assert_eq!(sent[1].1["title"], "A new palette");
+    assert_eq!(
+        (&sent[1].1["head"], &sent[1].1["base"]),
+        (&"feature/palette".into(), &"main".into())
+    );
+    stage.shot("pull-request-created");
+}
+
+fn comparisons() {
+    let mut stage = Stage::new();
+    let (source, target) = ("main".to_owned(), "feature/palette".to_owned());
+    stage.window(|_, cx| menus::show_screen(Screen::CompareBranches { source, target }, cx));
+    stage.shot("compare-branches");
+    stage.window(|_, cx| menus::show_screen(Screen::Reflog, cx));
+    stage.shot("reflog");
+}
+
+#[cfg(unix)]
+fn agents() {
+    let mut stage = Stage::new();
+    let directory = stage.path().parent().unwrap().join("agent-worktree");
+    let repository = stage.path();
+    git(
+        &repository,
+        &["worktree", "add", "-q", "-b", "side", "../side"],
+    );
+    let id = stage.window(|_, cx| {
+        let task = NewTask {
+            title: "Refresh the palette".to_owned(),
+            prompt: "Use calmer colors".to_owned(),
+            agent: AgentKind::Codex,
+            setup: None,
+        };
+        let worktree = NewWorktree {
+            branch: Some("agent/palette".to_owned()),
+            existing_branch: false,
+            base: None,
+            directory: Some(directory),
+        };
+        Services::get(cx)
+            .agents
+            .start_in_new_worktree(&repository, task, worktree)
+            .unwrap()
+    });
+    session(&mut stage, |session, window, cx| {
+        session.show_agents = true;
+        session.show_agent(Some(id.clone()), cx);
+        session.refresh(None, window, cx);
+    });
+    stage.shot("agents");
+    let text = stage.window(|_, cx| Services::get(cx).agents.terminal(&id).unwrap().text());
+    assert!(text.contains("Reading src/theme.js"), "{text}");
+    stage.window(|_, cx| {
+        Services::get(cx)
+            .agents
+            .shutdown(std::time::Duration::from_millis(200))
+    });
+}

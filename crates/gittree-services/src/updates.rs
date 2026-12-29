@@ -667,7 +667,9 @@ mod tests {
         fs::write(&program, "1").unwrap();
         fs::write(&new, "2").unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-        File::open(&program).unwrap().set_modified(old).unwrap();
+        let file = File::options().write(true).open(&program).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
         let watch = InstallWatch::of(Some(program.clone()));
         assert_eq!(watch.replaced(), None);
         replace_program(&new, &program).unwrap();

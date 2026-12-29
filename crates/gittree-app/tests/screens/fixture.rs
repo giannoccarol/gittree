@@ -17,7 +17,7 @@ use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -27,7 +27,6 @@ pub struct Stage {
     events: Receiver<ServiceEvent>,
     folder: TempDir,
     pub github: GitHub,
-    _turn: MutexGuard<'static, ()>,
 }
 
 #[derive(Default)]
@@ -146,12 +145,8 @@ fn agent(folder: &Path) -> PathBuf {
     path
 }
 
-/// Languages and fonts belong to the process, so windows take turns.
-static TURN: Mutex<()> = Mutex::new(());
-
 impl Stage {
     pub fn new() -> Self {
-        let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = TempDir::new().unwrap();
         let path = repository(folder.path());
         let data = folder.path().join("data");
@@ -195,7 +190,6 @@ impl Stage {
             events,
             folder,
             github: provider,
-            _turn: turn,
         };
         stage.settle();
         stage

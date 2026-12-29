@@ -69,7 +69,7 @@ jobs:
       - name: Check the code
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Build the program
         run: cargo build --release --locked -p gittree-app --target ${{ matrix.target }}
       - name: Install packaging tools
