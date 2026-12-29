@@ -8,14 +8,13 @@ use gittree_services::hosting::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Task, Window, div, px,
-    relative,
 };
-use gpui_component::input::{InputEvent, Textarea, TextareaState};
+use gpui_component::input::{InputEvent, TextareaState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 use std::time::Duration;
 
-use super::diff_view::{DiffEvent, DiffView};
+use super::diff_view::{DiffEvent, DiffView, line_counts};
 use super::pull_requests::{Hosted, state_badge};
 use crate::assets::icon;
 use crate::diff::{DiffFile, FileState, parse_patch};
@@ -26,9 +25,8 @@ use crate::session::Session;
 use crate::theme::{ActivePalette, RADIUS};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Question, Tone, Translated, badge, card, code, dropdown_with_reasons,
-    empty_state, heading, loading, notice, primary, secondary_text, small_icon_button, small_pill,
-    toast, toast_error,
+    Disableable, Form, Question, Tone, Translated, badge, chip, code, corners, empty_state,
+    field_dropdown, loading, primary, small_icon_button, small_pill, text_area, toast, toast_error,
 };
 use crate::work::Work;
 
@@ -80,6 +78,7 @@ impl PullRequestView {
         let diff = cx.new(|cx| {
             let mut diff = DiffView::new(cx);
             diff.comments = true;
+            diff.bare = true;
             diff
         });
         cx.subscribe_in(&diff, window, |this: &mut Self, _, event, window, cx| {
@@ -401,11 +400,11 @@ impl PullRequestView {
     fn overview(&self, detail: &PullRequestDetail, cx: &mut Context<Self>) -> Div {
         let pull = &detail.summary;
         let conflicts = detail.mergeability == Mergeability::Conflicts;
+        // Only what needs attention has a color.
         let checks = match pull.checks {
-            Checks::Unknown => Tone::Neutral,
-            Checks::Running => Tone::Info,
-            Checks::Passed => Tone::Success,
-            Checks::Failed => Tone::Error,
+            Checks::Unknown | Checks::Passed => None,
+            Checks::Running => Some(Tone::Info),
+            Checks::Failed => Some(Tone::Error),
         };
         let count = detail.checks.len();
         let route = tr!(
@@ -414,11 +413,18 @@ impl PullRequestView {
             target = pull.target
         );
         let (mergeable, tone) = match detail.mergeability {
-            Mergeability::Ready => ("pullRequests.mergeReady", Tone::Success),
+            Mergeability::Ready => ("pullRequests.mergeReady", None),
             Mergeability::Blocked | Mergeability::Conflicts => {
-                ("pullRequests.mergeBlocked", Tone::Warning)
+                ("pullRequests.mergeBlocked", Some(Tone::Warning))
             }
-            Mergeability::Unknown => ("pullRequests.mergeUnknown", Tone::Neutral),
+            Mergeability::Unknown => ("pullRequests.mergeUnknown", None),
+        };
+        let p = *cx.palette();
+        let fact = |text: SharedString, tone: Option<Tone>| match tone {
+            Some(tone) => badge(text, tone, cx),
+            None => badge(text, Tone::Neutral, cx)
+                .bg(gpui::transparent_black())
+                .text_color(p.text_primary),
         };
         let reviewers = detail.reviewers.iter().map(|reviewer| {
             let (name, tone) = match reviewer.verdict {
@@ -435,8 +441,12 @@ impl PullRequestView {
                 .child(reviewer.login.clone())
         });
         let url = self.hosted.repository.pull_request_url(pull.number);
-        card(cx)
-            .child(heading(pull.title.clone()).text_size(px(14.)))
+        section(cx)
+            .child(
+                section_title(pull.title.clone())
+                    .text_size(px(14.))
+                    .line_height(px(20.3)),
+            )
             .child(
                 h_flex()
                     .flex_wrap()
@@ -447,24 +457,25 @@ impl PullRequestView {
                         conflicts,
                         cx,
                     ))
-                    .child(badge(route, Tone::Info, cx).max_w_full().truncate())
-                    .child(badge(t(mergeable), tone, cx))
-                    .child(badge(
-                        tr!("pullRequests.checksCount", count = count),
-                        checks,
-                        cx,
-                    )),
+                    .child(
+                        badge(route, Tone::Neutral, cx)
+                            .max_w_full()
+                            .bg(p.primary_soft)
+                            .text_color(p.text_link),
+                    )
+                    .child(fact(t(mergeable), tone))
+                    .child(fact(tr!("pullRequests.checksCount", count = count), checks)),
             )
             .when(!detail.reviewers.is_empty(), |this| {
                 this.child(h_flex().flex_wrap().gap(px(8.)).children(reviewers))
             })
             .child(
-                h_flex()
-                    .flex_wrap()
+                v_flex()
                     .gap(px(8.))
                     .when(detail.capabilities.checkout, |this| {
                         this.child(
                             small_pill("checkout-source", t("pullRequests.checkoutSource"))
+                                .w_full()
                                 .icon(icon("git-branch"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.checkout(window, cx);
@@ -473,6 +484,7 @@ impl PullRequestView {
                     })
                     .child(
                         small_pill("open-pull-request", t("pullRequests.openInBrowser"))
+                            .w_full()
                             .icon(icon("arrow-square-out"))
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     ),
@@ -489,35 +501,41 @@ impl PullRequestView {
         let chips = files.items.iter().enumerate().map(|(index, file)| {
             let active = index == self.file;
             let path = file.path.clone();
-            small_pill(("pull-request-file", index), path.clone())
+            chip(("pull-request-file", index), path.clone(), active, cx)
                 .max_w_full()
-                .h(px(26.))
                 .tooltip(path)
-                .when(active, |this| {
-                    this.bg(p.primary_soft)
-                        .border_color(p.border_strong)
-                        .text_color(p.text_link)
-                })
                 .on_click(cx.listener(move |this, _, _, cx| this.show_file(index, cx)))
         });
-        let rows = self
-            .diff
-            .read(cx)
-            .files
-            .first()
-            .map_or(4, |file| file.rows.len());
-        let height = px((rows as f32 * 22. + 64.).clamp(110., 340.));
-        card(cx)
-            .child(heading(tr!("pullRequests.filesCount", count = count)).text_size(px(13.)))
+        let shown = self.diff.read(cx).files.first();
+        #[expect(clippy::cast_precision_loss, reason = "a number of rows")]
+        let height = shown.map_or(110., |file| (file.rows.len() as f32 * 22.).min(320.));
+        let header = files.items.get(self.file).map(|file| {
+            h_flex()
+                .h(px(38.))
+                .px(px(12.))
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(p.border_subtle)
+                .bg(p.surface_secondary)
+                .child(
+                    code(file.path.clone(), cx)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.)),
+                )
+                .children(shown.map(|file| line_counts(file.additions, file.deletions, cx)))
+        });
+        section(cx)
+            .child(section_title(tr!("pullRequests.filesCount", count = count)))
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .children(chips)
                     .when(files.has_more, |this| {
                         this.child(
-                            small_pill("more-files", t("details.showMore"))
-                                .h(px(26.))
+                            chip("more-files", t("details.showMore"), false, cx)
                                 .loading(self.busy)
                                 .disabled(self.busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -528,11 +546,15 @@ impl PullRequestView {
             )
             .when(!files.items.is_empty(), |this| {
                 this.child(
-                    div()
-                        .h(height)
-                        .mx(px(-12.))
-                        .overflow_hidden()
-                        .child(self.diff.clone()),
+                    v_flex()
+                        .relative()
+                        .rounded(RADIUS)
+                        .border_1()
+                        .border_color(p.border_subtle)
+                        .bg(p.surface_primary)
+                        .children(header)
+                        .child(div().h(px(height)).child(self.diff.clone()))
+                        .child(corners(RADIUS, p.surface_secondary)),
                 )
             })
     }
@@ -560,11 +582,7 @@ impl PullRequestView {
                                     .child(comment.created_at.chars().take(10).collect::<String>()),
                             ),
                     )
-                    .child(
-                        div()
-                            .line_height(relative(1.45))
-                            .child(comment.body.clone()),
-                    )
+                    .child(div().line_height(px(18.85)).child(comment.body.clone()))
             });
             let (answered, settled) = (thread.clone(), thread.clone());
             v_flex()
@@ -610,12 +628,12 @@ impl PullRequestView {
                 )
         });
         let title = tr!("pullRequests.discussionsCount", count = count);
-        card(cx)
-            .child(heading(title).text_size(px(13.)))
+        section(cx)
+            .child(section_title(title))
             .children(threads.collect::<Vec<_>>())
     }
 
-    fn composer(&self, detail: &PullRequestDetail, cx: &mut Context<Self>) -> Div {
+    fn composer(&self, detail: &PullRequestDetail, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = *cx.palette();
         let requests = detail.capabilities.request_changes;
         let in_browser = t("pullRequests.gitlabRequestChanges");
@@ -642,7 +660,8 @@ impl PullRequestView {
                 cx.notify();
             });
         };
-        let choose = dropdown_with_reasons("review-event", events, &event, chosen);
+        let shape = (38., RADIUS, 13.);
+        let choose = field_dropdown("review-event", shape, events, &event, chosen, cx);
         let pending = |id: (&'static str, usize), place: String, body: &str| {
             let (kind, index) = id;
             h_flex()
@@ -699,14 +718,13 @@ impl PullRequestView {
         });
         let pending: Vec<_> = comments.chain(replies).collect();
         let count = self.draft.inline_comments.len();
-        card(cx)
-            .child(heading(t("pullRequests.review")).text_size(px(13.)))
+        section(cx)
+            .child(section_title(t("pullRequests.review")))
             .child(
-                Textarea::new(&self.body)
+                text_area(&self.body, 90., Some(p.border_focus), window, cx)
                     .aria_label(t("pullRequests.reviewPlaceholder"))
-                    .h(px(90.))
                     .rounded(RADIUS)
-                    .bg(p.surface_input),
+                    .text_size(px(13.)),
             )
             .children(pending)
             .child(choose)
@@ -722,8 +740,10 @@ impl PullRequestView {
                         )
                     })
                     .child(
-                        secondary_text(tr!("pullRequests.inlineCount", count = count), cx)
-                            .text_size(px(11.)),
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.text_secondary)
+                            .child(tr!("pullRequests.inlineCount", count = count)),
                     )
                     .child(
                         primary("submit-review", t("pullRequests.submitReview"))
@@ -735,24 +755,47 @@ impl PullRequestView {
     }
 
     fn stale_notice(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        notice(
-            Tone::Warning,
-            "warning",
-            t("pullRequests.staleDraft"),
-            "",
-            cx,
-        )
-        .child(
-            small_pill("review-again", t("pullRequests.reviewAgain")).on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.draft.head = this.summary.head.clone();
-                    this.stale = false;
-                    this.save(window, cx);
-                    cx.notify();
-                },
-            )),
-        )
+        let p = *cx.palette();
+        v_flex()
+            .items_start()
+            .p(px(12.))
+            .rounded(RADIUS)
+            .border_1()
+            .border_color(p.warning)
+            .bg(p.warning_soft)
+            .text_color(p.warning_text)
+            .child(t("pullRequests.staleDraft"))
+            .child(
+                small_pill("review-again", t("pullRequests.reviewAgain")).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.draft.head = this.summary.head.clone();
+                        this.stale = false;
+                        this.save(window, cx);
+                        cx.notify();
+                    },
+                )),
+            )
     }
+}
+
+/// One of the areas of a pull request.
+fn section(cx: &App) -> Div {
+    let p = cx.palette();
+    v_flex()
+        .p(px(12.))
+        .gap(px(12.))
+        .rounded(RADIUS)
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_secondary)
+}
+
+fn section_title(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(15.2))
+        .line_height(px(22.))
+        .font_weight(FontWeight::BOLD)
+        .child(text.into())
 }
 
 /// `src/theme.js:12`, for a discussion about a line.
@@ -784,22 +827,20 @@ fn diff_file(file: &PullRequestFile) -> Option<DiffFile> {
 }
 
 impl Render for PullRequestView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let content: AnyElement = match (&self.detail, &self.error) {
             (Some(detail), _) => {
                 // Azure DevOps sends no patches, so there is nothing to draw.
                 let area = v_flex()
                     .w_full()
-                    .max_w(px(980.))
-                    .mx_auto()
-                    .p(px(16.))
+                    .p(px(28.))
                     .gap(px(16.))
                     .child(self.overview(detail, cx))
                     .when(self.stale, |this| this.child(self.stale_notice(cx)))
                     .child(self.files(detail, cx))
                     .child(self.threads(detail, cx))
-                    .child(self.composer(detail, cx));
+                    .child(self.composer(detail, window, cx));
                 div()
                     .size_full()
                     .child(area)

@@ -449,12 +449,11 @@ impl Render for NewPullRequestForm {
                     .line_height(px(22.05)),
             )
             .child(
+                // The margins outside of what scrolls, which cuts its content.
                 div()
                     .mx(px(-4.))
                     .my(px(12.))
-                    .max_h(height)
-                    .child(area)
-                    .overflow_y_scrollbar(),
+                    .child(div().max_h(height).child(area).overflow_y_scrollbar()),
             )
             .child(
                 buttons()

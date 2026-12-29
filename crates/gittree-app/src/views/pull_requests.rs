@@ -25,11 +25,11 @@ use crate::i18n::{language, t};
 use crate::preferences::{Preferences, WorkspaceMode};
 use crate::services::Services;
 use crate::session::{Session, SessionEvent, Target};
-use crate::theme::ActivePalette;
+use crate::theme::{ActivePalette, RADIUS};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Question, Segment, Tone, Translated, badge, empty_state, loading, pill,
-    primary, reachable, search_field, segmented, small_pill, toast, toast_error,
+    Disableable, Form, Question, Segment, Tone, Translated, badge, chip, empty_state, loading,
+    pill, primary, reachable, segmented, small_pill, text_field, toast, toast_error,
 };
 use crate::work::Work;
 
@@ -106,6 +106,8 @@ pub fn state_badge(provider: Provider, pull: &PullRequest, conflicts: bool, cx: 
     };
     let text = t(&format!("pullRequests.{key}"));
     badge(text, Tone::Neutral, cx)
+        .text_size(px(11.))
+        .line_height(px(22.))
         .bg(background)
         .text_color(color)
 }
@@ -517,18 +519,13 @@ impl PullRequests {
             (Filter::All, "pullRequests.all"),
         ];
         let filters = filters.map(|(filter, key)| {
-            let active = filter == self.filter;
-            small_pill(("pull-request-filter", filter as usize), t(key))
-                .aria_selected(active)
-                .when(active, |this| {
-                    this.bg(p.primary_soft)
-                        .border_color(p.border_strong)
-                        .text_color(p.text_link)
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
+            let id = ("pull-request-filter", filter as usize);
+            chip(id, t(key), filter == self.filter, cx).on_click(cx.listener(
+                move |this, _, window, cx| {
                     this.filter = filter;
                     this.refresh(window, cx);
-                }))
+                },
+            ))
         });
         let user = self.status.as_ref().and_then(|status| status.user.as_ref());
         let ready = user.is_some() && self.hosted(cx).is_some();
@@ -554,8 +551,9 @@ impl PullRequests {
             .flex_wrap()
             .min_h(px(65.))
             .px(px(12.))
-            .py(px(12.))
-            .gap(px(12.))
+            .py(px(8.))
+            .gap_x(px(12.))
+            .gap_y(px(8.))
             .border_b_1()
             .border_color(p.border_subtle)
             .child(providers)
@@ -586,11 +584,20 @@ impl PullRequests {
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
                     )
                     .child(
-                        search_field(&self.search, "magnifying-glass", window, cx)
-                            .flex_none()
-                            .w(px(200.)),
+                        div().flex_none().w(px(240.)).child(
+                            text_field(&self.search, 34., Some(p.border_focus), window, cx)
+                                .rounded_full()
+                                .text_size(px(13.))
+                                .cleanable(true),
+                        ),
                     )
-                    .child(account),
+                    .child(
+                        account
+                            .h(px(30.))
+                            .px(px(12.))
+                            .bg(p.surface_secondary)
+                            .border_color(p.border_subtle),
+                    ),
             )
     }
 
@@ -603,7 +610,7 @@ impl PullRequests {
                 .flex_none()
                 .min_h(px(42.))
                 .px(px(16.))
-                .py(px(6.))
+                .py(px(8.))
                 .gap(px(8.))
                 .border_b_1()
                 .border_color(p.border_default)
@@ -675,6 +682,8 @@ impl PullRequests {
         let avatar = h_flex()
             .flex_none()
             .size(px(34.))
+            // Its column is a little wider.
+            .mr(px(8.))
             .justify_center()
             .rounded_full()
             .border_1()
@@ -687,7 +696,7 @@ impl PullRequests {
             .h(px(64.))
             .px(px(12.))
             .gap(px(12.))
-            .rounded(px(12.))
+            .rounded(RADIUS)
             .border_1()
             .border_color(if selected {
                 p.border_strong
@@ -712,6 +721,7 @@ impl PullRequests {
                     .child(
                         div()
                             .truncate()
+                            .line_height(px(18.85))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("#{} {}", pull.number, pull.title)),
                     )
@@ -719,14 +729,20 @@ impl PullRequests {
                         div()
                             .truncate()
                             .text_size(px(11.))
+                            .line_height(px(15.95))
                             .text_color(p.text_tertiary)
                             .child(meta),
                     ),
             )
-            .child(state_badge(self.provider, pull, false, cx))
-            .when(pull.review_requested, |this| {
-                this.child(badge(t("pullRequests.reviewRequested"), Tone::Info, cx))
-            })
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .child(state_badge(self.provider, pull, false, cx))
+                    .when(pull.review_requested, |this| {
+                        this.child(badge(t("pullRequests.reviewRequested"), Tone::Success, cx))
+                    }),
+            )
             .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)));
         div()
             .w_full()

@@ -66,6 +66,8 @@ pub struct DiffView {
     pub comments: bool,
     /// Whether each file has its name on top.
     pub headers: bool,
+    /// Whoever shows it draws the frame and the name of the only file.
+    pub bare: bool,
 }
 
 impl DiffView {
@@ -89,6 +91,7 @@ impl DiffView {
             explain: false,
             comments: false,
             headers: true,
+            bare: false,
         }
     }
 
@@ -239,6 +242,9 @@ impl DiffView {
         let first = index == 0;
         // The list ignores the margins of its rows, so the space is padding.
         let sides = |element: AnyElement| {
+            if self.bare {
+                return element;
+            }
             let area = div()
                 .when(first, |this| this.border_t_1())
                 .border_l_1()
@@ -253,6 +259,7 @@ impl DiffView {
                 .into_any_element()
         };
         match self.lines.get(index) {
+            Some(Line::File(_) | Line::End) if self.bare => div().into_any_element(),
             Some(Line::File(file)) => div()
                 .px(px(12.))
                 .pt(px(if *file == 0 { 12. } else { 2. }))
@@ -412,8 +419,11 @@ impl DiffView {
             .cloned();
         let action = self.hunk_action.clone().zip(id);
         h_flex()
+            .w_full()
             .min_h(px(if action.is_some() { 38. } else { 22. }))
             .px(px(12.))
+            // Over the code, not over its numbers.
+            .when(self.bare, |this| this.pl(px(self.numbers() * 2. + 16.)))
             .gap(px(8.))
             .bg(p.diff_hunk)
             .text_color(p.info)
@@ -432,6 +442,12 @@ impl DiffView {
             .into_any_element()
     }
 
+    /// The width of the numbers of the lines.
+    #[expect(clippy::cast_precision_loss, reason = "a number of digits")]
+    fn numbers(&self) -> f32 {
+        (self.digits as f32 * 6.5 + 16.).max(36.)
+    }
+
     /// The number of a line. A click starts a comment where the view allows it.
     fn number(
         &self,
@@ -442,13 +458,10 @@ impl DiffView {
     ) -> impl IntoElement + use<> {
         let p = *cx.palette();
         let commented = number.filter(|_| self.comments);
-        #[expect(clippy::cast_precision_loss, reason = "a number of digits")]
-        let width = (self.digits as f32 * 6.5 + 16.).max(36.);
         div()
             .id((if old { "number-old" } else { "number-new" }, index))
             .flex_none()
-            .w(px(width))
-            .h_full()
+            .w(px(self.numbers()))
             .px(px(8.))
             .border_r_1()
             .border_color(p.border_subtle)
@@ -477,8 +490,8 @@ impl DiffView {
         let element = self.code_line(row, cx);
         let numbers = h_flex()
             .flex_none()
-            .h_full()
             .items_stretch()
+            .when(self.bare, |this| this.pl(px(8.)))
             .child(self.number((index, file), row.old, true, cx))
             .child(self.number((index, file), row.new, false, cx));
         let line = h_flex()
@@ -627,6 +640,9 @@ impl DiffView {
 
     /// The header of the file whose lines fill the top of the view.
     fn pinned_header(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.bare {
+            return None;
+        }
         let top = self.state.logical_scroll_top();
         if !self.headers {
             return self.pinned_hunk(top, cx);

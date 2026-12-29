@@ -1289,15 +1289,15 @@ impl Settings {
                 .child(icon(sign).size(px(9.)))
                 .on_click(cx.listener(move |this, _, window, cx| this.step_limit(by, window, cx)))
         };
-        // They are only there under the pointer.
+        // They are only seen under the pointer.
         let steps = v_flex()
             .absolute()
             .right(px(10.))
             .top(px(6.))
             .bottom(px(6.))
             .w(px(14.))
-            .invisible()
-            .group_hover("limit", |style| style.visible())
+            .opacity(0.)
+            .group_hover("limit", |style| style.opacity(1.))
             .child(step("limit-more", "caret-up", 1))
             .child(step("limit-less", "caret-down", -1));
         let concurrency = ringed(field, px(18.), &handle, window, cx)

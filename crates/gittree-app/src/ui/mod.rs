@@ -222,6 +222,30 @@ pub fn icon_pill(
         .tooltip(label)
 }
 
+/// A low button that stays lit when it is chosen: a filter, or a file.
+pub fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    cx: &App,
+) -> Button {
+    let p = cx.palette();
+    small_pill(id, label)
+        .h(px(26.))
+        .font_weight(FontWeight::NORMAL)
+        .aria_selected(active)
+        .map(|this| match active {
+            true => this
+                .bg(p.primary_soft)
+                .border_color(p.border_strong)
+                .text_color(p.text_link),
+            false => this
+                .bg(p.surface_secondary)
+                .border_color(p.border_subtle)
+                .text_color(p.text_secondary),
+        })
+}
+
 /// Button that opens a menu with one choice for each option.
 pub fn dropdown<T: Clone + PartialEq + 'static>(
     id: impl Into<ElementId>,
@@ -605,11 +629,16 @@ pub fn panel(cx: &App) -> Div {
 /// Paints what is behind a [`panel`] over its corners: it can cut its content
 /// only along straight lines. It must be the last child.
 pub fn panel_corners(cx: &App) -> impl IntoElement + use<> {
-    let color = cx.palette().surface_shell;
+    corners(RADIUS_PANEL, cx.palette().surface_shell)
+}
+
+/// Goes over the content of a box with a border. `behind` is the color around
+/// the box.
+pub fn corners(radius: Pixels, behind: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            let (radius, center) = (RADIUS_PANEL, bounds.center());
+            let center = bounds.center();
             for corner in [
                 bounds.origin,
                 bounds.top_right(),
@@ -633,13 +662,13 @@ pub fn panel_corners(cx: &App) -> impl IntoElement + use<> {
                 );
                 path.close();
                 if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
+                    window.paint_path(path, behind);
                 }
             }
         },
     )
     .absolute()
-    // The border of the panel is outside of its content.
+    // The border of the box is outside of its content.
     .inset(px(-1.))
 }
 
