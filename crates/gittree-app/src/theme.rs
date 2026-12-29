@@ -1,7 +1,7 @@
 //! Colors of the interface. The names follow DESIGN.md; views never contain
 //! raw colors.
 
-use gpui::{App, Global, Hsla, Pixels, SharedString, px, rgba};
+use gpui::{App, BoxShadow, Global, Hsla, Pixels, SharedString, px, rgba};
 use gpui_component::{ActiveTheme, Theme, ThemeMode};
 
 use crate::preferences::{Appearance, Preferences};
@@ -16,12 +16,13 @@ macro_rules! palette {
         #[derive(Debug, Clone, Copy)]
         pub struct Palette {
             pub dark: bool,
+            tone: &'static str,
             $(pub $name: Hsla,)*
         }
 
         impl Palette {
             fn base(dark: bool) -> Self {
-                Self { dark, $($name: color(if dark { $dark } else { $light }),)* }
+                Self { dark, tone: "", $($name: color(if dark { $dark } else { $light }),)* }
             }
         }
     };
@@ -358,6 +359,27 @@ fn apply_surfaces(palette: &mut Palette, colors: &Surfaces) {
     palette.border_strong = border_strong;
 }
 
+/// Color of the shadows in the tones of the light theme, and the hundredths of
+/// it near a surface, in its halo, under a menu and under a window.
+const LIGHT_SHADOWS: [(&str, u32, [u32; 4]); 5] = [
+    ("frost", 0x102a_4c00, [6, 4, 8, 12]),
+    ("pure", 0x1818_1b00, [6, 4, 8, 12]),
+    ("sand", 0x5c44_2300, [7, 5, 9, 13]),
+    ("sage", 0x2642_2a00, [6, 4, 8, 12]),
+    ("lilac", 0x3a2a_5c00, [6, 4, 8, 12]),
+];
+
+/// How far a surface is from what is under it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Height {
+    /// Cards and the chosen button of a row.
+    Low,
+    /// Menus and messages.
+    Middle,
+    /// Windows over the others.
+    High,
+}
+
 impl Global for Palette {}
 
 impl Palette {
@@ -365,12 +387,38 @@ impl Palette {
         let dark = appearance == Appearance::Dark;
         let mut palette = Self::base(dark);
         let tones = if dark { &DARK_TONES } else { &LIGHT_TONES };
-        let (_, surfaces) = tones
+        let (name, surfaces) = tones
             .iter()
             .find(|(name, _)| *name == tone)
             .unwrap_or(&tones[0]);
         apply_surfaces(&mut palette, surfaces);
+        palette.tone = name;
         palette
+    }
+
+    pub fn shadow(&self, height: Height) -> Vec<BoxShadow> {
+        let (_, tint, [near, halo, middle, high]) = LIGHT_SHADOWS
+            .into_iter()
+            .find(|(name, ..)| *name == self.tone)
+            .unwrap_or(LIGHT_SHADOWS[0]);
+        // How far down, blur of CSS, hundredths of strength.
+        let layers = match (self.dark, height) {
+            (false, Height::Low) => vec![(1., 2., near), (4., 12., halo)],
+            (false, Height::Middle) => vec![(12., 32., middle)],
+            (false, Height::High) => vec![(24., 64., high)],
+            (true, Height::Low) => vec![(2., 8., 35), (1., 2., 25)],
+            (true, Height::Middle) => vec![(16., 36., 45), (8., 16., 30)],
+            (true, Height::High) => vec![(28., 72., 55), (16., 48., 40)],
+        };
+        let tint = if self.dark { 0 } else { tint };
+        layers
+            .into_iter()
+            .map(|(down, blur, strength)| {
+                let color = color(tint | (strength * 255 / 100));
+                // Half of it, because GPUI wants the deviation of the blur.
+                BoxShadow::new(px(0.), px(down), color).blur_radius(px(blur / 2.))
+            })
+            .collect()
     }
 
     /// Color of a lane of the commit graph.
@@ -454,7 +502,17 @@ pub fn ansi(index: u8) -> Hsla {
     }
 }
 
-pub const FONT: &str = "DM Sans";
+/// GPUI has no letter spacing: each kind of text has the font with its own.
+/// See `assets/fonts/make.py`.
+pub const FONT: &str = "DM Sans Text";
+/// Buttons, fields and lists of choices, where 1.x did not tighten the letters.
+pub const FONT_BUTTON: &str = "DM Sans Button";
+/// Small capitals over a title or a group. Only semibold.
+pub const FONT_CAPTION: &str = "DM Sans Caption";
+/// Titles from 13 points up, semibold and bold.
+pub const FONT_TITLE: &str = "DM Sans Title";
+/// The title of the welcome screen, bold.
+pub const FONT_DISPLAY: &str = "DM Sans Display";
 
 pub const RADIUS_SMALL: Pixels = px(8.);
 pub const RADIUS: Pixels = px(12.);

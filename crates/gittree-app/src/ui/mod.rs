@@ -40,7 +40,9 @@ use attempt::waiting;
 
 use crate::assets::icon;
 use crate::i18n::t;
-use crate::theme::{ActivePalette, RADIUS, RADIUS_PANEL, mono};
+use crate::theme::{
+    ActivePalette, FONT_BUTTON, FONT_CAPTION, FONT_TITLE, Height, RADIUS, RADIUS_PANEL, mono,
+};
 
 const PILL: ButtonRounded = ButtonRounded::Size(px(999.));
 
@@ -105,6 +107,7 @@ fn labeled(
     let label = label.into();
     button(id)
         .rounded(PILL)
+        .font_family(FONT_BUTTON)
         .accessibility_label(label.clone())
         .child(div().text_size(px(text)).font_weight(weight).child(label))
 }
@@ -120,7 +123,20 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button 
 
 /// The buttons of the bars at the top of the window.
 pub fn bar_pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    labeled(id, label, 12., FontWeight::SEMIBOLD)
+    bar_button(id, label, FontWeight::MEDIUM)
+}
+
+/// The ones of them that talk with a remote.
+pub fn strong_bar_pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    bar_button(id, label, FontWeight::SEMIBOLD)
+}
+
+fn bar_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    weight: FontWeight,
+) -> Button {
+    labeled(id, label, 12., weight)
         .secondary()
         .with_size(icon_size(16.))
         .h(px(32.))
@@ -210,6 +226,7 @@ pub fn dropdown_with_reasons<T: Clone + PartialEq + 'static>(
     button(id)
         .secondary()
         .rounded(PILL)
+        .font_family(FONT_BUTTON)
         .h(px(34.))
         .w_full()
         .px(px(12.))
@@ -305,7 +322,9 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
             .rounded(PILL)
             .h(px(height))
             .px(px(if small { 12. } else { 16. }))
-            .when(selected, |this| this.bg(p.surface_primary).shadow_xs())
+            .when(selected, |this| {
+                this.bg(p.surface_primary).shadow(p.shadow(Height::Low))
+            })
             .disabled(option.disabled)
             .aria_selected(selected)
             .accessibility_label(option.label.clone())
@@ -488,6 +507,7 @@ pub fn card(cx: &App) -> Div {
 /// Small caption over a title.
 pub fn eyebrow(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
+        .font_family(FONT_CAPTION)
         .text_size(px(10.))
         .line_height(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -497,6 +517,7 @@ pub fn eyebrow(text: impl Into<SharedString>, cx: &App) -> Div {
 
 pub fn heading(text: impl Into<SharedString>) -> Div {
     div()
+        .font_family(FONT_TITLE)
         .text_size(px(16.))
         .line_height(px(23.))
         .font_weight(FontWeight::SEMIBOLD)
@@ -797,7 +818,7 @@ fn message(kind: Tone, text: SharedString, cx: &mut Context<Notification>) -> An
         .border_1()
         .border_color(p.border_default)
         .bg(p.surface_primary)
-        .shadow_md()
+        .shadow(p.shadow(Height::Middle))
         .child(
             h_flex()
                 .flex_none()
