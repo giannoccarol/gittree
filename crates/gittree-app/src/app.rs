@@ -6,8 +6,8 @@ use gittree_services::single_instance::{Message, claim};
 use gittree_services::vault::SystemKeyring;
 use gpui::prelude::*;
 use gpui::{
-    App, AsyncApp, Bounds, WindowBounds, WindowDecorations, WindowHandle, WindowOptions, point, px,
-    size,
+    App, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle,
+    WindowOptions, point, px, size,
 };
 use gpui_component::{Root, TitleBar};
 use std::sync::Arc;
@@ -154,6 +154,11 @@ fn open_window(cx: &mut App) -> gpui::Task<gpui::Result<WindowHandle<Root>>> {
         app_id: Some(APP_ID.to_owned()),
         // The header carries the window buttons, on every desktop.
         window_decorations: Some(WindowDecorations::Client),
+        titlebar: Some(TitlebarOptions {
+            // In the middle of a header of 54 points.
+            traffic_light_position: Some(point(px(12.), px(20.))),
+            ..TitleBar::title_bar_options()
+        }),
         ..TitleBar::window_options()
     };
     cx.open_window(options, |window, cx| {
