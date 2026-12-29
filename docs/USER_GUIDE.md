@@ -103,7 +103,7 @@ For Feature and Bug fix, GitTree inspects local and remote branch folders before
 
 If the project has no matching folders, the defaults are `feature/` and `bugfix/`.
 
-Descriptions are normalized to lowercase, spaces become hyphens and unsupported characters are removed. The final branch name is shown before creation. Existing local names are rejected immediately, while the main process still performs Git's complete ref validation.
+Descriptions are normalized to lowercase, spaces become hyphens and unsupported characters are removed. The final branch name is shown before creation. Existing local names are rejected immediately, while GitTree still performs Git's complete ref validation.
 
 Creating the branch starts from the current `HEAD`, checks out the new branch and refreshes the workspace. The Custom option preserves the previous ability to use another hierarchy, such as `release/version-2`.
 
@@ -203,6 +203,7 @@ Selections only update the in-memory Result. GitTree writes and stages the file 
 
 ## Environment requirements
 
-- **Node.js 22+** and **Git** to run from source.
+- **Git** to use GitTree; the Rust toolchain as well to build it from source.
+- On Linux, glibc 2.35 or newer (Ubuntu 22.04, Debian 12) and a graphics driver with Vulkan or OpenGL.
 - GitTree recommends **Git 2.45.1 or newer**: older versions lack fixes for local-clone and submodule vulnerabilities. If your Git is older, a warning appears in Settings → About (operations still work, but are not recommended).
 - A `--log-level=debug|info|warn|error` command-line flag raises the verbosity of the structured log written to the user-data `logs` folder (tokens are redacted).

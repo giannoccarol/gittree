@@ -2,7 +2,29 @@
 
 These instructions apply to the entire repository.
 
-## Product invariants
+## Two codebases until the cutover
+
+GitTree 2 is the native Rust program in `crates/` (ADR-0011). GitTree 1.x, the Electron application in `src/`, stays in the tree as the reference for behavior and is removed in one separate step. New features go only into `crates/`; `src/` receives fixes at most.
+
+## Rust rules
+
+- Dependencies point one way: `gittree-app -> gittree-services -> gittree-core`. The core knows neither the network nor the interface.
+- Start Git with separate arguments, never through a shell. Validate paths, refs, remotes and URLs at the public API of `gittree-core`.
+- Every operation of a repository goes through its queue (ADR-0001).
+- Never block the interface: Git, files and network run on background threads, and a late answer for something no longer shown is dropped.
+- `unsafe` is denied. Clippy stays without warnings and `cargo fmt` without differences.
+- Every text exists in `assets/locales/en.json` and `it.json`.
+- Colors, radii and sizes come from `theme.rs`.
+- Tests use real temporary repositories; the screen tests draw the real window without a display.
+- Code for one system must also compile when it is not the one in use: CI builds Linux, Windows and macOS.
+- Keep GitTree local and privacy-first: no telemetry, repository upload or automatic diagnostics upload.
+- File names, installer identity and update manifests follow `docs/RELEASING.md`: 1.x clients depend on them.
+
+Before a checkpoint run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
+
+The sections below apply to `src/` only, except the change workflow and the skills.
+
+## Product invariants (1.x)
 
 - Keep the stack vanilla: TypeScript with strict typing, Electron and the native DOM — no framework, no bundler.
 - The ADR-0008 migration is complete: every module under `src/` is `.mts` except `src/renderer/i18n.js`, the documented classic-script exception carrying translation resources. New source files are `.mts` with `strict` typing; never add new `.js` under `src/`.

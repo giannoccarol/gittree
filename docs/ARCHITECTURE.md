@@ -1,6 +1,41 @@
 # GitTree architecture
 
-GitTree runs on a TypeScript, native DOM stack with no framework and no
+## GitTree 2: the native program
+
+One process, one Cargo workspace (ADR-0011):
+
+```text
+gittree-app       window, views, theme, texts
+  -> gittree-services   workspace, hosting, vault, AI, agents, updates
+    -> gittree-core       Git, validation, per-repository queue
+```
+
+| Capability | Owner |
+| --- | --- |
+| Start, windows, shortcuts, single instance | `gittree-app/src/app.rs` |
+| Open repository, selection, refreshing, running operations | `gittree-app/src/session.rs` |
+| Long work off the interface thread | `gittree-app/src/work.rs` |
+| Screens and dialogs | `gittree-app/src/views/`, one file per surface |
+| Shared controls and smooth scrolling | `gittree-app/src/ui/` |
+| Colors, sizes, light and dark theme | `gittree-app/src/theme.rs` |
+| Registered repositories and queue identity | `gittree-services/src/workspace.rs` |
+| Pull requests of GitHub, GitLab and Azure DevOps | `gittree-services/src/hosting/` |
+| Encrypted accounts and drafts | `gittree-services/src/vault.rs` |
+| Commit messages and descriptions | `gittree-services/src/ai/` |
+| Agent sessions and terminals | `gittree-services/src/agents/`, `terminal.rs`, `pty.rs` |
+| Updates | `gittree-services/src/updates.rs` |
+| Every Git command | `gittree-core/src/git/`, started in `exec.rs`, ordered in `queue.rs` |
+| Checks on untrusted input | `gittree-core/src/validate.rs`, `remote_url.rs` |
+| Installers | `packaging/` |
+
+Views read the session and ask it to act; they never start Git themselves.
+Network access and the keyring sit behind small traits, so tests replace them.
+
+## GitTree 1.x: the Electron application
+
+The rest of this document describes `src/`, kept until the final cutover.
+
+GitTree 1.x runs on a TypeScript, native DOM stack with no framework and no
 bundler. The goal is not to create more layers: it is to make ownership
 obvious, keep public contracts stable and place volatile details behind
 narrow Seams.

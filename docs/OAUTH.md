@@ -26,13 +26,7 @@ GitLab self-hosted non entra nel vault OAuth di questa versione: creazione, merg
 
 ## Build
 
-La pipeline passa le variabili a `prepare:assets`, che genera:
-
-```text
-build/oauth-config.json
-```
-
-electron-builder copia il file nelle risorse dell’app. Il controllo:
+La pipeline passa le variabili alla compilazione, che scrive i valori nel programma. Senza client ID, GitHub e GitLab si collegano con un token di accesso. Il controllo:
 
 ```powershell
 npm run release:check
@@ -42,10 +36,11 @@ fallisce quando uno dei client ID è assente o malformato.
 
 ## Archiviazione e revoca
 
-- Windows e macOS usano il backend del sistema operativo esposto da Electron `safeStorage`.
-- Linux usa `safeStorage` soltanto quando il backend selezionato è cifrato.
-- Con backend Linux `basic_text`, token e draft restano esclusivamente in memoria.
+- Account e bozze sono in `hosting-vault.bin`, cifrato con XChaCha20-Poly1305.
+- La chiave è nel portachiavi del sistema: Credential Manager, Keychain o Secret Service.
+- Senza portachiavi, token e bozze restano esclusivamente in memoria.
+- I file cifrati dalla 1.x non sono leggibili: serve accedere di nuovo.
 - Logout elimina l’account attivo del provider dal vault locale.
 - La revoca server-side resta disponibile nelle impostazioni GitHub o GitLab dell’utente.
 
-Token, refresh token e header HTTP non attraversano il preload e non vengono inseriti nei log operazioni.
+Token, refresh token e header HTTP non arrivano alle viste e non vengono inseriti nei log.

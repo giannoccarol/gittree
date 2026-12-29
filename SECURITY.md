@@ -11,9 +11,9 @@ Non pubblicare vulnerabilità sfruttabili in una issue pubblica. Utilizzare una 
 
 ## Modello di sicurezza
 
-GitTree usa `contextIsolation`, mantiene `nodeIntegration` disabilitato nel renderer ed espone IPC esplicite attraverso il preload. I comandi Git raw non sono accessibili all’interfaccia.
+GitTree è un programma nativo: non contiene un browser né esegue JavaScript. Il contenuto dei repository è sempre trattato come dato non fidato. Git viene avviato con argomenti separati, mai attraverso una shell.
 
-Percorsi, branch, remote e URL esterni vengono validati nel processo main. Gli aggiornamenti OTA devono essere distribuiti tramite artefatti firmati e manifest generati dalla pipeline ufficiale.
+Percorsi, branch, remote e URL esterni vengono validati in `gittree-core` prima di arrivare a Git. Gli aggiornamenti OTA devono essere distribuiti tramite artefatti firmati e manifest generati dalla pipeline ufficiale.
 
 ## Versioni supportate
 

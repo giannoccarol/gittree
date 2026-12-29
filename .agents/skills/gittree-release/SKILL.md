@@ -12,7 +12,7 @@ Ship one complete release from a clean, validated commit. Use the repository wor
 Before changing release state, read:
 
 - `package.json`
-- `electron-builder.yml`
+- `packaging/electron-builder.yml`, `packaging/stage.mjs`
 - `.github/workflows/release.yml`
 - `docs/RELEASING.md`
 - `docs/UPDATES.md`
@@ -34,8 +34,7 @@ Resolve facts instead of assuming them:
   - `GITTREE_GITLAB_CLIENT_ID`
 - Treat signing as capability-based:
   - Windows signing is optional but recommended.
-  - macOS OTA requires both signing and notarization credentials.
-  - Unsigned macOS releases must expose only the manual DMG, never a broken OTA feed.
+  - macOS releases expose only the DMG, which the program opens by itself; never publish an OTA feed.
 
 The workflow's scoped `contents: write` permission is sufficient. Do not broaden the repository-wide default workflow permission without a demonstrated need.
 
@@ -57,13 +56,14 @@ Run every gate before creating the tag:
 
 ```text
 npm run release:check
-npm run validate
-npm run test:renderer-ui
-npm run perf:renderer
+npm run test:contracts
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 git diff --check
 ```
 
-The renderer regression and performance scripts require GitTree to run with the local CDP endpoint expected by the scripts. Start the repository's Electron binary with `--remote-debugging-port=9222`, retain its exact PID, run both commands, and close only that process afterward.
+The `native` jobs of `ci.yml` must be green on Linux, Windows and macOS for the same commit. Try their packages by hand on Windows and macOS before a major release.
 
 Do not dismiss a failed gate. Reproduce it from a fresh app process, distinguish an app regression from a test race, fix the cause, and rerun the original gate.
 
@@ -102,9 +102,8 @@ Read the final release and assets with `gh release view`. Confirm:
 - the release is public and not a draft;
 - stable tags are latest releases and prerelease tags are marked prerelease;
 - Windows contains NSIS installer, blockmap, and `latest.yml`;
-- signed macOS contains DMG, ZIP update payload, metadata, and applicable blockmap;
-- unsigned macOS contains the manual DMG only;
-- Linux contains AppImage, DEB, `latest-linux.yml`, and applicable blockmap;
+- macOS contains one DMG per processor and no metadata;
+- Linux contains AppImage, DEB, Pacman package and `latest-linux.yml`;
 - OTA metadata version equals `package.json`;
 - metadata URLs and hashes refer to assets in the same release.
 

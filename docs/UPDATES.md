@@ -1,52 +1,57 @@
 # Architettura degli aggiornamenti OTA
 
-GitTree utilizza `electron-updater` e i manifest generati da electron-builder nelle GitHub Releases.
+GitTree legge le GitHub Releases, scarica il file adatto a come è stato installato e lo fa installare dal sistema. Il codice è in `crates/gittree-services/src/updates.rs`.
 
 ## Flusso applicativo
 
-1. Il controllo è attivo solo quando `app.isPackaged` è vero.
+1. Il controllo è attivo solo nelle build di rilascio.
 2. La prima verifica avviene dopo 15 secondi, quindi ogni sei ore.
 3. Una versione disponibile viene mostrata nella barra comandi.
 4. Il download parte soltanto dopo l’azione dell’utente.
-5. L’installazione richiede un secondo comando esplicito di riavvio.
-6. Se l’utente chiude normalmente l’app dopo il download, l’aggiornamento resta pronto per l’installazione.
+5. L’installazione richiede un secondo comando esplicito.
+6. Un file già scaricato e integro viene riutilizzato al controllo successivo.
 
-Su Windows (`oneClick: false`) l’installazione fresh mantiene il wizard assistito (directory inclusa). Gli aggiornamenti lanciati da `quitAndInstall(false, true)` passano `--updated`: `build/installer.nsh` salta install-mode e finish page, lascia solo la progress bar e riavvia l’app.
+L’impronta SHA-256 pubblicata da GitHub viene verificata dopo il download e di nuovo subito prima dell’installazione.
 
-Su Linux, `quitAndInstall` è supportato solo per AppImage. I pacchetti Pacman e DEB usano comunque `downloadUpdate()`: `electron-updater` seleziona dal manifest l’artefatto coerente con `resources/package-type`, ne verifica SHA-512 e restituisce il percorso esatto nella cache. GitTree conserva quel percorso invece di dedurlo dal nome della directory. L’installazione avviene con il package manager di sistema (`pkexec pacman -U --noconfirm --disable-sandbox --overwrite '*'`, `pkexec dpkg -i`) e non con `quitAndInstall`, che su pacman/deb può fallire. Pacman 7 non legge i file sotto `$HOME` nella sandbox e i PNG hicolor lasciati da build precedenti risultano “già presenti nel filesystem”: `--disable-sandbox` e `--overwrite '*'` evitano entrambi i fallimenti. Se il file in cache esiste già, lo stato resta `downloaded` e l’UI mostra **Installa**; un file mancante viene riportato come errore ripristinabile e non apre silenziosamente GitHub Releases. Dopo l’installazione la cache `pending/` viene svuotata; se il pacchetto in cache ha la stessa versione già installata (es. `pacman -U` manuale), viene ignorato e lo stato torna `idle`. Pacchetti Linux non riconosciuti o non pubblicati da GitTree restano nel flusso manuale. Dopo un aggiornamento, il single-instance lock passa la versione alla nuova istanza: se parte un binario più recente mentre il vecchio processo è ancora attivo, l’istanza precedente si rilancia dal file installato e termina. **Importante:** pacman aggiorna i file su disco ma non il processo Electron già avviato — serve chiudere completamente l’app (anche dal tray) e riaprirla.
+| Installazione | Come riconosce il tipo | Installazione dell’aggiornamento |
+| --- | --- | --- |
+| Pacman | `resources/package-type` | `pkexec pacman -U`, poi riavvio |
+| DEB | `resources/package-type` | `pkexec apt-get install`, poi riavvio |
+| AppImage | variabile `APPIMAGE` | sostituzione del file, poi riavvio |
+| Windows | sistema operativo | installer NSIS con `--updated` |
+| macOS | sistema operativo | apertura del DMG |
+| Altro | | pagina della release |
 
-Il renderer non riceve URL arbitrari e non può eseguire comandi di aggiornamento raw. Le uniche IPC esposte sono:
+Su Windows (`oneClick: false`) l’installazione iniziale mantiene il wizard assistito. Con `--updated`, `build/installer.nsh` salta scelta della modalità e pagina finale, lascia solo la barra di avanzamento e riavvia l’app.
 
-- `update:get-state`
-- `update:check`
-- `update:download`
-- `update:install`
+## Passaggio dalla 1.x
+
+GitTree 1.x usa `electron-updater`, che legge i manifest `latest*.yml` e ne verifica lo SHA-512. La 2.x non li usa più, ma vanno pubblicati finché esistono installazioni 1.x. Dopo l’installazione da Pacman o DEB la 1.x si chiude e va riaperta a mano. L’elenco dei repository resta; account e preferenze vanno impostati di nuovo.
+
+Le installazioni 1.x su distribuzioni con glibc precedente alla 2.35 (Ubuntu 20.04, Debian 11) non possono usare la 2.x: il pacchetto DEB si rifiuta di installarsi, mentre l’AppImage viene sostituita e non parte.
 
 ## Stati
 
-`disabled → idle → checking → available → downloading → downloaded → installing`
+`Disabled → Idle → Checking → Available → Downloading → Downloaded → Installing`
 
-Gli errori manuali passano a `error`; gli errori dei controlli periodici non interrompono il lavoro dell’utente.
+Gli errori dei controlli periodici non interrompono il lavoro dell’utente.
 
 ## Artefatti richiesti
 
 La pipeline atomica valida e pubblica:
 
 - `latest.yml` per Windows;
-- `latest-mac.yml` e ZIP per macOS soltanto quando firma e notarizzazione sono configurate;
 - `latest-linux.yml` per Linux;
 - installer, AppImage, pacchetto Pacman, DMG e relativi file `.blockmap`.
 
 Non rinominare o rimuovere manualmente i manifest da una release.
 
-Ogni release nasce come draft. Windows, macOS e Linux caricano i rispettivi asset direttamente nella draft; il job finale la pubblica solo quando tutti i job sono riusciti. Una build fallita non è quindi visibile a `electron-updater`.
-
-Le build macOS non firmate pubblicano esclusivamente il DMG manuale. Omettere il manifest impedisce che i client ricevano un aggiornamento che macOS rifiuterebbe.
+Ogni release nasce come draft. Windows, macOS e Linux caricano i rispettivi asset direttamente nella draft; il job finale la pubblica solo quando tutti i job sono riusciti. Una build fallita non è quindi visibile ai client.
 
 ## Sicurezza
 
-- Il provider è vincolato al repository GitHub configurato in `electron-builder.yml`.
-- I manifest contengono hash degli artefatti.
+- Il provider è vincolato al repository GitHub scritto nel programma.
+- Le impronte arrivano da GitHub insieme all’elenco dei file.
 - I downgrade sono disabilitati.
 - Le prerelease sono accettate solo da una versione che appartiene già a un canale prerelease.
 - La firma del codice deve essere configurata prima della distribuzione pubblica.
@@ -61,12 +66,3 @@ Con un repository pubblico, GitHub Releases ospita installer e manifest e GitHub
 ## Rollback
 
 Un rollback non deve riutilizzare lo stesso numero di versione. Pubblicare una nuova patch contenente il codice stabile precedente. La modifica di un artefatto già pubblicato rende ambiguo il manifest e deve essere evitata.
-
-## Provider futuro
-
-Per migrare a S3 o a un update server dedicato:
-
-1. cambiare il blocco `publish`;
-2. mantenere invariati i canali IPC e la macchina a stati;
-3. verificare manifest per ogni piattaforma;
-4. non introdurre credenziali permanenti nel renderer o nel pacchetto.

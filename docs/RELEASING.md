@@ -4,53 +4,55 @@ Questa guida descrive il percorso supportato per produrre installer locali o pub
 
 ## Prerequisiti
 
-- Node.js 22 o successivo.
-- npm e Git disponibili nel `PATH`.
+- Rust tramite `rustup`: la versione esatta è in `rust-toolchain.toml`.
+- Node.js 22 o successivo e npm, usati soltanto per creare i pacchetti.
+- Git disponibile nel `PATH`.
 - Working tree pulito.
 - Versione SemVer coerente in `package.json`.
 - Per le release ufficiali: repository GitHub `giannoccarol/gittree`.
 - Client ID pubblici di GitHub App e GitLab OAuth Application.
-- Per macOS OTA: certificato Developer ID e credenziali Apple per la notarizzazione.
+- Per macOS senza avvisi: certificato Developer ID e credenziali Apple per la notarizzazione.
 - Per eliminare gli avvisi Windows: certificato Authenticode oppure adesione a un servizio gratuito per progetti open source come SignPath Foundation.
 
 ## Controlli prima della release
 
-```powershell
-npm ci
-npm run validate
-npm run prepare:assets
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-`prepare:assets` controlla che `icon.png` sia quadrata, abbia almeno 512×512 pixel e contenga un canale alpha. Copia quindi il master in `build/icon.png`, da cui electron-builder genera le varianti native. Genera inoltre `build/oauth-config.json` usando esclusivamente client ID pubblici.
-
-Per verificare una build locale con OAuth:
-
-```powershell
-$env:GITTREE_GITHUB_CLIENT_ID = "client-id-pubblico"
-$env:GITTREE_GITLAB_CLIENT_ID = "application-id-pubblico"
-npm run prepare:assets
-npm run build
-```
-
-Non aggiungere client secret: Device Flow non li richiede e GitTree non li legge.
+Per provare l’accesso OAuth in una build locale impostare `GITTREE_GITHUB_CLIENT_ID` e `GITTREE_GITLAB_CLIENT_ID` prima di `cargo build`: i valori entrano nel programma durante la compilazione. Non aggiungere client secret: Device Flow non li richiede e GitTree non li legge.
 
 ## Build locali
 
-Build non installabile, utile per verificare il contenuto dell’app:
+Il programma da solo:
 
-```powershell
-npm run build
+```bash
+cargo build --release -p gittree-app
 ```
 
-Installer per il sistema operativo corrente:
+I pacchetti si creano in due passi. `packaging/stage.mjs` prepara una cartella con programma, librerie e licenze; electron-builder, usato soltanto come impacchettatore, la trasforma negli installer. Esempio per Linux:
 
-```powershell
-npm run dist:win
-npm run dist:mac
-npm run dist:linux
+```bash
+npm ci --ignore-scripts
+npm run prepare:assets
+node packaging/stage.mjs x86_64-unknown-linux-gnu dist/native/linux-x64
+npx electron-builder --config packaging/electron-builder.yml --prepackaged dist/native/linux-x64 --linux --x64 --publish never
 ```
 
-Gli artefatti vengono scritti in `dist/` e non vengono pubblicati.
+I file finiscono in `dist/packages/`. `prepare:assets` controlla che `icon.png` sia quadrata, abbia almeno 512×512 pixel e un canale alpha.
+
+Un programma compilato su una distribuzione recente non parte su quelle più vecchie: i pacchetti ufficiali nascono su Ubuntu 22.04 e `packaging/check-linux-packages.sh` rifiuta quelli che chiedono una glibc successiva alla 2.35.
+
+### Compatibilità con GitTree 1.x
+
+I client 1.x installano la 2.x come un normale aggiornamento. Perché continui a funzionare non devono cambiare:
+
+- `appId`, `productName`, i nomi degli artefatti e `packageName: gittree-bin`;
+- i manifest `latest.yml` e `latest-linux.yml`;
+- `build/installer.nsh`, che gestisce l’argomento `--updated`;
+- le dipendenze del pacchetto DEB: la 1.x usa `dpkg -i`, che non ne scarica di nuove. Quello che manca va portato in `lib/`.
 
 ## Release automatica con semantic-release
 
@@ -73,7 +75,7 @@ Non creare tag a mano e non usare `npm version` per i rilasci ufficiali: lo fa i
 Il workflow `.github/workflows/versioning.yml` esegue semantic-release che:
 1. analizza i commit dall’ultimo tag SemVer raggiungibile su `master`;
 2. determina la versione successiva dalle regole Conventional Commits;
-3. aggiorna `package.json` e `package-lock.json`;
+3. aggiorna `package.json` e `package-lock.json`, da cui la compilazione legge la versione;
 4. crea un commit `chore(release): X.Y.Z` attribuito al maintainer Lorenzo Giannoccaro;
 5. pusha il tag `vX.Y.Z`.
 
@@ -102,23 +104,22 @@ Configurare come GitHub Actions repository variables:
 - `GITTREE_GITHUB_CLIENT_ID`;
 - `GITTREE_GITLAB_CLIENT_ID`.
 
-La release fallisce se mancano o contengono valori non validi. Il file generato viene incluso come `oauth-config.json` nelle risorse pacchettizzate.
+La release fallisce se mancano o contengono valori non validi.
 
 ## Artefatti
 
 | Sistema | Artefatti | OTA |
 | --- | --- | --- |
 | Windows x64 | Installer NSIS assistito | Sì |
-| macOS x64/arm64 firmato | DMG, ZIP e manifest | Sì |
-| macOS x64/arm64 non firmato | DMG | No, download manuale |
-| Linux x64 | AppImage, DEB e pacchetto Pacman | AppImage |
+| macOS x64/arm64 | DMG | L’app scarica e apre il DMG |
+| Linux x64 | AppImage, DEB e pacchetto Pacman | Sì |
 
-I nomi seguono lo schema `GitTree-versione-sistema-architettura.estensione`. Il pacchetto `.pacman` è installabile su Arch Linux e derivate con `sudo pacman -U`; l’AppImage resta il payload usato per gli aggiornamenti OTA.
+I nomi seguono lo schema `GitTree-versione-sistema-architettura.estensione`. Il pacchetto `.pacman` è installabile su Arch Linux e derivate con `sudo pacman -U`.
 
 La selezione degli asset è intenzionalmente restrittiva: file di debug e configurazioni interne di electron-builder non vengono caricati. Per verificare una build Windows locale senza pubblicarla:
 
 ```powershell
-npm run release:assets -- --platform win --directory dist --tag v0.1.0 --dry-run
+npm run release:assets -- --platform win --directory dist/packages --tag v0.1.0 --dry-run
 ```
 
 ## Firma e notarizzazione
@@ -150,13 +151,19 @@ Windows e Linux possono utilizzare gli aggiornamenti GitHub senza un servizio a 
    release (come `-signed.exe`).
 4. Verificare la firma con `Get-AuthenticodeSignature` prima di distribuire.
 
-Su macOS `electron-updater` richiede un’app firmata. Quando i secret macOS non sono configurati, la pipeline carica soltanto i DMG per l’installazione manuale e omette deliberatamente ZIP e `latest-mac.yml`: non viene quindi pubblicato un feed OTA destinato a fallire. L’OTA macOS si abilita automaticamente quando sono presenti tutti i secret di firma e notarizzazione.
+Con `WINDOWS_CSC_LINK` electron-builder firma l’installer, non il file `GitTree.exe` al suo interno.
 
-La quota Apple Developer resta l’unico costo non eliminabile se si vuole distribuire un OTA macOS ufficiale.
+Su macOS `packaging/sign-mac.sh` firma e fa autenticare l’app quando i secret sono presenti. Senza certificato applica una firma locale: l’app funziona, ma al primo avvio va autorizzata dalle impostazioni di sistema. Il percorso con certificato non è mai stato eseguito, perché i secret non sono configurati.
+
+La quota Apple Developer resta l’unico costo non eliminabile per distribuire su macOS senza avvisi.
 
 ## Release candidate e prerelease
 
 Versioni come `1.2.0-beta.1` vengono pubblicate automaticamente come prerelease. Una build stabile non accetta automaticamente downgrade o prerelease; una build beta continua invece a controllare il proprio canale prerelease.
+
+## Ricetta per Arch Linux
+
+`packaging/arch/PKGBUILD` è fermo alla 0.20.4. Portandolo alla 2.x servono le dipendenze di `packaging/electron-builder.yml` e va tolta la riga su `chrome-sandbox`, che non esiste più.
 
 ## Verifica post-release
 

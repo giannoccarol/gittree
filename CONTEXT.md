@@ -1,8 +1,13 @@
 # GitTree — Context
 
-GitTree is a desktop Git client (Electron) that presents a local repository's
-history as a multi-lane graph and runs **explicit, reversible git operations**.
+GitTree is a desktop Git client that presents a local repository's history as a
+multi-lane graph and runs **explicit, reversible git operations**.
 Privacy-first: no accounts, no telemetry, no repository upload.
+
+Version 2 is a native Rust program (`crates/`, ADR-0011). The domain language
+below holds for both versions; file names and the Architecture section describe
+the Electron application of 1.x in `src/`, kept until the final cutover. The
+native ownership map is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ## Domain language
 

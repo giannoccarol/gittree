@@ -28,7 +28,7 @@
 
 ## Preview
 
-Real GitTree builds captured from the deterministic Electron test fixture. No user repositories or personal data are used.
+Captured from a deterministic test fixture. No user repositories or personal data are used.
 
 <p align="center">
   <img src="docs/screenshots/gittree-history-light.png" width="960" alt="GitTree commit history in the light theme">
@@ -86,13 +86,12 @@ sudo pacman -U GitTree-*-linux-x64.pacman
 
 ### Run from source
 
-Requires **Node.js 22+**, **Git**, and **npm**.
+Requires **Git** and [**rustup**](https://rustup.rs), which installs the right compiler by itself. On Linux run `packaging/install-linux-libraries.sh` first (Debian and Ubuntu) or install the same development packages.
 
 ```bash
 git clone https://github.com/giannoccarol/gittree.git
 cd gittree
-npm ci
-npm start
+cargo run --release -p gittree-app
 ```
 
 ## Privacy & security
@@ -100,9 +99,9 @@ npm start
 - No GitTree account
 - No built-in telemetry
 - No automatic repository upload
-- No raw Git command bridge from the renderer
-- OAuth tokens stay in the main process, encrypted with Electron `safeStorage`
-- `contextIsolation` on, `nodeIntegration` off
+- No embedded browser and no JavaScript
+- Git started with separate arguments, never through a shell
+- OAuth tokens encrypted with a key kept in the keyring of the operating system
 
 Sensitive reports: [SECURITY.md](SECURITY.md).
 
@@ -110,22 +109,19 @@ Sensitive reports: [SECURITY.md](SECURITY.md).
 
 | Command | Purpose |
 | --- | --- |
-| `npm start` | Launch the app |
-| `npm test` | Run tests |
-| `npm run lint` | ESLint (error-level, blocks CI) |
-| `npm run test:coverage` | Tests with a coverage report |
-| `npm run validate` | Tests + design audit |
-| `npm run audit:design` | Design-system rules |
-| `npm run screenshots:readme` | Regenerate deterministic README screenshots |
-| `npm run perf:renderer` | Renderer benchmark |
-| `npm run perf:history` | Commit-history loading benchmark on a synthetic repository |
-| `npm run dist:win` / `dist:mac` / `dist:linux` | Platform installers |
+| `cargo run -p gittree-app` | Launch the app |
+| `cargo test --workspace` | Run all tests, drawing the real window without a display |
+| `cargo clippy --workspace --all-targets` | Check the code |
+| `cargo fmt --all` | Format the code |
+| `GITTREE_SCREENSHOTS=<folder> cargo test -p gittree-app` | Also write a picture of every screen |
 
 ```text
-src/
-├── main/        Git, hosting, vault, IPC, updates, logging, deep links
-├── preload.js   Explicit isolated bridge
-└── renderer/    Workspace, components, themes, i18n
+crates/
+├── gittree-core      Git, validation, per-repository queue
+├── gittree-services  Workspace, hosting, vault, AI, agents, updates
+└── gittree-app       GPUI views, theme, localization
+packaging/            Installers for Windows, macOS and Linux
+src/                  GitTree 1.x (Electron), kept until the final cutover
 ```
 
 Release guide: [docs/RELEASING.md](docs/RELEASING.md) · OAuth: [docs/OAUTH.md](docs/OAUTH.md) · Updates: [docs/UPDATES.md](docs/UPDATES.md) · Performance: [docs/PERFORMANCE.md](docs/PERFORMANCE.md) · Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · Design: [DESIGN.md](DESIGN.md) · Architecture decisions: [docs/adr/](docs/adr/)
@@ -139,10 +135,22 @@ Source code is MIT-licensed. The GitTree name, logo, and visual identity are not
 See [CONTRIBUTING.md](CONTRIBUTING.md). Before opening a PR:
 
 1. Keep Git operations explicit and reversible
-2. Never expose tokens or credentials to the renderer
+2. Never expose tokens or credentials to the views
 3. Add English and Italian strings together
 4. Follow the [design system](DESIGN.md)
-5. Run `npm run quality`
+5. Run `cargo fmt`, `cargo clippy` and `cargo test`
+
+## Credits
+
+GitTree is built on the work of others:
+
+- [GPUI](https://www.gpui.rs) by Zed Industries — window, drawing and input (Apache-2.0)
+- [gpui-component](https://github.com/longbridge/gpui-kit) by Longbridge — inputs, menus and dialogs (Apache-2.0)
+- [alacritty_terminal](https://github.com/alacritty/alacritty) by the Alacritty project — terminal emulation (Apache-2.0)
+- [Phosphor Icons](https://phosphoricons.com) (MIT) and [DM Sans](https://github.com/googlefonts/dm-fonts) (SIL OFL 1.1)
+- [electron-builder](https://www.electron.build) — installers and update manifests (MIT)
+
+Every package carries the full list in `THIRD-PARTY-LICENSES.txt`.
 
 ## License
 
