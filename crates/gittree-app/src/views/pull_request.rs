@@ -26,7 +26,8 @@ use crate::theme::{ActivePalette, RADIUS};
 use crate::tr;
 use crate::ui::{
     Disableable, Form, Question, Tone, Translated, badge, chip, code, corners, empty_state,
-    field_dropdown, loading, primary, small_icon_button, small_pill, text_area, toast, toast_error,
+    field_dropdown, loading, primary, small_icon_button, small_pill, stretching, text_area, toast,
+    toast_error,
 };
 use crate::work::Work;
 
@@ -633,7 +634,12 @@ impl PullRequestView {
             .children(threads.collect::<Vec<_>>())
     }
 
-    fn composer(&self, detail: &PullRequestDetail, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn composer(
+        &self,
+        detail: &PullRequestDetail,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = *cx.palette();
         let requests = detail.capabilities.request_changes;
         let in_browser = t("pullRequests.gitlabRequestChanges");
@@ -662,6 +668,7 @@ impl PullRequestView {
         };
         let shape = (38., RADIUS, 13.);
         let choose = field_dropdown("review-event", shape, events, &event, chosen, cx);
+        let choose = choose.into_any_element();
         let pending = |id: (&'static str, usize), place: String, body: &str| {
             let (kind, index) = id;
             h_flex()
@@ -720,12 +727,21 @@ impl PullRequestView {
         let count = self.draft.inline_comments.len();
         section(cx)
             .child(section_title(t("pullRequests.review")))
-            .child(
-                text_area(&self.body, 90., Some(p.border_focus), window, cx)
-                    .aria_label(t("pullRequests.reviewPlaceholder"))
-                    .rounded(RADIUS)
-                    .text_size(px(13.)),
-            )
+            .child(stretching(
+                "stretch-review",
+                90.,
+                window,
+                cx,
+                |height, window, cx| {
+                    let line = cx.palette().border_focus;
+                    div().child(
+                        text_area(&self.body, height, Some(line), window, cx)
+                            .aria_label(t("pullRequests.reviewPlaceholder"))
+                            .rounded(RADIUS)
+                            .text_size(px(13.)),
+                    )
+                },
+            ))
             .children(pending)
             .child(choose)
             .child(

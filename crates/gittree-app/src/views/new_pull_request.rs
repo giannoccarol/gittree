@@ -25,8 +25,8 @@ use crate::theme::{ActivePalette, RADIUS_SMALL};
 use crate::tr;
 use crate::ui::{
     Check, Disableable, Picker, Tone, branch_picker, buttons, field, framed, picker_field,
-    picker_value, pill, primary, ringed, small_pill, text_area, text_field, toast, toast_error,
-    window_title,
+    picker_value, pill, primary, ringed, small_pill, stretching, text_area, text_field, toast,
+    toast_error, window_title,
 };
 use crate::work::Work;
 
@@ -331,9 +331,11 @@ impl Render for NewPullRequestForm {
             window,
             cx,
         );
-        let body = text_area(&self.body, 113., None, window, cx)
-            .aria_label(t("pullRequests.createBodyField"));
-        let body = ringed(body, RADIUS_SMALL, &self.body.focus_handle(cx), window, cx);
+        let body = stretching("stretch-body", 113., window, cx, |height, window, cx| {
+            let body = text_area(&self.body, height, None, window, cx)
+                .aria_label(t("pullRequests.createBodyField"));
+            ringed(body, RADIUS_SMALL, &self.body.focus_handle(cx), window, cx)
+        });
         let view = cx.weak_entity();
         let check = |id: &'static str, key: &str, on: bool, set: fn(&mut Self, bool)| {
             let view = view.clone();

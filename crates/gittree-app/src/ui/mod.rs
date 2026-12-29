@@ -21,7 +21,7 @@ pub use dialog::{
     show_wide, topic, wide_foot, wide_frame, wide_head, window_title,
 };
 pub use form::{Form, Values};
-pub use grip::{GRIP_CENTER, Grip, grip};
+pub use grip::{GRIP_CENTER, Grip, grip, stretching};
 pub use menu::{
     Align, ContextMenu, Entry, Menu, Panel as MenuPanel, bind_keys, close_menu, danger_item,
     menu_item, menu_open, menu_words, noted_item,
