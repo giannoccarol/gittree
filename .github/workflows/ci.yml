@@ -20,7 +20,7 @@ jobs:
   native:
     name: Native program on ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -30,16 +30,19 @@ jobs:
             target: x86_64-unknown-linux-gnu
             stage: dist/native/linux-x64
             package: --prepackaged dist/native/linux-x64 --linux --x64
+            assets: linux
           - name: Windows
             runner: windows-latest
             target: x86_64-pc-windows-msvc
             stage: dist/native/win-x64
             package: --prepackaged dist/native/win-x64 --win --x64
+            assets: win
           - name: macOS
             runner: macos-latest
             target: aarch64-apple-darwin
             stage: dist/native/mac-arm64
             package: --prepackaged dist/native/mac-arm64/GitTree.app --mac dmg --arm64
+            assets: mac-manual
     defaults:
       run:
         shell: bash
@@ -109,6 +112,17 @@ jobs:
           # program: this screen is drawn with OpenGL.
           VK_ICD_FILENAMES: /none
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a -s "-screen 0 1440x900x24"' || '' }} node packaging/try-program.mjs "$PROGRAM" "dist/packages/window-${{ matrix.name }}.png"
+      # A release holds it too, and it is built nowhere else before.
+      - name: Package the program for Intel Macs
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --locked -p gittree-app --target x86_64-apple-darwin
+          node packaging/stage.mjs x86_64-apple-darwin dist/native/mac-x64
+          packaging/sign-mac.sh dist/native/mac-x64/GitTree.app
+          npx electron-builder --config packaging/electron-builder.yml --prepackaged dist/native/mac-x64/GitTree.app --mac dmg --x64 --publish never
+      - name: Check the files of a release
+        run: node -e "require('./scripts/release-assets.js').collectReleaseAssets(process.argv[1], 'dist/packages')" ${{ matrix.assets }}
       # So that each system can be tried by hand before a release.
       - name: Keep the packages
         if: always()
