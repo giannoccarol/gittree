@@ -319,6 +319,61 @@ impl Stage {
         });
     }
 
+    /// Drags with the left button.
+    pub fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let place = |(x, y): (f32, f32)| point(px(x), px(y));
+        let half = ((from.0 + to.0) / 2., (from.1 + to.1) / 2.);
+        let modifiers = Modifiers::default();
+        self.window(|window, cx| {
+            let mut moved = |at, pressed_button| {
+                let event = MouseMoveEvent {
+                    position: place(at),
+                    pressed_button,
+                    modifiers,
+                };
+                window.dispatch_event(event.to_platform_input(), cx);
+            };
+            moved(from, None);
+            let button = MouseButton::Left;
+            let down = MouseDownEvent {
+                button,
+                position: place(from),
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+        });
+        for at in [half, to, to] {
+            self.window(|window, cx| {
+                let event = MouseMoveEvent {
+                    position: place(at),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers,
+                };
+                window.dispatch_event(event.to_platform_input(), cx);
+            });
+        }
+        self.window(|window, cx| {
+            let up = MouseUpEvent {
+                button: MouseButton::Left,
+                position: place(to),
+                modifiers,
+                click_count: 1,
+            };
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+    }
+
+    /// Lets the timers run for a while.
+    pub fn wait(&mut self, seconds: u64) {
+        for _ in 0..seconds {
+            self.cx.advance_clock(Duration::from_secs(1));
+            self.cx.run_until_parked();
+        }
+        self.settle();
+    }
+
     pub fn close_dialogs(&mut self) {
         self.window(|window, cx| window.close_all_dialogs(cx));
     }

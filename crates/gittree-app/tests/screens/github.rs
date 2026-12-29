@@ -49,6 +49,16 @@ impl HttpClient for GitHub {
                 .unwrap()
                 .push((path.to_owned(), body.clone()));
         }
+        let refused = |(name, value): &(&str, String)| {
+            *name == "authorization" && value.ends_with("a-wrong-token")
+        };
+        if request.headers.iter().any(refused) {
+            return Ok(Response {
+                status: 401,
+                headers: Vec::new(),
+                body: json!({ "message": "Bad credentials" }).to_string(),
+            });
+        }
         let answer = match path {
             "/user" => json!({ "id": 1, "login": "octocat", "name": "Octo Cat" }),
             "/pulls" if request.method == Method::POST => pull(
