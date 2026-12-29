@@ -4,15 +4,22 @@
 use super::fixture::{Stage, git};
 use super::screens::{session, use_ai};
 use gittree_app::preferences::{Appearance, LanguageCode, WorkspaceMode};
-use gittree_app::session::Screen;
+use gittree_app::services::Services;
+use gittree_app::session::{Screen, Session};
 use gittree_app::ui::{Tone, toast};
-use gittree_app::views::menus;
+use gittree_app::views::{agents, compare, dialogs, menus, open_repository};
+use gittree_core::git::{BlameRow, CommitAction};
+use gittree_services::ai::AiText;
+use gpui::SharedString;
+use std::time::{Duration, Instant};
 
-pub const ALL: [(&str, fn()); 8] = [
+pub const ALL: [(&str, fn()); 10] = [
     ("reference_menus", menus_of_branches),
-    ("reference_dialogs", dialogs),
+    ("reference_dialogs", small_windows),
+    ("reference_windows", windows),
     ("reference_views", views),
     ("reference_dark", dark),
+    ("frames", frames),
     ("reference_changes", changes),
     ("reference_merge", merge),
     ("reference_conflicts", conflicts),
@@ -65,7 +72,7 @@ fn menus_of_branches() {
     stage.key("escape");
 }
 
-fn dialogs() {
+fn small_windows() {
     let mut stage = stage();
     for (name, open) in [
         ("new-branch", menus::new_branch as fn(&mut _, &mut _)),
@@ -91,6 +98,106 @@ fn dialogs() {
     }
 }
 
+/// The other windows inside the window, each opened as its menu does.
+fn windows() {
+    let mut stage = stage();
+    let show = |stage: &mut Stage, name: &str| {
+        stage.shot(name);
+        stage.close_dialogs();
+    };
+    let branch = "feature/palette".to_owned();
+    stage.window(|window, cx| menus::rename_branch(branch.clone(), window, cx));
+    show(&mut stage, "d-rename");
+    stage.window(|window, cx| {
+        let session = Session::global(cx).read(cx);
+        let mut branches = session.branches.branches.iter();
+        let branch = branches.find(|it| it.name == branch).unwrap().clone();
+        menus::delete_branch(branch, window, cx);
+    });
+    show(&mut stage, "d-delete");
+    let remotes = vec!["origin".to_owned()];
+    stage.window(|window, cx| menus::push_tags(remotes, "origin".to_owned(), window, cx));
+    show(&mut stage, "d-push-tags");
+    let (head, first) = (stage.rev_parse("main"), stage.rev_parse("v0.1.0"));
+    let picked = vec![stage.rev_parse("feature/palette")];
+    type Open = fn(String, &mut gpui::Window, &mut gpui::App);
+    let open: [(&str, &str, Open); 4] = [
+        ("d-create-tag", &head, menus::create_tag),
+        ("d-delete-tag", &first, dialogs::delete_tags),
+        ("d-restore-file", &head, dialogs::checkout_file),
+        ("d-reflog-branch", &head, compare::branch_here),
+    ];
+    for (name, hash, open) in open {
+        stage.window(|window, cx| open(hash.to_owned(), window, cx));
+        show(&mut stage, name);
+    }
+    stage.window(open_repository::clone_repository);
+    show(&mut stage, "clone");
+    stage.window(menus::add_repository);
+    show(&mut stage, "discovery");
+    let folder = stage.path().parent().unwrap().to_owned();
+    stage.window(|window, cx| open_repository::scan(folder, window, cx));
+    show(&mut stage, "discovery-scan");
+    let worktrees = stage.path().parent().unwrap().join("worktrees");
+    std::fs::create_dir_all(&worktrees).unwrap();
+    stage.window(|window, cx| {
+        let agents = &Services::get(cx).agents;
+        agents.set_worktree_root(&worktrees).unwrap();
+        agents::new_session(None, String::new(), window, cx);
+    });
+    show(&mut stage, "agent-form");
+    let answer = || {
+        let blame = |hash: &str, author: &str, summary: &str| BlameRow {
+            hash: hash.repeat(10),
+            author: author.to_owned(),
+            summary: summary.to_owned(),
+            original_line: 1,
+            final_line: 1,
+            text: String::new(),
+        };
+        let text = AiText {
+            title: "Teal replaces blue".to_owned(),
+            body: "The primary color becomes teal and the accent orange.\n\
+                   Nothing else changes in the module."
+                .to_owned(),
+        };
+        let rows = vec![
+            blame("4cd9", "Ada Lovelace", "Use the new palette"),
+            blame("ede8", "Alan Turing", "First version"),
+        ];
+        (text, rows)
+    };
+    let wait = SharedString::from("Explaining");
+    let caption = "src/theme.js · 4cd9d36";
+    stage.window(|window, cx| {
+        dialogs::explain(caption, wait.clone(), window, cx, move |_| Ok(answer()));
+    });
+    show(&mut stage, "ai-blame");
+    let (sender, never) = std::sync::mpsc::channel::<()>();
+    stage.window(|window, cx| {
+        dialogs::explain(caption, wait, window, cx, move |_| {
+            let _ = never.recv();
+            Ok(answer())
+        });
+    });
+    show(&mut stage, "ai-loading");
+    drop(sender);
+    git(&stage.path(), &["stash", "-u", "-q"]);
+    refresh(&mut stage);
+    stage.window(|window, cx| {
+        let repository = Session::global(cx).read(cx).repository.clone().unwrap();
+        let action = CommitAction::CherryPick;
+        let preview = repository.preview_commit_action(action, &picked).unwrap();
+        dialogs::preview(action, picked, preview.into(), window, cx);
+    });
+    show(&mut stage, "d-cherry-pick");
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+    });
+    stage.click(330., 797.);
+    show(&mut stage, "d-identity");
+}
+
 fn views() {
     let mut stage = stage();
     stage.window(|_, cx| menus::show_screen(Screen::Reflog, cx));
@@ -114,6 +221,37 @@ fn dark() {
     stage.shot("dark");
     stage.right_click(560., COMMIT + ROW);
     stage.shot("dark-menu");
+}
+
+/// How long the program takes to prepare a frame. Only an optimized build says
+/// something: a movement needs one every 16 milliseconds, or every 7.
+fn frames() {
+    const FRAMES: u32 = 120;
+    let mut stage = stage();
+    let measure = |stage: &mut Stage, name: &str| {
+        let mut slowest = Duration::ZERO;
+        let start = Instant::now();
+        for _ in 0..FRAMES {
+            let start = Instant::now();
+            stage.window_now(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            slowest = slowest.max(start.elapsed());
+        }
+        let mean = start.elapsed() / FRAMES;
+        println!("frame of {name}: {mean:.2?}, at most {slowest:.2?}");
+    };
+    measure(&mut stage, "the history");
+    stage.right_click(PALETTE.0, PALETTE.1);
+    measure(&mut stage, "a menu over the history");
+    stage.key("escape");
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+    });
+    measure(&mut stage, "the changes");
+    stage.window(|window, cx| menus::open_settings(None, window, cx));
+    measure(&mut stage, "the settings");
 }
 
 fn refresh(stage: &mut Stage) {

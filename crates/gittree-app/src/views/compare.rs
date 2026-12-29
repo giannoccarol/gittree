@@ -580,12 +580,12 @@ impl Reflog {
 }
 
 /// A branch at an entry. The reflog closes once it is there.
-fn branch_here(hash: String, window: &mut Window, cx: &mut App) {
+pub fn branch_here(hash: String, window: &mut Window, cx: &mut App) {
     Form::new(t("reflog.createBranchTitle"))
+        .prompt()
         .eyebrow(t("reflog.createBranch"))
         .action(t("reflog.createBranchAction"))
         .text("name", t("branchMenu.branchNameLabel"), "")
-        .code()
         .then(|_, cx| leave(cx))
         .attempt(
             window,

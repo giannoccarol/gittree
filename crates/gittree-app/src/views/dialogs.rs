@@ -7,12 +7,13 @@ use gittree_core::git::{
 use gittree_services::ai::AiText;
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, FontWeight, SharedString, UniformListScrollHandle, Window, div, px,
-    relative, uniform_list,
+    App, Context, Entity, Focusable, FontWeight, SharedString, Styled, UniformListScrollHandle,
+    Window, div, px, uniform_list,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{WindowExt, h_flex, v_flex};
+use gpui_component::spinner::Spinner;
+use gpui_component::{Sizable, WindowExt, h_flex, v_flex};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -21,28 +22,34 @@ use crate::format::short_hash;
 use crate::i18n::t;
 use crate::naming::{BranchType, Flow, finish_flow, slug};
 use crate::session::Session;
-use crate::theme::{ActivePalette, RADIUS, mono};
+use crate::theme::{ActivePalette, FONT_BUTTON, Height, RADIUS, RADIUS_SMALL, mono};
 use crate::tr;
 use crate::ui::attempt::{Attempt, Attempts, attempt, waiting};
 use crate::ui::{
-    Disableable, Segment, Tone, badge, card, checkbox, code, danger, empty_state, eyebrow, field,
-    first_focus, framed, list_row, loading, pill, primary, secondary_text, segmented, selectable,
-    show_view, title_block, toast, toast_error, with_height,
+    Check, Disableable, FRAME, Segment, Tone, badge, buttons, code, danger, empty_state, eyebrow,
+    field, filter_field, first_focus, framed, list_row, loading, page_head, pill, primary, ringed,
+    segmented, selectable, show_view, text_field, toast, toast_error, topic, window_title,
 };
 use crate::work::Work;
 
 /// Buttons at the bottom of a dialog.
 fn actions<A: IntoElement>(cancel: SharedString, action: A, cx: &App) -> impl IntoElement + use<A> {
-    h_flex()
-        .w_full()
-        .justify_end()
-        .gap(px(8.))
+    buttons()
         .child(
             pill("dialog-cancel", cancel)
                 .disabled(waiting(cx))
                 .on_click(|_, window, cx| window.close_dialog(cx)),
         )
         .child(action)
+}
+
+/// What went wrong, or a word about it, on a line that is always there.
+fn below(text: Option<SharedString>, cx: &App) -> gpui::Div {
+    div()
+        .min_h(px(18.))
+        .text_size(px(11.))
+        .text_color(cx.palette().error_text)
+        .children(text)
 }
 
 // --- New branch -----------------------------------------------------------
@@ -81,14 +88,7 @@ pub fn new_branch(window: &mut Window, cx: &mut App) {
         }
     });
     let input = view.read(cx).description.clone();
-    show_view(
-        Some(t("sidebar.quickBranchEyebrow")),
-        t("sidebar.quickBranchTitle"),
-        520.,
-        view,
-        window,
-        cx,
-    );
+    show_view(520., view, window, cx);
     window.defer(cx, move |window, cx| {
         input.update(cx, |input, cx| input.focus(window, cx));
     });
@@ -136,14 +136,14 @@ impl NewBranch {
 }
 
 impl Render for NewBranch {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let name = self.name(cx);
         let exists = Self::exists(&name, cx);
         let this = cx.weak_entity();
         let types = segmented(
             "branch-type",
-            28.,
+            26.,
             [
                 Segment::new(BranchType::Feature, t("sidebar.featureBranch")).icon("sparkle"),
                 Segment::new(BranchType::Bugfix, t("sidebar.bugfixBranch")).icon("bug"),
@@ -178,65 +178,86 @@ impl Render for NewBranch {
             (true, BranchType::Custom) => t("sidebar.customBranchPlaceholder").to_string(),
             (true, _) => format!("{prefix}/"),
         };
-        v_flex()
-            .gap(px(14.))
-            .child(secondary_text(t("sidebar.quickBranchHelp"), cx))
-            .child(field(t("sidebar.branchType"), types, cx))
-            .child(field(
-                t("sidebar.branchDescription"),
-                with_height(Input::new(&self.description), 38.),
-                cx,
-            ))
+        let problem = if exists {
+            Some(tr!("sidebar.branchAlreadyExists", branch = name))
+        } else if name.is_empty() && written {
+            Some(t("sidebar.invalidBranchDescription"))
+        } else {
+            self.attempt.error.clone()
+        };
+        let heading = v_flex()
+            .child(eyebrow(t("sidebar.quickBranchEyebrow").to_uppercase(), cx))
             .child(
-                v_flex()
-                    .gap(px(6.))
-                    .child(
-                        v_flex()
-                            .px(px(12.))
-                            .py(px(10.))
-                            .gap(px(2.))
-                            .rounded(RADIUS)
-                            .border_1()
-                            .border_color(p.border_subtle)
-                            .bg(p.surface_secondary)
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(p.text_secondary)
-                                    .child(t("sidebar.branchPreview")),
-                            )
-                            .child(code(preview, cx)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(p.text_tertiary)
-                            .child(convention),
-                    ),
+                window_title(t("sidebar.quickBranchTitle"))
+                    .mt(px(4.))
+                    .text_size(px(15.21))
+                    .line_height(px(22.05)),
             )
-            .when(exists, |this| {
-                let text = tr!("sidebar.branchAlreadyExists", branch = name);
-                this.child(div().text_color(p.error_text).child(text))
-            })
-            .when(name.is_empty() && written, |this| {
-                let text = t("sidebar.invalidBranchDescription");
-                this.child(div().text_color(p.error_text).child(text))
-            })
-            .children(self.attempt.problem(cx))
-            .child(actions(
-                t("common.cancel"),
-                primary("create-branch", t("sidebar.createBranch"))
-                    .icon(icon("git-branch"))
-                    .loading(self.attempt.running)
-                    .disabled(blocked)
-                    .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
-                cx,
-            ))
+            .child(
+                div()
+                    .mt(px(8.))
+                    .text_size(px(12.))
+                    .line_height(px(18.6))
+                    .text_color(p.text_secondary)
+                    .child(t("sidebar.quickBranchHelp")),
+            );
+        let preview = v_flex()
+            .p(px(12.))
+            .gap(px(4.))
+            .rounded(RADIUS)
+            .border_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_secondary)
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(p.text_tertiary)
+                    .child(t("sidebar.branchPreview")),
+            )
+            .child(code(preview, cx).truncate());
+        v_flex()
+            .child(heading)
+            .child(field(t("sidebar.branchType"), types, cx).mt(px(16.)))
+            .child(
+                field(
+                    t("sidebar.branchDescription"),
+                    ringed(
+                        text_field(&self.description, 38., None, window, cx),
+                        RADIUS_SMALL,
+                        &self.description.focus_handle(cx),
+                        window,
+                        cx,
+                    ),
+                    cx,
+                )
+                .mt(px(16.)),
+            )
+            .child(preview.mt(px(16.)))
+            .child(
+                div()
+                    .mt(px(4.))
+                    .min_h(px(18.))
+                    .text_size(px(11.))
+                    .text_color(p.text_tertiary)
+                    .child(convention),
+            )
+            .child(below(problem, cx).mt(px(4.)))
+            .child(
+                div().mt(px(16.)).child(actions(
+                    t("common.cancel"),
+                    primary("create-branch", t("sidebar.createBranch"))
+                        .icon(icon("git-branch"))
+                        .loading(self.attempt.running)
+                        .disabled(blocked)
+                        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
+                    cx,
+                )),
+            )
     }
 }
 
 /// A large button to choose one of few options.
-pub fn choice_card(
+fn choice_card(
     id: impl Into<gpui::ElementId>,
     name: &'static str,
     label: SharedString,
@@ -255,24 +276,32 @@ pub fn choice_card(
         .rounded(RADIUS)
         .border_1()
         .cursor_pointer()
-        .border_color(if selected {
-            p.primary
-        } else {
-            p.border_default
-        })
-        .when(selected, |this| this.bg(p.surface_selected))
-        .when(!selected, |this| {
-            this.hover(move |style| style.bg(p.surface_hover))
+        .font_family(FONT_BUTTON)
+        .map(|this| match selected {
+            true => this
+                .border_color(p.primary)
+                .bg(p.primary_soft)
+                .shadow(p.shadow(Height::Low)),
+            false => this
+                .border_color(p.border_subtle)
+                .bg(p.surface_primary)
+                .hover(move |style| style.bg(p.surface_hover).border_color(p.border_default)),
         })
         .child(icon(name).size(px(18.)).text_color(p.text_link))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_primary)
+                .child(label),
+        )
         .when_some(note, |this, note| {
             this.child(
                 div()
                     .max_w_full()
                     .truncate()
                     .font_family(mono(cx))
-                    .text_size(px(11.))
+                    .text_size(px(10.5))
                     .text_color(p.text_tertiary)
                     .child(note),
             )
@@ -318,14 +347,7 @@ pub fn open_gitflow(window: &mut Window, cx: &mut App) {
         }
     });
     let input = view.read(cx).description.clone();
-    show_view(
-        Some("GitFlow".into()),
-        t("gitflow.title"),
-        560.,
-        view,
-        window,
-        cx,
-    );
+    show_view(560., view, window, cx);
     window.defer(cx, move |window, cx| {
         input.update(cx, |input, cx| input.focus(window, cx));
     });
@@ -364,46 +386,8 @@ impl GitFlow {
     }
 }
 
-/// What the chosen half of the workflow does.
-fn flow_heading(
-    name: &'static str,
-    title: SharedString,
-    help: SharedString,
-    cx: &App,
-) -> impl IntoElement {
-    let p = *cx.palette();
-    h_flex()
-        .gap(px(12.))
-        .pb(px(14.))
-        .border_b_1()
-        .border_color(p.border_subtle)
-        .child(
-            div()
-                .flex_none()
-                .size(px(40.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(RADIUS)
-                .bg(p.primary_soft)
-                .text_color(p.primary)
-                .child(icon(name).size(px(18.))),
-        )
-        .child(
-            v_flex()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(secondary_text(help, cx).text_size(px(12.))),
-        )
-}
-
 impl Render for GitFlow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let this = cx.weak_entity();
         let tabs = segmented(
@@ -442,16 +426,12 @@ impl Render for GitFlow {
                     let selected = self.finished.as_ref() == Some(&name);
                     list_row(("flow", index), selected, cx)
                         .flex_none()
-                        .h(px(40.))
                         .px(px(12.))
+                        .py(px(8.))
                         .gap(px(12.))
                         .rounded(RADIUS)
                         .border_1()
-                        .border_color(if selected {
-                            p.primary
-                        } else {
-                            p.border_default
-                        })
+                        .border_color(if selected { p.primary } else { p.border_subtle })
                         .child(badge(flow.name(), tone, cx))
                         .child(code(name.clone(), cx).flex_1().min_w_0().truncate())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -462,11 +442,11 @@ impl Render for GitFlow {
                 .collect();
             let empty = rows.is_empty();
             v_flex()
-                .gap(px(14.))
-                .child(flow_heading(
+                .gap(px(16.))
+                .child(topic(
                     "git-merge",
                     t("gitflow.finishTab"),
-                    t("gitflow.finishHelp"),
+                    div().child(t("gitflow.finishHelp")),
                     cx,
                 ))
                 .child(if empty {
@@ -514,18 +494,23 @@ impl Render for GitFlow {
             });
             let cards: Vec<_> = cards.collect();
             let name = self.name(cx);
+            let field_focus = self.description.focus_handle(cx);
+            let typing = field_focus.contains_focused(window, cx);
             v_flex()
-                .gap(px(14.))
-                .child(flow_heading(
+                .gap(px(16.))
+                .child(topic(
                     "git-branch",
                     t("gitflow.startTab"),
-                    t("gitflow.startHelp"),
+                    div().child(t("gitflow.startHelp")),
                     cx,
                 ))
                 .child(h_flex().gap(px(8.)).children(cards))
                 .child(field(
                     t("gitflow.descriptionLabel"),
-                    with_height(Input::new(&self.description), 38.),
+                    text_field(&self.description, 35.4, Some(p.primary), window, cx)
+                        .rounded(RADIUS)
+                        .bg(p.surface_primary)
+                        .when(!typing, |this| this.border_color(p.border_subtle)),
                     cx,
                 ))
                 .child(
@@ -537,17 +522,18 @@ impl Render for GitFlow {
                         .rounded(RADIUS)
                         .border_1()
                         .border_dashed()
-                        .border_color(p.border_default)
+                        .border_color(p.border_subtle)
                         .bg(p.surface_secondary)
                         .child(
                             div()
                                 .flex_none()
                                 .text_size(px(11.))
-                                .text_color(p.text_secondary)
+                                .text_color(p.text_tertiary)
                                 .child(t("gitflow.preview")),
                         )
                         .child(
                             code(name.clone().unwrap_or("—".to_owned()), cx)
+                                .text_color(p.primary)
                                 .min_w_0()
                                 .truncate(),
                         ),
@@ -564,10 +550,30 @@ impl Render for GitFlow {
                 )
         };
         v_flex()
-            .gap(px(14.))
-            .child(h_flex().child(tabs))
-            .child(body)
+            .child(page_head("GitFlow".into(), t("gitflow.title"), cx))
+            .child(
+                v_flex()
+                    .p(px(32.))
+                    .gap(px(16.))
+                    .child(h_flex().child(tabs))
+                    .child(body),
+            )
     }
+}
+
+/// A row with its own edge, for what a commit has.
+fn item<E: Styled>(row: E, cx: &App) -> E {
+    let p = cx.palette();
+    row.h(px(34.))
+        .px(px(12.))
+        .gap(px(8.))
+        .rounded(RADIUS)
+        .border_1()
+        .border_color(p.border_subtle)
+        .bg(p.surface_secondary)
+        .font_family(mono(cx))
+        .text_size(px(11.))
+        .text_color(p.text_primary)
 }
 
 // --- Tags of a commit -----------------------------------------------------
@@ -595,7 +601,7 @@ pub fn delete_tags(hash: String, window: &mut Window, cx: &mut App) {
         tags,
         selected: BTreeSet::new(),
     });
-    show_view(None, t("commitMenu.deleteTagTitle"), 460., view, window, cx);
+    show_view(FRAME, view, window, cx);
 }
 
 impl Attempts for DeleteTags {
@@ -618,32 +624,36 @@ impl DeleteTags {
 impl Render for DeleteTags {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.tags.iter().enumerate().map(|(index, tag)| {
-            let name = tag.clone();
-            checkbox(("tag", index))
-                .label(tag.clone())
-                .checked(self.selected.contains(tag))
-                .on_change(cx.listener(move |this, checked: &bool, _, cx| {
-                    if *checked {
-                        this.selected.insert(name.clone());
+            let (this, name) = (cx.weak_entity(), tag.clone());
+            let checked = self.selected.contains(tag);
+            let change = move |checked, _: &mut Window, cx: &mut App| {
+                let name = name.clone();
+                let _ = this.update(cx, |this, cx| {
+                    if checked {
+                        this.selected.insert(name);
                     } else {
                         this.selected.remove(&name);
                     }
                     cx.notify();
-                }))
+                });
+            };
+            let check = Check::new(("tag", index), tag.clone(), checked, change);
+            item(check.icon("tag"), cx)
         });
         let rows: Vec<_> = rows.collect();
         v_flex()
-            .gap(px(14.))
-            .child(eyebrow(short_hash(&self.hash).to_owned(), cx))
+            .child(eyebrow(short_hash(&self.hash).to_uppercase(), cx))
+            .child(window_title(t("commitMenu.deleteTagTitle")))
             .child(
                 v_flex()
                     .id("tags")
+                    .my(px(12.))
                     .max_h(px(280.))
                     .overflow_y_scroll()
-                    .gap(px(10.))
+                    .gap(px(4.))
                     .children(rows),
             )
-            .children(self.attempt.problem(cx))
+            .child(below(self.attempt.error.clone(), cx).mb(px(20.)))
             .child(actions(
                 t("common.cancel"),
                 danger("delete-tags", t("commitMenu.deleteTagAction"))
@@ -657,6 +667,9 @@ impl Render for DeleteTags {
 }
 
 // --- A file of a commit ---------------------------------------------------
+
+/// Between the files of the list.
+const ITEM_GAP: f32 = 4.;
 
 struct CheckoutFile {
     attempt: Attempt,
@@ -711,14 +724,7 @@ pub fn checkout_file(hash: String, window: &mut Window, cx: &mut App) {
         }
     });
     let filter = view.read(cx).filter.clone();
-    show_view(
-        None,
-        t("commitMenu.checkoutFileTitle"),
-        560.,
-        view,
-        window,
-        cx,
-    );
+    show_view(FRAME, view, window, cx);
     window.defer(cx, move |window, cx| {
         filter.update(cx, |input, cx| input.focus(window, cx));
     });
@@ -766,17 +772,24 @@ impl Render for CheckoutFile {
                     range
                         .filter_map(|row| Some((row, files.get(*this.visible.get(row)?)?.clone())))
                         .map(|(row, path)| {
+                            let p = *cx.palette();
                             let selected = this.selected.as_ref() == Some(&path);
-                            list_row(("file", row), selected, cx)
-                                .h(px(30.))
-                                .px(px(8.))
-                                .gap(px(8.))
-                                .child(icon("file-code").size(px(14.)))
-                                .child(code(path.clone(), cx).flex_1().min_w_0().truncate())
+                            let file = item(h_flex().id(("file", row)), cx)
+                                .w_full()
+                                .cursor_pointer()
+                                .map(|this| match selected {
+                                    true => this.border_color(p.primary).bg(p.primary_soft),
+                                    false => {
+                                        this.hover(move |style| style.border_color(p.border_strong))
+                                    }
+                                })
+                                .child(icon("file-code").flex_none().size(px(11.)))
+                                .child(div().flex_1().min_w_0().truncate().child(path.clone()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.selected = Some(path.clone());
                                     cx.notify();
-                                }))
+                                }));
+                            div().pb(px(ITEM_GAP)).child(file)
                         })
                         .collect::<Vec<_>>()
                 }),
@@ -785,23 +798,30 @@ impl Render for CheckoutFile {
             .size_full()
             .into_any_element()
         };
+        // As high as its rows, up to a limit; a message needs its own room.
+        let rows = self.visible.len() as f32 * (34. + ITEM_GAP) - ITEM_GAP;
+        let height = if rows > 0. { rows.min(280.) } else { 148. };
         v_flex()
-            .gap(px(14.))
-            .child(eyebrow(short_hash(&self.hash).to_owned(), cx))
-            .child(secondary_text(t("commitMenu.checkoutFileHelp"), cx))
+            .child(eyebrow(short_hash(&self.hash).to_uppercase(), cx))
+            .child(window_title(t("commitMenu.checkoutFileTitle")))
             .child(
-                with_height(Input::new(&self.filter), 38.)
-                    .prefix(icon("magnifying-glass").size(px(14.)))
-                    .cleanable(true),
+                div()
+                    .mt(px(8.))
+                    .text_size(px(11.))
+                    .line_height(px(16.5))
+                    .text_color(cx.palette().text_secondary)
+                    .child(t("commitMenu.checkoutFileHelp")),
             )
+            .child(filter_field(&self.filter, 34., cx).mt(px(20.)))
             .child(
                 div()
                     .id("file-area")
-                    .h(px(300.))
+                    .my(px(12.))
+                    .h(px(height))
                     .child(list)
                     .vertical_scrollbar(&self.scroll),
             )
-            .children(self.attempt.problem(cx))
+            .child(below(self.attempt.error.clone(), cx).mb(px(20.)))
             .child(actions(
                 t("common.cancel"),
                 primary("restore-file", t("commitMenu.checkoutFileAction"))
@@ -838,20 +858,22 @@ pub fn preview(
             }
         };
         let ok = confirm.clone();
-        let caption = Some(t("commitMenu.previewEyebrow"));
-        framed(dialog, 580., caption, title.clone(), cx)
-            .on_ok(move |_, window, cx| {
-                ok(window, cx);
-                false
-            })
+        let content = v_flex()
+            .gap(px(16.))
+            .child(eyebrow(t("commitMenu.previewEyebrow").to_uppercase(), cx))
+            .child(window_title(title.clone()))
             .child(preview_body(&hashes[0], &preview, cx))
-            .footer(actions(
+            .child(actions(
                 t("common.cancel"),
                 primary("confirm-preview", t("common.continue"))
                     .track_focus(&focus)
                     .on_click(move |_, window, cx| confirm(window, cx)),
                 cx,
-            ))
+            ));
+        framed(dialog, FRAME, content, cx).on_ok(move |_, window, cx| {
+            ok(window, cx);
+            false
+        })
     });
 }
 
@@ -887,7 +909,7 @@ pub fn blocker_text(blocker: &ActionBlocker) -> SharedString {
 fn preview_body(target: &str, preview: &CommitActionPreview, cx: &App) -> impl IntoElement + use<> {
     let p = *cx.palette();
     let target = target.get(..12).unwrap_or(target);
-    let fact = |label: &str, value: String| {
+    let fact = |label: &str, value: String, code: bool| {
         v_flex()
             .flex_1()
             .min_w_0()
@@ -903,33 +925,46 @@ fn preview_body(target: &str, preview: &CommitActionPreview, cx: &App) -> impl I
                     .text_color(p.text_tertiary)
                     .child(t(label)),
             )
-            .child(div().truncate().text_size(px(12.)).child(value))
+            .child(
+                div()
+                    .truncate()
+                    .text_size(px(12.))
+                    .when(code, |this| this.font_family(mono(cx)))
+                    .child(value),
+            )
     };
     let clean = if preview.local_changes.is_empty() {
         "commitMenu.clean"
     } else {
         "commitMenu.dirty"
     };
-    let row = || {
+    let last = preview.commits.len() + preview.files.len().min(100);
+    let row = |index: usize| {
         h_flex()
             .flex_none()
             .h(px(36.))
             .px(px(12.))
             .gap(px(8.))
-            .border_b_1()
+            .when(index + 1 < last, |this| this.border_b_1())
             .border_color(p.border_subtle)
     };
     let name = |text: &str| div().flex_1().min_w_0().truncate().child(text.to_owned());
-    let commits = preview.commits.iter().map(|commit| {
+    let commits = preview.commits.iter().enumerate().map(|(index, commit)| {
         let hash = commit.hash.get(..8).unwrap_or(&commit.hash).to_owned();
-        row()
+        row(index)
             .child(code(hash, cx).flex_none().w(px(78.)).text_size(px(11.)))
             .child(name(&commit.subject))
     });
-    let files = preview.files.iter().take(100).map(|path| {
-        row()
+    let files = preview.files.iter().take(100).enumerate();
+    let files = files.map(|(index, path)| {
+        row(preview.commits.len() + index)
             .text_color(p.text_secondary)
-            .child(icon("file").flex_none().size(px(14.)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(18.))
+                    .child(icon("file").size(px(13.))),
+            )
             .child(name(path))
     });
     let (color, edge, sign, text) = match &preview.blocker {
@@ -959,7 +994,7 @@ fn preview_body(target: &str, preview: &CommitActionPreview, cx: &App) -> impl I
                 .border_color(edge)
                 .bg(p.surface_secondary)
                 .text_color(color)
-                .child(icon(sign).flex_none().size(px(16.)))
+                .child(icon(sign).flex_none().size(px(13.)))
                 .child(div().flex_1().min_w_0().child(text)),
         )
         .child(
@@ -968,17 +1003,22 @@ fn preview_body(target: &str, preview: &CommitActionPreview, cx: &App) -> impl I
                 .child(
                     h_flex()
                         .gap(px(8.))
-                        .child(fact("commitMenu.target", target.to_owned()))
+                        .child(fact("commitMenu.target", target.to_owned(), true))
                         .child(fact(
                             "commitMenu.commits",
                             preview.commits.len().to_string(),
+                            false,
                         )),
                 )
                 .child(
                     h_flex()
                         .gap(px(8.))
-                        .child(fact("commitMenu.files", preview.files.len().to_string()))
-                        .child(fact("commitMenu.workingTree", t(clean).to_string())),
+                        .child(fact(
+                            "commitMenu.files",
+                            preview.files.len().to_string(),
+                            false,
+                        ))
+                        .child(fact("commitMenu.workingTree", t(clean).to_string(), false)),
                 ),
         )
         .child(
@@ -1035,25 +1075,43 @@ pub fn explain(
             answer: None,
         }
     });
-    show_view(None, t("commitMenu.aiExplain"), 640., view, window, cx);
+    show_view(FRAME, view, window, cx);
 }
 
 impl Render for Explanation {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let Some((text, blame)) = &self.answer else {
-            return v_flex().h(px(160.)).child(loading(self.wait.clone(), cx));
+            return h_flex()
+                .justify_center()
+                .gap(px(8.))
+                .p(px(16.))
+                .text_color(p.text_secondary)
+                .child(
+                    Spinner::new()
+                        .icon(icon("circle-notch"))
+                        .with_size(px(16.))
+                        .color(p.primary),
+                )
+                .child(self.wait.clone());
         };
         let authors = blame.iter().take(30).map(|row| {
             h_flex()
                 .flex_none()
-                .gap(px(10.))
-                .text_size(px(12.))
-                .child(code(short_hash(&row.hash).to_owned(), cx).text_color(p.text_link))
+                .gap(px(8.))
+                .text_size(px(11.))
+                .text_color(p.text_secondary)
                 .child(
                     div()
                         .flex_none()
-                        .max_w(px(130.))
+                        .font_family(mono(cx))
+                        .text_color(p.text_link)
+                        .child(short_hash(&row.hash).to_owned()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(160.))
                         .truncate()
                         .child(row.author.clone()),
                 )
@@ -1062,35 +1120,48 @@ impl Render for Explanation {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(p.text_secondary)
                         .child(row.summary.clone()),
                 )
         });
         let authors: Vec<_> = authors.collect();
+        let sheet = || {
+            v_flex()
+                .rounded(RADIUS)
+                .border_1()
+                .border_color(p.border_subtle)
+                .bg(p.surface_secondary)
+        };
         v_flex()
-            .gap(px(14.))
-            .child(title_block(self.caption.clone(), text.title.clone(), cx))
+            .gap(px(12.))
+            .child(eyebrow(self.caption.to_uppercase(), cx))
             .child(
-                div()
+                window_title(text.title.clone())
+                    .text_size(px(15.21))
+                    .line_height(px(22.05)),
+            )
+            .child(
+                sheet()
                     .id("explanation")
-                    .max_h(px(360.))
+                    .max_h(window.viewport_size().height * 0.55)
                     .overflow_y_scroll()
-                    .child(selectable(text.body.clone()).line_height(relative(1.55))),
+                    .p(px(12.))
+                    .text_size(px(12.))
+                    .text_color(p.text_secondary)
+                    .child(selectable(text.body.clone()).line_height(px(18.6))),
             )
             .when(!authors.is_empty(), |this| {
                 this.child(
-                    card(cx).p(px(10.)).child(
-                        v_flex()
-                            .id("authors")
-                            .max_h(px(180.))
-                            .overflow_y_scroll()
-                            .gap(px(6.))
-                            .children(authors),
-                    ),
+                    sheet()
+                        .id("authors")
+                        .max_h(window.viewport_size().height * 0.3)
+                        .overflow_y_scroll()
+                        .p(px(8.))
+                        .gap(px(4.))
+                        .children(authors),
                 )
             })
             .child(
-                h_flex().justify_end().child(
+                buttons().child(
                     primary("close-explanation", t("common.close"))
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 ),

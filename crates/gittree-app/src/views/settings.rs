@@ -10,6 +10,7 @@ use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, FontWeight, Global, Pixels, SharedString,
     Size, Window, div, px, relative, size,
 };
+use gpui_component::dialog::DialogEntrance;
 use gpui_component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{WindowExt, h_flex, v_flex};
@@ -188,6 +189,7 @@ pub fn open(page: Option<&'static str>, window: &mut Window, cx: &mut App) {
             .centered()
             .rounded(px(20.))
             .close_button(false)
+            .entrance(DialogEntrance::FadeSlide)
             .on_ok(|_, _, _| false)
             .child(view.clone())
     });
@@ -841,8 +843,8 @@ impl Settings {
                     .on_click(cx.listener(move |_, _, window, cx| {
                         let (this, old) = (cx.weak_entity(), renamed.clone());
                         Form::new(t("settings.renameRemote"))
+                            .prompt()
                             .text("name", t("settings.remoteName"), old.clone())
-                            .code()
                             .open(window, cx, move |values, window, cx| {
                                 let name = values.text("name");
                                 let done = tr!("settings.remoteRenamed", remote = name);
@@ -863,9 +865,9 @@ impl Settings {
                     .on_click(cx.listener(move |_, _, window, cx| {
                         let (this, name) = (cx.weak_entity(), moved.clone());
                         Form::new(t("settings.changeRemoteUrl"))
+                            .prompt()
                             .eyebrow(name.clone())
                             .text("url", t("settings.remoteUrl"), url.clone())
-                            .code()
                             .open(window, cx, move |values, window, cx| {
                                 let done = tr!("settings.remoteUrlChanged", remote = name);
                                 let _ = this.update(cx, |this, cx| {

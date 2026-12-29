@@ -7,9 +7,10 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, ScrollStrategy, SharedString, Stateful,
     StyleRefinement, UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{WindowExt, h_flex, v_flex, window_corner_radii};
+use gpui_component::spinner::Spinner;
+use gpui_component::{Sizable, WindowExt, h_flex, v_flex, window_corner_radii};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,11 +23,11 @@ use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::services::Services;
 use crate::session::Session;
-use crate::theme::{ActivePalette, RADIUS, RADIUS_PANEL, mono};
+use crate::theme::{ActivePalette, FONT_BUTTON, FONT_DISPLAY, Height, RADIUS, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Tone, badge, card, checkbox, empty_state, eyebrow, pill, primary,
-    secondary_text, show_view, small_pill, spinner, toast, toast_error, with_height,
+    Check, Disableable, Form, Tone, badge, card, empty_state, eyebrow, filter_field, pill, primary,
+    secondary_text, show_wide, toast, toast_error, wide_foot, wide_head,
 };
 use crate::work::Work;
 
@@ -58,9 +59,10 @@ pub fn welcome(window: &mut Window, cx: &mut App) -> AnyElement {
             div()
                 .mt(px(8.))
                 .mb(px(12.))
+                .font_family(FONT_DISPLAY)
                 .text_size(px(40.))
-                .line_height(px(48.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(px(58.))
+                .font_weight(FontWeight::BOLD)
                 .child("GitTree"),
         )
         .child(
@@ -135,7 +137,7 @@ fn recent_card(index: usize, entry: &RepositoryEntry, cx: &App) -> impl IntoElem
             style
                 .border_color(p.border_default)
                 .bg(p.surface_hover)
-                .shadow_sm()
+                .shadow(p.shadow(Height::Low))
         })
         .child(
             div()
@@ -192,6 +194,7 @@ fn onboarding(cx: &App) -> Option<impl IntoElement + use<>> {
             div()
                 .mb(px(8.))
                 .text_size(px(12.))
+                .line_height(px(17.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(t("onboarding.title")),
         )
@@ -210,8 +213,7 @@ pub fn open_folder(window: &mut Window, cx: &mut App) {
 pub fn add_repository(window: &mut Window, cx: &mut App) {
     let focus = cx.focus_handle();
     let first = focus.clone();
-    let (caption, title) = (t("discovery.eyebrow"), t("discovery.title"));
-    crate::ui::show_dialog(Some(caption), title, 760., window, cx, move |_, cx| {
+    show_wide(window, cx, move |_, cx| {
         let single = way(
             "folder-open",
             "discovery.single",
@@ -241,13 +243,19 @@ pub fn add_repository(window: &mut Window, cx: &mut App) {
                     scan(root, window, cx);
                 });
             });
-        div()
-            .grid()
-            .grid_cols(2)
-            .gap(px(12.))
-            .child(single)
-            .child(clone)
-            .child(scan)
+        let (caption, title) = (t("discovery.eyebrow"), t("discovery.title"));
+        v_flex()
+            .child(wide_head(caption, title, None, true, cx))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .p(px(20.))
+                    .gap(px(12.))
+                    .child(single)
+                    .child(clone)
+                    .child(scan),
+            )
             .into_any_element()
     });
     window.defer(cx, move |window, cx| first.focus(window, cx));
@@ -262,6 +270,7 @@ fn way(name: &'static str, title: &'static str, help: &str, cx: &App) -> Statefu
         .min_h(px(148.))
         .p(px(20.))
         .gap(px(16.))
+        .font_family(FONT_BUTTON)
         .rounded(RADIUS_PANEL)
         .border_1()
         .border_color(p.border_subtle)
@@ -284,16 +293,16 @@ fn way(name: &'static str, title: &'static str, help: &str, cx: &App) -> Statefu
                 )
                 .child(secondary_text(t(help), cx).text_size(px(12.))),
         )
-        .child(icon("caret-right").flex_none().size(px(14.)))
+        .child(icon("caret-right").flex_none().size(px(13.)))
 }
 
 pub fn clone_repository(window: &mut Window, cx: &mut App) {
     Form::new(t("clone.title"))
+        .wide()
         .eyebrow(t("welcome.clone"))
         .action(t("clone.next"))
         .text("url", t("clone.urlLabel"), "")
         .placeholder("https://github.com/user/repo.git")
-        .code()
         .open(window, cx, |values, window, cx| {
             let url = values.text("url");
             if let Err(error) = gittree_core::git::validate_clone_url(&url) {
@@ -341,16 +350,9 @@ impl Drop for Scan {
     }
 }
 
-fn scan(root: PathBuf, window: &mut Window, cx: &mut App) {
+pub fn scan(root: PathBuf, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| Scan::new(root, window, cx));
-    show_view(
-        Some(t("discovery.scanningEyebrow")),
-        t("discovery.results"),
-        760.,
-        view,
-        window,
-        cx,
-    );
+    show_wide(window, cx, move |_, _| view.clone().into_any_element());
 }
 
 impl Scan {
@@ -465,7 +467,12 @@ impl Render for Scan {
             Some(end) => h_flex().child(end.clone()),
             None => h_flex()
                 .gap(px(8.))
-                .child(spinner(cx))
+                .child(
+                    Spinner::new()
+                        .icon(icon("circle-notch"))
+                        .with_size(px(11.))
+                        .color(p.signal),
+                )
                 .child(tr!("discovery.scanning", count = self.checked)),
         };
         let list = if self.visible.is_empty() {
@@ -483,7 +490,7 @@ impl Render for Scan {
                         h_flex()
                             .id(("found", row))
                             .h(px(54.))
-                            .px(px(12.))
+                            .px(px(20.))
                             .gap(px(12.))
                             .border_b_1()
                             .border_color(p.border_subtle)
@@ -498,25 +505,27 @@ impl Render for Scan {
                                         this.toggle(&path, cx);
                                     }))
                             })
-                            .child(
-                                checkbox(("repository", row))
-                                    .checked(this.selected.contains(&found.path))
-                                    .disabled(found.known)
-                                    .accessibility_label(found.name.clone())
-                                    .on_change(cx.listener(move |this, _, _, cx| {
-                                        // The row would undo it.
-                                        cx.stop_propagation();
-                                        this.toggle(&path, cx);
-                                    })),
-                            )
+                            .child({
+                                let view = cx.weak_entity();
+                                let checked = this.selected.contains(&found.path);
+                                let name = found.name.clone();
+                                Check::new(("repository", row), "", checked, move |_, _, cx| {
+                                    // The row would undo it.
+                                    cx.stop_propagation();
+                                    let _ = view.update(cx, |this, cx| this.toggle(&path, cx));
+                                })
+                                .disabled(found.known)
+                                .named(name)
+                            })
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
+                                    .gap(px(2.))
                                     .child(
                                         div()
                                             .truncate()
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .font_weight(FontWeight::BOLD)
                                             .child(found.name.clone()),
                                     )
                                     .child(
@@ -539,68 +548,74 @@ impl Render for Scan {
             .size_full()
             .into_any_element()
         };
+        let (caption, title) = (t("discovery.scanningEyebrow"), t("discovery.results"));
+        let tools = h_flex()
+            .flex_none()
+            .px(px(20.))
+            .py(px(12.))
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_secondary)
+            .child(
+                filter_field(&self.filter, 36., cx)
+                    .flex_1()
+                    .border_color(p.border_default)
+                    .bg(p.surface_primary),
+            )
+            .child(
+                pill("select-all", t("discovery.selectAll"))
+                    .on_click(cx.listener(|this, _, _, cx| this.select_visible(true, cx))),
+            )
+            .child(
+                pill("select-none", t("discovery.selectNone"))
+                    .on_click(cx.listener(|this, _, _, cx| this.select_visible(false, cx))),
+            );
+        let import = primary("scan-import", t("discovery.import"))
+            .disabled(self.selected.is_empty())
+            .on_click(cx.listener(|this, _, window, cx| {
+                // In the order they were found.
+                let selected = std::mem::take(&mut this.selected);
+                let found = this.found.iter().map(|found| found.path.clone());
+                let paths = found.filter(|path| selected.contains(path)).collect();
+                window.close_dialog(cx);
+                Session::global(cx).update(cx, |session, cx| {
+                    session.import(paths, window, cx);
+                });
+            }));
         v_flex()
-            .gap(px(12.))
+            .child(wide_head(caption, title, Some(self.root.clone()), true, cx))
+            .child(tools)
             .child(
-                div()
-                    .truncate()
-                    .font_family(mono(cx))
-                    .text_size(px(12.))
-                    .text_color(p.text_secondary)
-                    .child(self.root.clone()),
+                status
+                    .flex_none()
+                    .h(px(38.))
+                    .px(px(20.))
+                    .text_size(px(11.))
+                    .text_color(p.text_secondary),
             )
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        div().flex_1().child(
-                            with_height(Input::new(&self.filter), 36.)
-                                .prefix(icon("magnifying-glass").size(px(14.)))
-                                .cleanable(true),
-                        ),
-                    )
-                    .child(
-                        small_pill("select-all", t("discovery.selectAll"))
-                            .on_click(cx.listener(|this, _, _, cx| this.select_visible(true, cx))),
-                    )
-                    .child(
-                        small_pill("select-none", t("discovery.selectNone"))
-                            .on_click(cx.listener(|this, _, _, cx| this.select_visible(false, cx))),
-                    ),
-            )
-            .child(status.text_size(px(12.)).text_color(p.text_secondary))
             .child(
                 div()
                     .id("scan-area")
-                    .h(px(340.))
+                    .h(px(260.))
                     .child(list)
                     .vertical_scrollbar(&self.scroll),
             )
             .child(
-                h_flex()
-                    .gap(px(8.))
+                wide_foot(cx)
                     .child(
                         div()
                             .flex_1()
                             .child(tr!("discovery.selected", count = self.selected.len())),
                     )
                     .child(
-                        pill("scan-cancel", t("common.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        primary("scan-import", t("discovery.import"))
-                            .disabled(self.selected.is_empty())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                // In the order they were found.
-                                let selected = std::mem::take(&mut this.selected);
-                                let found = this.found.iter().map(|found| found.path.clone());
-                                let paths = found.filter(|path| selected.contains(path)).collect();
-                                window.close_dialog(cx);
-                                Session::global(cx).update(cx, |session, cx| {
-                                    session.import(paths, window, cx);
-                                });
-                            })),
+                        h_flex()
+                            .gap(px(8.))
+                            .child(
+                                pill("scan-cancel", t("common.cancel"))
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                            .child(import),
                     ),
             )
     }

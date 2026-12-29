@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{
     App, DispatchPhase, ElementId, Entity, HitboxBehavior, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Rgba, Window, canvas, px,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, Window, canvas, px,
 };
 use gpui_base::motion::Easing;
 
@@ -225,8 +225,9 @@ impl Touched {
         }
     }
 
-    /// Feels the pointer, also when the page moves under it.
-    pub fn sense(&self) -> impl IntoElement + use<> {
+    /// Feels the pointer, also when the page moves under it. `moved` is how far
+    /// to the right the element is from its place.
+    pub fn sense(&self, moved: Pixels) -> impl IntoElement + use<> {
         let (state, live) = (self.state.clone(), self.live);
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -274,6 +275,8 @@ impl Touched {
         )
         .absolute()
         .inset(px(-1.))
+        .left(-moved - px(1.))
+        .right(moved - px(1.))
     }
 }
 

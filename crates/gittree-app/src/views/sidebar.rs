@@ -24,7 +24,9 @@ use crate::format::{date_time, error_text, file_name};
 use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::session::{RemoteAction, Screen, Session, SessionEvent};
-use crate::theme::{ActivePalette, RADIUS_PANEL, RADIUS_SMALL, mono};
+use crate::theme::{
+    ActivePalette, FONT_BUTTON, FONT_CAPTION, Height, RADIUS_PANEL, RADIUS_SMALL, mono,
+};
 use crate::tr;
 use crate::ui::{
     ContextMenu, Disableable, Question, Tone, Translated, badge, caret, counter, danger_item, hint,
@@ -356,12 +358,7 @@ impl Sidebar {
 
     fn row(&self, place: usize, item: &Item, cx: &Context<Self>) -> AnyElement {
         let p = *cx.palette();
-        let arrow = |open: bool| {
-            h_flex()
-                .flex_none()
-                .w(px(14.))
-                .child(caret(open).text_color(p.text_tertiary))
-        };
+        let arrow = |open: bool| side_arrow(open);
         match item {
             Item::Group { kind, open } => {
                 let (key, text) = match kind {
@@ -374,6 +371,7 @@ impl Sidebar {
                     .px(px(8.))
                     .gap(px(8.))
                     .rounded(RADIUS_SMALL)
+                    .font_family(FONT_CAPTION)
                     .text_size(px(10.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(p.text_tertiary)
@@ -827,7 +825,7 @@ impl Sidebar {
             .border_1()
             .border_color(p.border_default)
             .bg(p.surface_primary)
-            .shadow_md()
+            .shadow(p.shadow(Height::Middle))
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -883,7 +881,6 @@ impl Sidebar {
             )
             .child(
                 button("batch-compare", "arrows-left-right", "sidebar.batchCompare")
-                    .secondary()
                     .disabled(pulling)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let selection = this.selection(cx);
@@ -892,7 +889,6 @@ impl Sidebar {
             )
             .child(
                 button("batch-delete", "trash", "sidebar.batchDelete")
-                    .secondary()
                     .disabled(pulling || kept)
                     .when(!pulling && !kept, |this| this.text_color(p.error_text))
                     .on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx))),
@@ -922,7 +918,9 @@ impl Sidebar {
             .gap(px(4.))
             .py(px(2.))
             .pl(px(8.))
-            .pr(px(6.))
+            // The letters are a little wider than in 1.x, where two names of a
+            // usual length are next to each other.
+            .pr(px(5.))
             .rounded_full()
             .border_1()
             .border_color(border)
@@ -977,12 +975,13 @@ impl Sidebar {
                     .h(px(34.))
                     .px(px(12.))
                     .gap(px(8.))
+                    .font_family(FONT_BUTTON)
                     .text_size(px(11.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(p.text_secondary)
                     .cursor_pointer()
                     .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
-                    .child(h_flex().flex_none().w(px(14.)).child(caret(open)))
+                    .child(side_arrow(open))
                     .child(title)
                     .children(count.map(|count| counter(count, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.to_owned(), cx))),
@@ -1020,6 +1019,7 @@ impl Sidebar {
                 .relative()
                 .flex_none()
                 .cursor_default()
+                .bg(p.surface_primary)
                 .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
                 .h(px(34.))
                 .px(px(8.))
@@ -1078,6 +1078,7 @@ impl Sidebar {
                 .h(px(34.))
                 .px(px(8.))
                 .gap(px(8.))
+                .bg(p.surface_primary)
                 .text_color(p.text_secondary)
                 .hover(move |style| style.bg(p.surface_hover).text_color(p.text_primary))
                 .child(
@@ -1113,14 +1114,27 @@ fn row(id: impl Into<ElementId>) -> Stateful<gpui::Div> {
         .cursor_pointer()
 }
 
-/// The rows of a section, which scroll when there are many.
+/// The arrow of a group of rows. The closed one was turned in 1.x, around a
+/// point that was not its center.
+fn side_arrow(open: bool) -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .w(px(14.))
+        .when(!open, |this| this.pt(px(1.)).pl(px(1.)))
+        .child(caret(open))
+}
+
+/// The rows of a section, which scroll when there are many. The worktrees are
+/// the only ones with a space around them.
 fn section_rows(key: &'static str, rows: Vec<AnyElement>) -> Option<AnyElement> {
     if rows.is_empty() {
         return None;
     }
     let rows = v_flex()
         .id((key, 1_usize))
-        .p(px(4.))
+        .when(key == "worktrees", |this| {
+            this.px(px(8.)).pt(px(4.)).pb(px(8.))
+        })
         .gap(px(GAP))
         .max_h(px(170.))
         .children(rows)
@@ -1420,6 +1434,18 @@ impl Render for Sidebar {
         } else {
             section_rows("worktrees", worktree_rows(&self.session, cx))
         };
+        let sections = v_flex()
+            .flex_none()
+            .bg(p.surface_secondary)
+            .child(self.section(
+                "worktrees",
+                t("agents.worktrees"),
+                Some(worktree_count),
+                worktrees,
+                cx,
+            ))
+            .child(self.section("stashes", t("sidebar.stashes"), None, Some(stashes), cx))
+            .child(self.section("tags", t("sidebar.tags"), None, tags, cx));
         let title = if showing_agents {
             "agents.agents"
         } else {
@@ -1472,42 +1498,36 @@ impl Render for Sidebar {
                         .child(search_field(&self.filter, "magnifying-glass", window, cx)),
                 )
                 .child(
-                    div()
-                        .relative()
+                    // The other way round, so that the shadow of the bar falls
+                    // on the sections too.
+                    v_flex()
                         .flex_1()
                         .min_h_0()
-                        .overflow_hidden()
-                        .children(self.ghost(cx))
+                        .flex_col_reverse()
+                        .child(sections)
                         .child(
                             div()
-                                .id("branch-area")
-                                .track_focus(&self.focus)
-                                .on_key_down(cx.listener(Self::key))
-                                .size_full()
-                                .child(list)
-                                .vertical_scrollbar(&self.scroll),
-                        )
-                        .children(self.batch_bar(cx)),
-                )
-                .child(
-                    v_flex()
-                        .flex_none()
-                        .bg(p.surface_secondary)
-                        .child(self.section(
-                            "worktrees",
-                            t("agents.worktrees"),
-                            Some(worktree_count),
-                            worktrees,
-                            cx,
-                        ))
-                        .child(self.section(
-                            "stashes",
-                            t("sidebar.stashes"),
-                            None,
-                            Some(stashes),
-                            cx,
-                        ))
-                        .child(self.section("tags", t("sidebar.tags"), None, tags, cx)),
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .child(
+                                    div()
+                                        .relative()
+                                        .size_full()
+                                        .overflow_hidden()
+                                        .children(self.ghost(cx))
+                                        .child(
+                                            div()
+                                                .id("branch-area")
+                                                .track_focus(&self.focus)
+                                                .on_key_down(cx.listener(Self::key))
+                                                .size_full()
+                                                .child(list)
+                                                .vertical_scrollbar(&self.scroll),
+                                        ),
+                                )
+                                .children(self.batch_bar(cx)),
+                        ),
                 )
             })
     }
