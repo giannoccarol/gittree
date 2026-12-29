@@ -2,19 +2,28 @@
 //! photographed: the same repository, the same window, the same choices.
 
 use super::fixture::{Stage, git};
-use super::screens::session;
+use super::screens::{session, use_ai};
 use gittree_app::preferences::{Appearance, WorkspaceMode};
-use gittree_app::session::Screen;
+use gittree_app::services::Services;
+use gittree_app::session::{Screen, Session};
 use gittree_app::ui::{Tone, toast};
-use gittree_app::views::menus;
+use gittree_app::views::{agents, compare, dialogs, menus, open_repository};
+use gittree_core::git::{BlameRow, CommitAction};
+use gittree_services::ai::AiText;
+use gpui::SharedString;
 use std::time::{Duration, Instant};
 
-pub const ALL: [(&str, fn()); 5] = [
+pub const ALL: [(&str, fn()); 10] = [
     ("reference_menus", menus_of_branches),
-    ("reference_dialogs", dialogs),
+    ("reference_dialogs", small_windows),
+    ("reference_windows", windows),
     ("reference_views", views),
     ("reference_dark", dark),
     ("frames", frames),
+    ("reference_changes", changes),
+    ("reference_merge", merge),
+    ("reference_conflicts", conflicts),
+    ("reference_comparisons", comparisons),
 ];
 
 /// Rows of the sidebar and of the history, in a window of 1440 points.
@@ -63,7 +72,7 @@ fn menus_of_branches() {
     stage.key("escape");
 }
 
-fn dialogs() {
+fn small_windows() {
     let mut stage = stage();
     for (name, open) in [
         ("new-branch", menus::new_branch as fn(&mut _, &mut _)),
@@ -87,6 +96,106 @@ fn dialogs() {
         stage.window(|window, cx| toast(tone, text, window, cx));
         stage.shot(name);
     }
+}
+
+/// The other windows inside the window, each opened as its menu does.
+fn windows() {
+    let mut stage = stage();
+    let show = |stage: &mut Stage, name: &str| {
+        stage.shot(name);
+        stage.close_dialogs();
+    };
+    let branch = "feature/palette".to_owned();
+    stage.window(|window, cx| menus::rename_branch(branch.clone(), window, cx));
+    show(&mut stage, "d-rename");
+    stage.window(|window, cx| {
+        let session = Session::global(cx).read(cx);
+        let mut branches = session.branches.branches.iter();
+        let branch = branches.find(|it| it.name == branch).unwrap().clone();
+        menus::delete_branch(branch, window, cx);
+    });
+    show(&mut stage, "d-delete");
+    let remotes = vec!["origin".to_owned()];
+    stage.window(|window, cx| menus::push_tags(remotes, "origin".to_owned(), window, cx));
+    show(&mut stage, "d-push-tags");
+    let (head, first) = (stage.rev_parse("main"), stage.rev_parse("v0.1.0"));
+    let picked = vec![stage.rev_parse("feature/palette")];
+    type Open = fn(String, &mut gpui::Window, &mut gpui::App);
+    let open: [(&str, &str, Open); 4] = [
+        ("d-create-tag", &head, menus::create_tag),
+        ("d-delete-tag", &first, dialogs::delete_tags),
+        ("d-restore-file", &head, dialogs::checkout_file),
+        ("d-reflog-branch", &head, compare::branch_here),
+    ];
+    for (name, hash, open) in open {
+        stage.window(|window, cx| open(hash.to_owned(), window, cx));
+        show(&mut stage, name);
+    }
+    stage.window(open_repository::clone_repository);
+    show(&mut stage, "clone");
+    stage.window(menus::add_repository);
+    show(&mut stage, "discovery");
+    let folder = stage.path().parent().unwrap().to_owned();
+    stage.window(|window, cx| open_repository::scan(folder, window, cx));
+    show(&mut stage, "discovery-scan");
+    let worktrees = stage.path().parent().unwrap().join("worktrees");
+    std::fs::create_dir_all(&worktrees).unwrap();
+    stage.window(|window, cx| {
+        let agents = &Services::get(cx).agents;
+        agents.set_worktree_root(&worktrees).unwrap();
+        agents::new_session(None, String::new(), window, cx);
+    });
+    show(&mut stage, "agent-form");
+    let answer = || {
+        let blame = |hash: &str, author: &str, summary: &str| BlameRow {
+            hash: hash.repeat(10),
+            author: author.to_owned(),
+            summary: summary.to_owned(),
+            original_line: 1,
+            final_line: 1,
+            text: String::new(),
+        };
+        let text = AiText {
+            title: "Teal replaces blue".to_owned(),
+            body: "The primary color becomes teal and the accent orange.\n\
+                   Nothing else changes in the module."
+                .to_owned(),
+        };
+        let rows = vec![
+            blame("4cd9", "Ada Lovelace", "Use the new palette"),
+            blame("ede8", "Alan Turing", "First version"),
+        ];
+        (text, rows)
+    };
+    let wait = SharedString::from("Explaining");
+    let caption = "src/theme.js · 4cd9d36";
+    stage.window(|window, cx| {
+        dialogs::explain(caption, wait.clone(), window, cx, move |_| Ok(answer()));
+    });
+    show(&mut stage, "ai-blame");
+    let (sender, never) = std::sync::mpsc::channel::<()>();
+    stage.window(|window, cx| {
+        dialogs::explain(caption, wait, window, cx, move |_| {
+            let _ = never.recv();
+            Ok(answer())
+        });
+    });
+    show(&mut stage, "ai-loading");
+    drop(sender);
+    git(&stage.path(), &["stash", "-u", "-q"]);
+    refresh(&mut stage);
+    stage.window(|window, cx| {
+        let repository = Session::global(cx).read(cx).repository.clone().unwrap();
+        let action = CommitAction::CherryPick;
+        let preview = repository.preview_commit_action(action, &picked).unwrap();
+        dialogs::preview(action, picked, preview.into(), window, cx);
+    });
+    show(&mut stage, "d-cherry-pick");
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+    });
+    stage.click(330., 797.);
+    show(&mut stage, "d-identity");
 }
 
 fn views() {
@@ -119,7 +228,7 @@ fn dark() {
 fn frames() {
     const FRAMES: u32 = 120;
     let mut stage = stage();
-    let mut measure = |stage: &mut Stage, name: &str| {
+    let measure = |stage: &mut Stage, name: &str| {
         let mut slowest = Duration::ZERO;
         let start = Instant::now();
         for _ in 0..FRAMES {
@@ -143,4 +252,112 @@ fn frames() {
     measure(&mut stage, "the changes");
     stage.window(|window, cx| menus::open_settings(None, window, cx));
     measure(&mut stage, "the settings");
+}
+
+fn refresh(stage: &mut Stage) {
+    session(stage, |session, window, cx| {
+        session.refresh(None, window, cx)
+    });
+}
+
+fn changes() {
+    let mut stage = Stage::new();
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+    });
+    stage.click(400., 303.);
+    stage.shot("r-changes-file");
+    use_ai(&mut stage);
+    stage.click(888., 657.);
+    // From the last one: each of them moves what is above.
+    for (x, y) in [(650., 797.), (440., 754.), (330., 754.), (600., 655.)] {
+        stage.click(x, y);
+    }
+    stage.write("a summary");
+    stage.shot("r-composer");
+    stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
+    stage.shot("r-dark-changes");
+    git(&stage.path(), &["stash", "-u", "-q"]);
+    refresh(&mut stage);
+    stage.preferences(|preferences| preferences.appearance = Appearance::Light);
+    stage.shot("r-nothing");
+}
+
+/// Nothing in the index: what is changed stays where it is.
+fn merge() {
+    let mut stage = Stage::new();
+    git(&stage.path(), &["reset", "-q"]);
+    let open = |stage: &mut Stage| {
+        let (source, target) = ("feature/palette".to_owned(), "main".to_owned());
+        stage.window(|_, cx| menus::show_screen(Screen::Merge { source, target }, cx));
+    };
+    open(&mut stage);
+    stage.shot("r-merge");
+    stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
+    stage.shot("r-dark-merge");
+    stage.preferences(|preferences| preferences.appearance = Appearance::Light);
+    stage.key("escape");
+    std::fs::write(stage.path().join("src/theme.js"), "changed\n").unwrap();
+    open(&mut stage);
+    stage.shot("r-merge-blocked");
+}
+
+fn conflicts() {
+    let mut stage = Stage::new();
+    git(&stage.path(), &["stash", "-u", "-q"]);
+    let repository = stage.window(|_, cx| {
+        let session = gittree_app::session::Session::global(cx).read(cx);
+        session.repository.clone().unwrap()
+    });
+    let strategy = gittree_core::git::MergeStrategy::NoFastForward;
+    assert!(repository.merge("feature/palette", strategy).is_err());
+    refresh(&mut stage);
+    stage.shot("r-conflicts");
+    stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
+    stage.shot("r-dark-conflicts");
+    stage.preferences(|preferences| {
+        preferences.appearance = Appearance::Light;
+        preferences.vertical_merge = true;
+    });
+    stage.shot("r-conflicts-vertical");
+    stage.preferences(|preferences| preferences.vertical_merge = false);
+    stage.click(340., 214.);
+    stage.shot("r-conflicts-base");
+    stage.click(340., 214.);
+    stage.key("c");
+    stage.shot("r-conflicts-solved");
+    drop(stage);
+    let mut stage = Stage::new();
+    let path = stage.path();
+    let commit = |text: &str| {
+        std::fs::write(path.join("logo.bin"), text).unwrap();
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-q", "-m", "Logo"]);
+    };
+    git(&path, &["stash", "-u", "-q"]);
+    git(&path, &["switch", "-q", "-c", "other"]);
+    commit("a\0b");
+    git(&path, &["switch", "-q", "main"]);
+    commit("c\0d");
+    let repository = stage.window(|_, cx| {
+        let session = gittree_app::session::Session::global(cx).read(cx);
+        session.repository.clone().unwrap()
+    });
+    assert!(repository.merge("other", strategy).is_err());
+    refresh(&mut stage);
+    stage.shot("r-binary");
+}
+
+fn comparisons() {
+    let mut stage = Stage::new();
+    let names = ["main", "feature/palette", "feature/fluid-workspace"];
+    let names = names.map(ToOwned::to_owned).to_vec();
+    stage.window(|_, cx| menus::show_screen(Screen::CompareMatrix(names), cx));
+    stage.shot("r-matrix");
+    let hash = |name| stage.rev_parse(name);
+    let commits = Screen::CompareCommits(hash("main"), hash("feature/palette"));
+    stage.window(|_, cx| menus::show_screen(commits, cx));
+    stage.shot("r-commits");
+    stage.click(150., 110.);
+    stage.shot("r-commits-file");
 }

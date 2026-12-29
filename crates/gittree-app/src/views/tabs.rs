@@ -18,7 +18,7 @@ use crate::session::{Session, VISIBLE_TABS};
 use crate::theme::{ActivePalette, Height, RADIUS, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
-    Button, hint, icon_button, outline, search_field, strong_bar_pill, sync_badge, turning,
+    Button, hint, icon_button, outline_shadow, search_field, strong_bar_pill, sync_badge, turning,
 };
 
 /// A tab while it is moved.
@@ -300,7 +300,9 @@ impl Tabs {
                     .bg(p.surface_hover)
                     .text_color(p.text_primary),
             })
-            .focus_visible(move |style| style.shadow(outline(p.border_focus, p.surface_primary)))
+            .focus_visible(move |style| {
+                style.shadow(outline_shadow(p.border_focus, p.surface_primary))
+            })
             .on_click(cx.listener({
                 let path = path.clone();
                 move |this, _, window, cx| this.select(&path, window, cx)
@@ -540,7 +542,7 @@ fn control(id: (&'static str, usize), label: SharedString, cx: &App) -> Stateful
         .text_color(p.text_tertiary)
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |style| style.shadow(outline(p.border_focus, p.surface_primary)))
+        .focus_visible(move |style| style.shadow(outline_shadow(p.border_focus, p.surface_primary)))
         .tooltip(hint(label))
         // The tab would be selected, or moved.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

@@ -1176,7 +1176,7 @@ fn body_bottom(stage: &mut Stage) -> Vec<u8> {
 }
 
 /// Its answers come from the tests.
-fn use_ai(stage: &mut Stage) {
+pub fn use_ai(stage: &mut Stage) {
     stage.window(|_, cx| {
         let ai = &Services::get(cx).ai;
         ai.set_settings(AiSettings {

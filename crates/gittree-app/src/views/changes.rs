@@ -7,10 +7,9 @@ use gittree_core::git::{
 use gittree_services::ai::AiText;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, Entity, FontWeight, SharedString,
+    AnyElement, App, Context, DragMoveEvent, Entity, Focusable, FontWeight, SharedString,
     UniformListScrollHandle, Window, div, px, relative, uniform_list,
 };
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
@@ -21,16 +20,16 @@ use crate::i18n::{language, t};
 use crate::preferences::{CommitChoices, Preferences, WorkspaceMode};
 use crate::services::Services;
 use crate::session::{Session, SessionEvent, Target};
-use crate::theme::{ActivePalette, RADIUS, mono};
+use crate::theme::{ActivePalette, FONT_BUTTON, Height, Palette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, GRIP_CENTER, Grip, Question, Tone, Translated, badge, checkbox, eyebrow,
-    grip, hint, list_row, panel, pill, primary, selectable, small_icon_button, small_pill, toast,
-    toast_error, with_height,
+    Button, Check, Disableable, Form, GRIP_CENTER, Grip, Question, Tone, Translated, badge,
+    eyebrow, grip, hint, icon_button, list_row, outline, panel, pill, primary, selectable,
+    small_icon_button, small_pill, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
-const ROW: f32 = 39.;
+const ROW: f32 = 38.;
 
 /// The longest values that Git identities and summaries may have.
 const MAX_SUMMARY: usize = 200;
@@ -671,7 +670,7 @@ impl Changes {
                     .text_color(p.text_link)
                     .font_family(mono(cx))
                     .text_size(px(10.))
-                    .font_weight(FontWeight::BOLD)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(file_status(file, staged).to_string()),
             )
             .child(
@@ -679,7 +678,8 @@ impl Changes {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_family(FONT_BUTTON)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if selected {
                         p.text_primary
                     } else {
@@ -691,17 +691,16 @@ impl Changes {
                 this.child(badge(t("changes.submodule"), Tone::Info, cx))
             })
             .when(!staged, |this| {
-                let button =
-                    small_icon_button(("discard", index), "trash", t("changes.discardFile"))
-                        .size(px(24.))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.discard(vec![discarded.clone()], window, cx);
-                        }));
+                let button = row_button(("discard", index), "trash", t("changes.discardFile"))
+                    .size(px(26.))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.discard(vec![discarded.clone()], window, cx);
+                    }));
                 this.child(button.discards())
             })
             .child(
-                small_icon_button(
+                row_button(
                     (if staged { "unstage" } else { "stage" }, index),
                     name,
                     t(key),
@@ -796,17 +795,15 @@ impl Changes {
         disabled: bool,
         cx: &mut Context<Self>,
         set: impl Fn(&mut Self, bool) + 'static,
-    ) -> Checkbox {
-        let color = cx.palette().text_secondary;
-        checkbox(id)
-            .label(t(key))
-            .text_color(color)
-            .checked(checked)
-            .disabled(disabled)
-            .on_change(cx.listener(move |this, checked: &bool, _, cx| {
-                set(this, *checked);
+    ) -> Check {
+        let this = cx.weak_entity();
+        Check::new(id, t(key), checked, move |checked, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                set(this, checked);
                 this.save_draft(cx);
-            }))
+            });
+        })
+        .disabled(disabled)
     }
 
     fn explanation(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -826,7 +823,7 @@ impl Changes {
                         .gap(px(8.))
                         .child(
                             icon("sparkle")
-                                .size(px(14.))
+                                .size(px(13.))
                                 .flex_none()
                                 .text_color(p.text_link),
                         )
@@ -841,15 +838,11 @@ impl Changes {
                                 .child(title),
                         )
                         .child(
-                            small_icon_button(
-                                "close-explanation",
-                                "x",
-                                t("changes.aiExplainClose"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.explanation = None;
-                                cx.notify();
-                            })),
+                            icon_button("close-explanation", "x", t("changes.aiExplainClose"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.explanation = None;
+                                    cx.notify();
+                                })),
                         ),
                 )
                 .child(
@@ -868,9 +861,12 @@ impl Changes {
     }
 
     fn description(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = *cx.palette();
         let room = window.viewport_size().height.as_f32();
+        let focused = self.body.focus_handle(cx).is_focused(window);
         div()
             .relative()
+            .font_family(FONT_BUTTON)
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<Grip>, _, cx| {
                     if event.drag(cx).0 == "stretch-description" {
@@ -882,12 +878,20 @@ impl Changes {
                 }),
             )
             .child(
-                Textarea::new(&self.body)
-                    .h(px(body_height(self.body_height, room)))
-                    .text_size(px(13.))
+                div()
+                    .px(px(2.))
                     .rounded(RADIUS)
-                    .bg(cx.palette().surface_input),
+                    .border_1()
+                    .border_color(field_border(focused, &p))
+                    .bg(p.surface_input)
+                    .child(
+                        Textarea::new(&self.body)
+                            .appearance(false)
+                            .h(px(body_height(self.body_height, room) - 2.))
+                            .text_size(px(13.)),
+                    ),
             )
+            .when(focused, |this| this.child(outline(RADIUS, cx)))
             .child(grip("stretch-description", false, cx))
     }
 
@@ -911,11 +915,28 @@ impl Changes {
             (None, None) => SharedString::default(),
         };
         let input = |state: &Entity<InputState>| {
-            with_height(Input::new(state), 35.)
-                .text_size(px(13.))
-                .rounded(RADIUS)
-                .bg(p.surface_input)
+            let focused = state.focus_handle(cx).is_focused(window);
+            div()
+                .relative()
+                .font_family(FONT_BUTTON)
+                .child(
+                    with_height(Input::new(state), 35.)
+                        .px(px(12.))
+                        .text_size(px(13.))
+                        .rounded(RADIUS)
+                        .focus_bordered(false)
+                        .border_color(field_border(focused, &p))
+                        .bg(p.surface_input),
+                )
+                .when(focused, |this| this.child(outline(RADIUS, cx)))
         };
+        let summary = input(&self.summary);
+        let authors = self.choices.other_author.then(|| {
+            h_flex()
+                .gap(px(16.))
+                .child(input(&self.author_name).flex_1())
+                .child(input(&self.author_email).flex_1())
+        });
         v_flex()
             .flex_none()
             .px(px(16.))
@@ -924,6 +945,7 @@ impl Changes {
             .border_t_1()
             .border_color(p.border_default)
             .bg(p.surface_primary)
+            .shadow(p.shadow(Height::Low))
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -935,6 +957,7 @@ impl Changes {
                             .child(
                                 div()
                                     .truncate()
+                                    .line_height(px(18.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(t("changes.composerTitle")),
                             ),
@@ -949,8 +972,7 @@ impl Changes {
                             false => "changes.aiExplain",
                         });
                         this.child(
-                            pill("ai-commit", write)
-                                .h(px(30.))
+                            quiet_pill("ai-commit", write)
                                 .icon(icon("sparkle"))
                                 .loading(self.writing)
                                 .disabled(nothing || self.writing)
@@ -959,8 +981,7 @@ impl Changes {
                                 ),
                         )
                         .child(
-                            pill("ai-explain", explain)
-                                .h(px(30.))
+                            quiet_pill("ai-explain", explain)
                                 .icon(icon("sparkle"))
                                 .loading(self.explaining)
                                 .disabled(nothing || self.explaining)
@@ -970,8 +991,7 @@ impl Changes {
                         )
                     })
                     .child(
-                        pill("identity", t("changes.identity"))
-                            .h(px(30.))
+                        quiet_pill("identity", t("changes.identity"))
                             .icon(icon("identification-card"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.edit_identity(false, window, cx);
@@ -979,12 +999,14 @@ impl Changes {
                     ),
             )
             .children(self.explanation(cx))
-            .child(input(&self.summary))
+            .child(summary)
             .child(self.description(window, cx))
             .child(
                 h_flex()
                     .flex_wrap()
-                    .gap(px(16.))
+                    .gap_x(px(16.))
+                    .gap_y(px(4.))
+                    .line_height(px(16.))
                     .text_size(px(11.))
                     .text_color(p.text_secondary)
                     .child(self.check(
@@ -1018,7 +1040,7 @@ impl Changes {
                                 this.choices.sign = Some(on);
                             },
                         )
-                        .tooltip(sign_help),
+                        .help(sign_help),
                     )
                     .child(self.check(
                         "other-author",
@@ -1029,14 +1051,7 @@ impl Changes {
                         |this, on| this.choices.other_author = on,
                     )),
             )
-            .when(self.choices.other_author, |this| {
-                this.child(
-                    h_flex()
-                        .gap(px(8.))
-                        .child(input(&self.author_name).flex_1())
-                        .child(input(&self.author_email).flex_1()),
-                )
-            })
+            .children(authors)
             .child(
                 h_flex()
                     .gap(px(12.))
@@ -1045,8 +1060,8 @@ impl Changes {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.))
-                            .line_height(relative(1.4))
+                            .text_size(px(12.))
+                            .line_height(relative(1.45))
                             .text_color(p.text_secondary)
                             .child(identity),
                     )
@@ -1059,6 +1074,23 @@ impl Changes {
                     ),
             )
     }
+}
+
+fn field_border(focused: bool, p: &Palette) -> gpui::Hsla {
+    match focused {
+        true => p.border_focus,
+        false => p.border_default,
+    }
+}
+
+/// Lower than the others, on the color of the panels around the lists.
+fn quiet_pill(id: &'static str, label: SharedString) -> Button {
+    pill(id, label).secondary().h(px(30.)).px(px(12.))
+}
+
+/// Round button at the end of the row of a file.
+fn row_button(id: (&'static str, usize), name: &'static str, label: SharedString) -> Button {
+    small_icon_button(id, name, label).size(px(28.))
 }
 
 fn agents_enabled(cx: &App) -> bool {
