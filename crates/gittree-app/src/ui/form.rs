@@ -2,20 +2,22 @@
 
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, SharedString, Subscription, WeakEntity, Window, div, px, relative,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, SharedString, Subscription,
+    WeakEntity, Window, div, px,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_component::select::Select;
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{WindowExt, h_flex, v_flex};
 use std::collections::HashMap;
 
 use super::attempt::{Attempt, Attempts, Then, attempt, waiting};
 use super::{
-    Disableable, Picker, branch_picker, checkbox, dropdown, field, framed, picker_value, pill,
-    primary, with_height,
+    Button, Check, Disableable, FRAME, Picker, branch_picker, buttons, eyebrow, field_dropdown,
+    framed, picker_field, picker_value, pill, primary, ringed, text_area, text_field, wide_foot,
+    wide_frame, wide_head, window_title,
 };
+use crate::assets::icon;
 use crate::i18n::t;
-use crate::theme::{ActivePalette, mono};
+use crate::theme::{ActivePalette, RADIUS, RADIUS_SMALL, mono};
 use gittree_core::Result;
 use gittree_core::git::Repository;
 use std::rc::Rc;
@@ -44,7 +46,6 @@ enum Kind {
         value: String,
         placeholder: SharedString,
         required: bool,
-        code: bool,
         masked: bool,
         limit: usize,
     },
@@ -66,10 +67,26 @@ enum Kind {
     },
 }
 
+/// 1.x had three kinds of forms.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Plain,
+    /// About a commit: softer fields, smaller text.
+    Commit,
+    /// About a repository: the wide window with a head and a foot.
+    Wide,
+    /// The same for a name, with the foot between the margins.
+    Prompt,
+}
+
 pub struct Form {
+    look: Look,
     eyebrow: Option<SharedString>,
     title: SharedString,
     note: Option<SharedString>,
+    /// Under the first field: a name and what is there now.
+    last: Option<(SharedString, SharedString)>,
+    icon: Option<&'static str>,
     action: SharedString,
     danger: bool,
     then: Option<Then>,
@@ -79,9 +96,12 @@ pub struct Form {
 impl Form {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
+            look: Look::Plain,
             eyebrow: None,
             title: title.into(),
             note: None,
+            last: None,
+            icon: None,
             action: t("common.continue"),
             danger: false,
             then: None,
@@ -91,6 +111,32 @@ impl Form {
 
     pub fn eyebrow(mut self, text: impl Into<SharedString>) -> Self {
         self.eyebrow = Some(text.into());
+        self
+    }
+
+    pub fn about_commit(mut self) -> Self {
+        self.look = Look::Commit;
+        self
+    }
+
+    pub fn wide(mut self) -> Self {
+        self.look = Look::Wide;
+        self
+    }
+
+    pub fn prompt(mut self) -> Self {
+        self.look = Look::Prompt;
+        self
+    }
+
+    /// Shows the last value under the first field, with the icon of the form.
+    pub fn last(mut self, name: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
+        self.last = Some((name.into(), value.into()));
+        self
+    }
+
+    pub fn icon(mut self, name: &'static str) -> Self {
+        self.icon = Some(name);
         self
     }
 
@@ -135,7 +181,6 @@ impl Form {
                 value,
                 placeholder,
                 required: true,
-                code: false,
                 masked: false,
                 limit: usize::MAX,
             },
@@ -154,14 +199,6 @@ impl Form {
     pub fn optional(mut self) -> Self {
         if let Some((_, _, Kind::Text { required, .. })) = self.fields.last_mut() {
             *required = false;
-        }
-        self
-    }
-
-    /// The last text field holds a branch, a path or an address.
-    pub fn code(mut self) -> Self {
-        if let Some((_, _, Kind::Text { code, .. })) = self.fields.last_mut() {
-            *code = true;
         }
         self
     }
@@ -267,61 +304,49 @@ impl Form {
     }
 
     fn show(self, on_submit: Submit, window: &mut Window, cx: &mut App) {
-        let (note, action, danger) = (self.note.clone(), self.action.clone(), self.danger);
-        let (caption, title) = (self.eyebrow.clone(), self.title.clone());
-        let view = cx.new(|cx| FormView::new(self.fields, on_submit, window, cx));
+        let head = Head {
+            look: self.look,
+            eyebrow: self.eyebrow,
+            title: self.title,
+            note: self.note,
+            last: self.last,
+            icon: self.icon,
+            action: self.action,
+            danger: self.danger,
+        };
+        let look = head.look;
+        let view = cx.new(|cx| FormView::new(head, self.fields, on_submit, window, cx));
         view.update(cx, |form, _| form.attempt.then = self.then);
         window.open_dialog(cx, move |dialog, _, cx| {
-            let submit = view.clone();
             let ok = view.clone();
-            let button = if danger {
-                primary("form-submit", action.clone()).danger()
-            } else {
-                primary("form-submit", action.clone())
-            };
-            let button = button.loading(waiting(cx));
-            framed(dialog, 520., caption.clone(), title.clone(), cx)
-                .on_ok(move |_, window, cx| {
-                    ok.update(cx, |form, cx| form.submit(window, cx));
-                    false
-                })
-                .child(
-                    v_flex()
-                        .gap(px(14.))
-                        .when_some(note.clone(), |this, note| {
-                            let color = cx.palette().text_secondary;
-                            this.child(
-                                div()
-                                    .text_color(color)
-                                    .line_height(relative(1.45))
-                                    .child(note),
-                            )
-                        })
-                        .child(view.clone()),
-                )
-                .footer(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .gap(px(8.))
-                        .child(
-                            pill("form-cancel", t("common.cancel"))
-                                .disabled(waiting(cx))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(button.on_click(move |_, window, cx| {
-                            submit.update(cx, |form, cx| form.submit(window, cx));
-                        })),
-                )
+            match look {
+                Look::Wide | Look::Prompt => wide_frame(dialog, cx).child(view.clone()),
+                _ => framed(dialog, FRAME, view.clone(), cx),
+            }
+            .on_ok(move |_, window, cx| {
+                ok.update(cx, |form, cx| form.submit(window, cx));
+                false
+            })
         });
     }
+}
+
+/// What is around the fields.
+struct Head {
+    look: Look,
+    eyebrow: Option<SharedString>,
+    title: SharedString,
+    note: Option<SharedString>,
+    last: Option<(SharedString, SharedString)>,
+    icon: Option<&'static str>,
+    action: SharedString,
+    danger: bool,
 }
 
 enum Control {
     Text {
         state: Entity<InputState>,
         required: bool,
-        code: bool,
         masked: bool,
     },
     Area {
@@ -350,6 +375,7 @@ enum Submit {
 }
 
 struct FormView {
+    head: Head,
     fields: Vec<(&'static str, SharedString, Control)>,
     on_submit: Submit,
     attempt: Attempt,
@@ -365,6 +391,7 @@ impl Attempts for FormView {
 
 impl FormView {
     fn new(
+        head: Head,
         fields: Vec<(&'static str, SharedString, Kind)>,
         on_submit: Submit,
         window: &mut Window,
@@ -379,7 +406,6 @@ impl FormView {
                     value,
                     placeholder,
                     required,
-                    code,
                     masked,
                     limit,
                 } => {
@@ -401,7 +427,6 @@ impl FormView {
                     Control::Text {
                         state,
                         required,
-                        code,
                         masked,
                     }
                 }
@@ -437,6 +462,7 @@ impl FormView {
             controls.push((name, label, control));
         }
         Self {
+            head,
             fields: controls,
             on_submit,
             attempt: Attempt::default(),
@@ -523,66 +549,195 @@ impl FormView {
     }
 }
 
-impl Render for FormView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let error = cx.palette().error;
+/// A field with its name.
+fn labeled(label: SharedString, control: AnyElement, look: Look, cx: &App) -> Div {
+    let text = if look == Look::Plain { 12. } else { 11. };
+    v_flex()
+        .w_full()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(text))
+                .text_color(cx.palette().text_secondary)
+                .child(label),
+        )
+        .child(control)
+}
+
+impl FormView {
+    fn controls(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = *cx.palette();
+        let look = self.head.look;
+        let missing =
+            |required: bool, text: SharedString| self.missing && required && text.trim().is_empty();
+        let (radius, back, text, focus) = match look {
+            Look::Plain => (RADIUS_SMALL, p.surface_input, 12., None),
+            Look::Commit => (RADIUS, p.surface_secondary, 11., Some(p.primary)),
+            Look::Wide | Look::Prompt => (px(18.), p.surface_secondary, 11., Some(p.signal)),
+        };
+        let ring = |field: AnyElement, handle: &FocusHandle, cx: &App| match focus {
+            Some(_) => field,
+            None => ringed(field, radius, handle, window, cx).into_any_element(),
+        };
         let this = cx.weak_entity();
-        let fields = self
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(index, (name, label, control))| {
-                let this = this.clone();
-                let control = match control {
-                    Control::Text {
-                        state,
-                        required,
-                        code,
-                        masked,
-                    } => {
-                        let missing =
-                            self.missing && *required && state.read(cx).value().trim().is_empty();
-                        with_height(Input::new(state), 36.)
-                            .aria_label(label.clone())
-                            .when(*code, |this| this.font_family(mono(cx)))
-                            .when(*masked, |this| this.mask_toggle())
-                            .when(missing, |this| this.border_color(error))
-                            .into_any_element()
-                    }
-                    Control::Area { state, required } => {
-                        let missing =
-                            self.missing && *required && state.read(cx).value().trim().is_empty();
-                        Textarea::new(state)
-                            .aria_label(label.clone())
-                            .h(px(110.))
-                            .when(missing, |this| this.border_color(error))
-                            .into_any_element()
-                    }
-                    Control::Choice { options, selected } => {
-                        let all = options.clone();
-                        let choose = move |selected, _: &mut Window, cx: &mut App| {
-                            let options = all.clone();
-                            Self::set(&this, index, Control::Choice { options, selected }, cx);
-                        };
-                        dropdown(*name, options.clone(), selected, choose).into_any_element()
-                    }
-                    Control::Search(picker) => Select::new(picker).into_any_element(),
-                    Control::Flag(checked) => {
-                        return checkbox(*name)
-                            .label(label.clone())
-                            .checked(*checked)
-                            .on_change(move |checked, _, cx| {
-                                Self::set(&this, index, Control::Flag(*checked), cx);
-                            })
-                            .into_any_element();
-                    }
-                };
-                field(label.clone(), control, cx).into_any_element()
-            });
-        let fields: Vec<_> = fields.collect();
-        v_flex()
-            .gap(px(14.))
-            .children(fields)
-            .children(self.attempt.problem(cx))
+        let fields = self.fields.iter().enumerate();
+        let fields = fields.map(|(index, (name, label, control))| {
+            let this = this.clone();
+            let control = match control {
+                Control::Text {
+                    state,
+                    required,
+                    masked,
+                } => {
+                    let height = match look {
+                        Look::Plain => 38.,
+                        Look::Commit => 42.,
+                        Look::Wide | Look::Prompt => 36.,
+                    };
+                    let missing = missing(*required, state.read(cx).value());
+                    let field = text_field(state, height, focus, window, cx)
+                        .aria_label(label.clone())
+                        .rounded(radius)
+                        .bg(back)
+                        .text_size(px(text))
+                        .when(*masked, |this| this.mask_toggle())
+                        .when(missing, |this| this.border_color(p.error));
+                    ring(field.into_any_element(), &state.focus_handle(cx), cx)
+                }
+                Control::Area { state, required } => {
+                    let height = if look == Look::Commit { 98. } else { 120. };
+                    let missing = missing(*required, state.read(cx).value());
+                    let field = text_area(state, height, focus, window, cx)
+                        .aria_label(label.clone())
+                        .rounded(radius)
+                        .bg(back)
+                        // 1.x left the font of the browser here.
+                        .when(look == Look::Commit, |this| {
+                            this.font_family(mono(cx)).text_size(px(13.33))
+                        })
+                        .when(missing, |this| this.border_color(p.error));
+                    ring(field.into_any_element(), &state.focus_handle(cx), cx)
+                }
+                Control::Choice { options, selected } => {
+                    let all = options.clone();
+                    let choose = move |selected, _: &mut Window, cx: &mut App| {
+                        let options = all.clone();
+                        Self::set(&this, index, Control::Choice { options, selected }, cx);
+                    };
+                    let options = options.iter().cloned();
+                    let options = options.map(|(value, label)| (value, label, None)).collect();
+                    let shape = (38., radius, 13.33);
+                    field_dropdown(*name, shape, options, selected, choose, cx).into_any_element()
+                }
+                Control::Search(picker) => {
+                    picker_field(picker, label.clone(), radius, window, cx).into_any_element()
+                }
+                Control::Flag(checked) => {
+                    let change = move |checked, _: &mut Window, cx: &mut App| {
+                        Self::set(&this, index, Control::Flag(checked), cx);
+                    };
+                    let flag = Check::new(*name, label.clone(), *checked, change)
+                        .gap(px(8.))
+                        .text_size(px(12.))
+                        .text_color(p.text_secondary);
+                    return h_flex().child(flag).into_any_element();
+                }
+            };
+            labeled(label.clone(), control, look, cx).into_any_element()
+        });
+        fields.collect()
+    }
+
+    fn buttons(&self, cx: &mut Context<Self>) -> [Button; 2] {
+        let action = primary("form-submit", self.head.action.clone());
+        [
+            pill("form-cancel", t("common.cancel"))
+                .disabled(waiting(cx))
+                .on_click(|_, window, cx| window.close_dialog(cx)),
+            action
+                .when(self.head.danger, |this| this.danger())
+                .when_some(self.head.icon, |this, name| this.icon(icon(name)))
+                .loading(waiting(cx))
+                .on_click(cx.listener(|form, _, window, cx| form.submit(window, cx))),
+        ]
+    }
+
+    /// What is there now, in a capsule after its name.
+    fn last(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let p = *cx.palette();
+        let (name, value) = self.head.last.clone()?;
+        let value = h_flex()
+            .min_w_0()
+            .h(px(26.))
+            .px(px(12.))
+            .gap(px(4.))
+            .rounded_full()
+            .border_1()
+            .border_color(p.border_subtle)
+            .bg(p.surface_secondary)
+            .text_color(p.text_secondary)
+            .font_family(mono(cx))
+            .children(self.head.icon.map(|name| icon(name).size(px(11.))))
+            .child(div().min_w_0().truncate().child(value));
+        let row = h_flex()
+            .gap(px(8.))
+            .text_size(px(11.))
+            .text_color(p.text_tertiary)
+            .child(div().flex_none().child(name))
+            .child(value);
+        Some(row)
+    }
+}
+
+impl Render for FormView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut controls = self.controls(window, cx).into_iter();
+        let actions = self.buttons(cx);
+        let head = &self.head;
+        let caption = head.eyebrow.clone();
+        let problem = div()
+            .text_size(px(11.))
+            .text_color(cx.palette().error_text)
+            .children(self.attempt.error.clone());
+        let failed = self.attempt.error.is_some();
+        match head.look {
+            look @ (Look::Wide | Look::Prompt) => {
+                let wide = look == Look::Wide;
+                let foot = wide_foot(cx).gap(px(8.)).children(actions);
+                let caption = caption.unwrap_or_else(|| head.title.clone());
+                // 1.x kept a line for the errors only here.
+                let line = !wide && matches!(self.on_submit, Submit::Once(_));
+                let body = v_flex()
+                    .px(px(20.))
+                    .py(px(16.))
+                    .gap(px(12.))
+                    .children(controls)
+                    .when(failed || line, |this| this.child(problem.min_h(px(18.))));
+                let window = v_flex().child(wide_head(caption, head.title.clone(), None, wide, cx));
+                if wide {
+                    window.child(body).child(foot)
+                } else {
+                    window.child(body.child(foot.mt(px(8.)).rounded_none()))
+                }
+            }
+            look => v_flex()
+                .gap(px(16.))
+                .children(caption.map(|text| eyebrow(text.to_uppercase(), cx)))
+                .child(match look {
+                    Look::Commit => window_title(head.title.clone()),
+                    // A little smaller, because 1.x left it to the browser.
+                    _ => window_title(head.title.clone())
+                        .text_size(px(15.21))
+                        .line_height(px(22.05)),
+                })
+                .children(head.note.clone().map(|note| div().child(note)))
+                .children(controls.next())
+                .children(self.last(cx))
+                .children(controls)
+                .when(look == Look::Commit || failed, |this| {
+                    this.child(problem.min_h(px(18.)))
+                })
+                .child(buttons().children(actions)),
+        }
     }
 }

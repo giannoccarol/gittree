@@ -404,7 +404,7 @@ impl DiffView {
             .text_size(px(11.))
             .cursor_pointer()
             .hover(move |style| style.bg(p.surface_hover))
-            .child(caret(open).size(px(11.)).text_color(p.text_tertiary))
+            .child(caret(open).text_color(p.text_tertiary))
             .child(state_icon(file.state, 20., cx))
             .child(
                 h_flex()

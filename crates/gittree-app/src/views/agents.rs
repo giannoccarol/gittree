@@ -22,8 +22,8 @@ use crate::theme::{ActivePalette, FONT_BUTTON, Height, RADIUS};
 use crate::tr;
 use crate::ui::{
     Align, Disableable, Form, Menu, Question, Segment, Tone, badge, danger_item, dropdown,
-    empty_state, hint, icon_button, list_row, menu_item, outline, primary, segmented, small_pill,
-    toast_error,
+    empty_state, hint, icon_button, list_row, menu_item, outline_shadow, primary, segmented,
+    small_pill, toast_error,
 };
 use crate::work::Work;
 
@@ -378,7 +378,6 @@ fn session_form(
         (program, format!("{program} {}", arguments.join(" ")).into())
     }));
     let mut form = Form::new(t("agents.newSession"))
-        .eyebrow(t("agents.agents").to_uppercase())
         .action(t("agents.start"))
         .text("title", t("agents.title"), "")
         .limit(TITLE_LIMIT)
@@ -392,10 +391,8 @@ fn session_form(
                 t("agents.baseRef"),
                 base.unwrap_or_else(|| "HEAD".to_owned()),
             )
-            .code()
             .text("branch", t("agents.branch"), "")
             .optional()
-            .code()
             .placeholder("agent/task-shortId");
     }
     form = form
@@ -626,7 +623,9 @@ impl AgentPanel {
             .cursor_pointer()
             .hover(move |style| style.border_color(p.border_strong).bg(p.surface_hover))
             .tab_index(0)
-            .focus_visible(move |style| style.shadow(outline(p.focus_ring, p.surface_primary)))
+            .focus_visible(move |style| {
+                style.shadow(outline_shadow(p.focus_ring, p.surface_primary))
+            })
             .child(
                 h_flex()
                     .gap(px(8.))

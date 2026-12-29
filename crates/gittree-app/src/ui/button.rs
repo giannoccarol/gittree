@@ -119,6 +119,8 @@ pub struct Button {
     radius: Pixels,
     border: bool,
     raised: bool,
+    /// Something else draws what is behind it.
+    chosen: bool,
     flat: bool,
     icon: Option<Icon>,
     icon_size: Pixels,
@@ -150,6 +152,7 @@ impl Button {
             radius: px(999.),
             border: true,
             raised: false,
+            chosen: false,
             flat: false,
             icon: None,
             icon_size: px(16.),
@@ -233,6 +236,12 @@ impl Button {
     /// Over what is around it.
     pub fn raised(mut self, raised: bool) -> Self {
         self.raised = raised;
+        self
+    }
+
+    /// The one of a row where the pointer changes nothing.
+    pub(super) fn chosen(mut self, chosen: bool) -> Self {
+        self.chosen = chosen;
         self
     }
 
@@ -352,6 +361,8 @@ impl RenderOnce for Button {
             }
         } else if self.disabled {
             look.disabled(rest, &p)
+        } else if self.chosen {
+            rest
         } else {
             let over = look.under_pointer(rest, &p);
             let down = look.pressed(over, &p);
@@ -464,7 +475,7 @@ impl RenderOnce for Button {
             .child(skin)
             .children(ring)
             .child(content)
-            .child(touched.sense())
+            .child(touched.sense(px(0.)))
             .when(live, |this| {
                 this.on_any_mouse_down(|_, window, cx| {
                     // A press does not move the focus nor selects the text.
