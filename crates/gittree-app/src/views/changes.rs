@@ -243,7 +243,10 @@ impl Changes {
                         repository.set_identity(&values.text("name"), &values.text("email"), scope)
                     };
                     session.git(window, cx, job, move |_, (), window, cx| {
-                        let _ = this.update(cx, |this, cx| this.read_identity(window, cx));
+                        // It reads the session, which is still busy here.
+                        window.defer(cx, move |window, cx| {
+                            let _ = this.update(cx, |this, cx| this.read_identity(window, cx));
+                        });
                     });
                 });
             });

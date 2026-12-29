@@ -825,7 +825,10 @@ impl Settings {
             session.git(window, cx, job, move |_, _, window, cx| {
                 toast(Tone::Success, t("settings.profileApplied"), window, cx);
                 cx.emit(SessionEvent::Identity);
-                let _ = this.update(cx, |this, cx| this.read_author(window, cx));
+                // It reads the session, which is still busy here.
+                window.defer(cx, move |window, cx| {
+                    let _ = this.update(cx, |this, cx| this.read_author(window, cx));
+                });
             });
         });
     }

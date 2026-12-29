@@ -1,7 +1,7 @@
 //! What happens in every screen, and what it looks like.
 
 use super::fixture::{Stage, git};
-use gittree_app::preferences::{Appearance, LanguageCode, WorkspaceMode};
+use gittree_app::preferences::{Appearance, GitProfile, LanguageCode, WorkspaceMode};
 use gittree_app::services::Services;
 use gittree_app::session::{Screen, Session, SessionEvent, Target};
 use gittree_app::views::menus;
@@ -13,9 +13,10 @@ use gittree_core::remote_url::Provider;
 use gittree_services::agents::{AgentKind, NewTask, NewWorktree};
 use gpui_component::WindowExt;
 
-pub const ALL: [(&str, fn()); 8] = [
+pub const ALL: [(&str, fn()); 9] = [
     ("history", history),
     ("changes", changes),
+    ("author", author),
     ("dialogs", dialogs),
     ("settings", settings),
     ("merge_and_conflicts", merge_and_conflicts),
@@ -94,6 +95,47 @@ fn slow_switch(stage: &mut Stage) {
     }
     assert!(!busy, "the switch never ends");
     assert_eq!(current, "same-commit");
+}
+
+/// The author of the commits, from the changes and from the settings.
+fn author() {
+    let mut stage = Stage::new();
+    let used = |stage: &Stage| {
+        let output = std::process::Command::new("git")
+            .current_dir(stage.path())
+            .args(["config", "--local", "user.name"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+    });
+    stage.shot("author-changes");
+    stage.click(1013., 657.);
+    stage.shot("author-dialog");
+    let main = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    stage.key(main);
+    stage.write("Ada Lovelace");
+    stage.key("enter");
+    stage.shot("author-saved");
+    assert_eq!(used(&stage), "Ada Lovelace");
+
+    let profile = GitProfile {
+        label: "Work".to_owned(),
+        name: "Grace Hopper".to_owned(),
+        email: "grace@example.com".to_owned(),
+    };
+    stage.preferences(|preferences| preferences.profiles = vec![profile]);
+    stage.window(|window, cx| menus::open_settings(Some("accounts"), window, cx));
+    stage.shot("author-profiles");
+    stage.click(1050., 406.);
+    stage.shot("author-profile-used");
+    assert_eq!(used(&stage), "Grace Hopper");
 }
 
 fn changes() {
