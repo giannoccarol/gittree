@@ -195,8 +195,9 @@ impl Stage {
         stage
     }
 
+    /// As the workspace writes it: on macOS the temporary folder is a link.
     pub fn path(&self) -> PathBuf {
-        self.folder.path().join("repo")
+        self.folder.path().join("repo").canonicalize().unwrap()
     }
 
     /// Waits for the work on other threads: nothing new for a while.

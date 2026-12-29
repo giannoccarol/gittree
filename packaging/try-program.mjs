@@ -40,11 +40,13 @@ child.on('error', error => { failure = error.message; });
 child.on('exit', (code, signal) => { failure = `it ended with ${signal || code}`; });
 await wait(15_000);
 CAPTURE[process.platform](picture);
+// An empty screen of 1440 × 900 takes 300 bytes.
+if (fs.statSync(picture).size < 10_000) failure ??= 'nothing is on the screen';
 const logs = path.join(data, 'logs');
 for (const name of fs.existsSync(logs) ? fs.readdirSync(logs) : []) {
   process.stdout.write(`--- ${name}\n${fs.readFileSync(path.join(logs, name), 'utf8')}\n`);
 }
-if (failure) throw new Error(`GitTree did not stay open: ${failure}`);
+if (failure) throw new Error(`GitTree did not start: ${failure}`);
 child.removeAllListeners('exit');
 child.kill();
 process.stdout.write('GitTree started and stayed open.\n');

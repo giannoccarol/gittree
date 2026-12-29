@@ -104,6 +104,10 @@ jobs:
           codesign --verify --deep --strict /Applications/GitTree.app
           echo "PROGRAM=/Applications/GitTree.app/Contents/MacOS/GitTree" >> "$GITHUB_ENV"
       - name: Start the installed program
+        env:
+          # The software Vulkan of Ubuntu 22.04 shows nothing on X11, in any
+          # program: this screen is drawn with OpenGL.
+          VK_ICD_FILENAMES: /none
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a -s "-screen 0 1440x900x24"' || '' }} node packaging/try-program.mjs "$PROGRAM" "dist/packages/window-${{ matrix.name }}.png"
       # So that each system can be tried by hand before a release.
       - name: Keep the packages
