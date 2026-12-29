@@ -870,7 +870,13 @@ impl Render for InspectorWindow {
                     .window_controls(false)
                     .h(px(48.))
                     .child(t("details.title"))
-                    .child(h_flex().gap_2().pr_4().children(window_buttons(window))),
+                    .child(
+                        h_flex()
+                            .occlude()
+                            .gap_2()
+                            .pr_4()
+                            .children(window_buttons(window)),
+                    ),
             )
             .child(gpui::div().flex_1().min_h_0().child(self.0.clone()))
             .children(frame::resize_edges(window))

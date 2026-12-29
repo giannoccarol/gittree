@@ -112,6 +112,10 @@ jobs:
           # program: this screen is drawn with OpenGL.
           VK_ICD_FILENAMES: /none
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a -s "-screen 0 1440x900x24"' || '' }} node packaging/try-program.mjs "$PROGRAM" "dist/packages/window-${{ matrix.name }}.png"
+      - name: Click the header on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: packaging/try-windows-clicks.ps1 $env:PROGRAM
       # A release holds it too, and it is built nowhere else before.
       - name: Package the program for Intel Macs
         if: runner.os == 'macOS'

@@ -337,6 +337,7 @@ impl Shell {
             .child(
                 h_flex()
                     .flex_none()
+                    .occlude()
                     .gap(px(8.))
                     .pl(px(8.))
                     .child(

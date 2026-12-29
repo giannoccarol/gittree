@@ -87,6 +87,7 @@ pub fn render(session: &Entity<Session>, cx: &App) -> impl IntoElement + use<> {
             let count = hidden.len().to_string();
             this.child(
                 pill("more-tabs", count)
+                    .occlude()
                     .dropdown_caret(true)
                     .tooltip(t("tabs.more"))
                     .dropdown_menu(move |menu, _, _| {
@@ -104,6 +105,7 @@ pub fn render(session: &Entity<Session>, cx: &App) -> impl IntoElement + use<> {
         })
         .child(
             icon_button("add-tab", "plus", t("tabs.add"))
+                .occlude()
                 .on_click(|_, window, cx| super::menus::add_repository(window, cx)),
         )
 }
@@ -134,6 +136,8 @@ fn tab(
     h_flex()
         .id(("tab", index))
         .group("tab")
+        // On Windows a press on what the header shows through moves the window.
+        .occlude()
         .h(px(34.))
         .max_w(px(260.))
         .px(px(12.))
