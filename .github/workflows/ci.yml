@@ -58,7 +58,7 @@ jobs:
           cache: npm
       - name: Install system libraries
         if: runner.os == 'Linux'
-        run: packaging/install-linux-libraries.sh libarchive-tools mesa-vulkan-drivers xvfb imagemagick
+        run: packaging/install-linux-libraries.sh libarchive-tools libegl1 mesa-vulkan-drivers xvfb imagemagick
       - name: Reuse compiled dependencies
         uses: actions/cache@v4
         with:
