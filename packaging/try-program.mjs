@@ -46,7 +46,7 @@ const logs = path.join(data, 'logs');
 for (const name of fs.existsSync(logs) ? fs.readdirSync(logs) : []) {
   const log = fs.readFileSync(path.join(logs, name), 'utf8');
   process.stdout.write(`--- ${name}\n${log}\n`);
-  if (/failed to load font.*"DM Sans"/.test(log)) failure ??= 'its font is missing';
+  if (/failed to load font.*"DM Sans /.test(log)) failure ??= 'its font is missing';
 }
 if (failure) throw new Error(`GitTree did not start: ${failure}`);
 child.removeAllListeners('exit');
