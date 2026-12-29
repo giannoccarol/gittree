@@ -157,9 +157,20 @@ impl RenderOnce for Knob {
         let on = part(self.0);
         let place = follow("place", on, motion::NORMAL, Curve::Spring, window, cx);
         let color = follow("color", on, motion::FAST, Curve::Smooth, window, cx);
-        let (line, back, knob) = match p.dark {
-            true => (p.border_strong, p.surface_active, p.text_secondary),
-            false => (p.border_default, p.surface_tertiary, p.text_tertiary),
+        // In the dark the knob is the same, on or off.
+        let (line, back, knob, lit) = match p.dark {
+            true => (
+                p.border_strong,
+                p.surface_active,
+                p.text_secondary,
+                p.text_secondary,
+            ),
+            false => (
+                p.border_default,
+                p.surface_tertiary,
+                p.text_tertiary,
+                p.primary,
+            ),
         };
         div()
             .relative()
@@ -177,7 +188,7 @@ impl RenderOnce for Knob {
                     .left(px(3. + 16. * place))
                     .size(px(16.))
                     .rounded_full()
-                    .bg(mix(knob, p.primary, color)),
+                    .bg(mix(knob, lit, color)),
             )
     }
 }

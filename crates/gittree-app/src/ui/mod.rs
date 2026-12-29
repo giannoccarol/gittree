@@ -173,7 +173,10 @@ pub fn primary(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Butt
 }
 
 pub fn danger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    primary(id, label).danger()
+    labeled(id, label, 12., FontWeight::MEDIUM)
+        .danger()
+        .h(px(34.))
+        .px(px(16.))
 }
 
 /// Lower button for rows and panel headers.
