@@ -1,6 +1,7 @@
 //! Building blocks shared by the views.
 
 pub mod attempt;
+mod check;
 mod form;
 mod grip;
 mod menu;
@@ -8,6 +9,7 @@ mod picker;
 mod scroll;
 mod translated;
 
+pub use check::Check;
 pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip};
 pub use menu::{
@@ -422,6 +424,17 @@ pub fn ring(color: Hsla) -> Vec<gpui::BoxShadow> {
         spread_radius: px(1.),
         inset: false,
     }]
+}
+
+/// Goes over a field that has the focus, for its line a little further out. The
+/// parent is relative and as large as the field.
+pub fn outline(radius: Pixels, cx: &App) -> Div {
+    div()
+        .absolute()
+        .inset(px(-4.))
+        .rounded(radius + px(4.))
+        .border_2()
+        .border_color(cx.palette().border_focus)
 }
 
 /// A text that can be selected and copied.
