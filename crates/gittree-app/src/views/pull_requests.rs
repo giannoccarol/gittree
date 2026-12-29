@@ -28,8 +28,8 @@ use crate::session::{Session, SessionEvent, Target};
 use crate::theme::ActivePalette;
 use crate::tr;
 use crate::ui::{
-    Disableable, Form, Question, Segment, Tone, badge, empty_state, loading, pill, primary,
-    search_field, segmented, small_pill, toast, toast_error,
+    Disableable, Form, Question, Segment, Tone, Translated, badge, empty_state, loading, pill,
+    primary, reachable, search_field, segmented, small_pill, toast, toast_error,
 };
 use crate::work::Work;
 
@@ -127,6 +127,8 @@ pub struct PullRequests {
     /// Drops answers of earlier requests.
     request: u64,
     login: Option<Login>,
+    /// Why the last sign-in failed.
+    login_error: Option<SharedString>,
     /// The AI is writing a new pull request.
     writing: bool,
     scroll: UniformListScrollHandle,
@@ -156,7 +158,10 @@ impl PullRequests {
             &session,
             window,
             |this: &mut Self, _, event, window, cx| match event {
-                SessionEvent::Accounts => this.refresh(window, cx),
+                SessionEvent::Accounts => {
+                    this.login_error = None;
+                    this.refresh(window, cx);
+                }
                 SessionEvent::Inspect(target) => {
                     this.selected = match target {
                         Target::PullRequest(_, pull) => Some(pull.number),
@@ -174,7 +179,8 @@ impl PullRequests {
             },
         )
         .detach();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("pullRequests.search")));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).translated("pullRequests.search", window, cx));
         cx.subscribe_in(&search, window, |this: &mut Self, _, event, window, cx| {
             if !matches!(event, InputEvent::Change) {
                 return;
@@ -206,6 +212,7 @@ impl PullRequests {
             selected: None,
             request: 0,
             login: None,
+            login_error: None,
             writing: false,
             scroll: UniformListScrollHandle::new(),
             typing: None,
@@ -242,6 +249,7 @@ impl PullRequests {
     fn set_provider(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
         self.provider = provider;
         self.login = None;
+        self.login_error = None;
         Preferences::update(cx, |preferences| {
             preferences.pull_request_provider = Some(provider_name(provider).to_owned());
         });
@@ -313,7 +321,14 @@ impl PullRequests {
 
     // --- Accounts ---------------------------------------------------------------
 
+    fn not_connected(&mut self, error: &gittree_core::Error, cx: &mut Context<Self>) {
+        self.login_error = Some(error_text(error).into());
+        cx.notify();
+    }
+
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.login_error = None;
+        cx.notify();
         let browser = self
             .status
             .as_ref()
@@ -327,7 +342,7 @@ impl PullRequests {
             move || hosting.start_login(provider),
             |this, login, window, cx| match login {
                 Ok(login) => this.wait_for_browser(login, window, cx),
-                Err(error) => toast_error(&error, window, cx),
+                Err(error) => this.not_connected(&error, cx),
             },
         );
     }
@@ -354,7 +369,7 @@ impl PullRequests {
                     // Another sign-in may be waiting now.
                     Ok(None) => return,
                     Ok(Some(_)) => this.connected(window, cx),
-                    Err(error) => toast_error(&error, window, cx),
+                    Err(error) => this.not_connected(&error, cx),
                 }
                 this.login = None;
                 cx.notify();
@@ -392,7 +407,7 @@ impl PullRequests {
                 let job = move || hosting.set_token(provider, &token, repository.as_ref());
                 cx.work(window, job, |this, user, window, cx| match user {
                     Ok(_) => this.connected(window, cx),
-                    Err(error) => toast_error(&error, window, cx),
+                    Err(error) => this.not_connected(&error, cx),
                 });
             });
         });
@@ -404,7 +419,7 @@ impl PullRequests {
         Question {
             title: t("pullRequests.disconnectTitle"),
             message: t("pullRequests.disconnectConfirm"),
-            action: t("pullRequests.disconnect"),
+            action: t("common.continue"),
             danger: true,
         }
         .ask(window, cx, move |window, cx| {
@@ -439,7 +454,7 @@ impl PullRequests {
         let (Some(hosted), Some(repository)) = (self.hosted(cx), session.repository.clone()) else {
             return;
         };
-        let (source, target) = new_pull_request::usual_branches(session, &hosted, None);
+        let (source, target) = new_pull_request::usual_branches(session, None);
         let ai = Services::get(cx).ai.clone();
         self.writing = true;
         cx.notify();
@@ -476,20 +491,19 @@ impl PullRequests {
         let usable = |provider: Provider| {
             remotes.is_empty() || remotes.iter().any(|it| it.repository.provider == provider)
         };
-        let providers = PROVIDERS
-            .into_iter()
-            .filter(|it| usable(*it))
-            .map(|provider| {
-                Segment::new(provider, provider_name(provider)).icon(match provider {
+        let providers = PROVIDERS.map(|provider| {
+            Segment::new(provider, provider_name(provider))
+                .icon(match provider {
                     Provider::GitHub => "github-logo",
                     Provider::GitLab => "gitlab-logo",
                     _ => "cloud",
                 })
-            });
+                .disabled(!usable(provider))
+        });
         let providers = segmented(
             "pull-request-provider",
             26.,
-            providers.collect::<Vec<_>>(),
+            providers,
             self.provider,
             move |provider, window, cx| {
                 let _ = this.update(cx, |this, cx| this.set_provider(provider, window, cx));
@@ -613,6 +627,9 @@ impl PullRequests {
             ));
             return Some(strip(Tone::Info, text).child(copy).child(cancel));
         }
+        if let Some(error) = &self.login_error {
+            return Some(strip(Tone::Warning, error.clone()));
+        }
         if let Some(error) = &self.error {
             let again = small_pill("pull-requests-again", t("common.retry"))
                 .icon(icon("arrows-clockwise"))
@@ -665,8 +682,7 @@ impl PullRequests {
             .bg(p.surface_secondary)
             .text_color(p.text_secondary)
             .child(initial);
-        let card = h_flex()
-            .id(("pull-request", index))
+        let card = reachable(h_flex().id(("pull-request", index)), cx)
             .w_full()
             .h(px(64.))
             .px(px(12.))
@@ -707,10 +723,10 @@ impl PullRequests {
                             .child(meta),
                     ),
             )
+            .child(state_badge(self.provider, pull, false, cx))
             .when(pull.review_requested, |this| {
                 this.child(badge(t("pullRequests.reviewRequested"), Tone::Info, cx))
             })
-            .child(state_badge(self.provider, pull, false, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)));
         div()
             .w_full()

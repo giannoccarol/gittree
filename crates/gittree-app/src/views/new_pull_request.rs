@@ -49,7 +49,7 @@ impl NewRequest {
 }
 
 /// Names of the branches that can be merged, wherever they are.
-fn branch_names(session: &Session, remote: &str) -> Vec<String> {
+fn branch_names(session: &Session) -> Vec<String> {
     let names = session
         .branches
         .branches
@@ -57,20 +57,16 @@ fn branch_names(session: &Session, remote: &str) -> Vec<String> {
         .filter_map(|branch| match branch.kind {
             BranchKind::Local => Some(branch.name.clone()),
             BranchKind::Remote => {
-                let (of, name) = split_remote(&branch.name);
-                (of == remote && !name.is_empty()).then(|| name.to_owned())
+                let (_, name) = split_remote(&branch.name);
+                (!name.is_empty()).then(|| name.to_owned())
             }
         });
     names.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 /// The current branch into the default one.
-pub fn usual_branches(
-    session: &Session,
-    hosted: &Hosted,
-    source: Option<String>,
-) -> (String, String) {
-    let names = branch_names(session, &hosted.remote);
+pub fn usual_branches(session: &Session, source: Option<String>) -> (String, String) {
+    let names = branch_names(session);
     let known = |name: &String| names.contains(name);
     let current = Some(session.current_branch().to_owned());
     let source = source.filter(known).or(current.filter(known));
@@ -125,8 +121,8 @@ impl NewPullRequestForm {
             target,
             text,
         } = request;
-        let names = branch_names(session, &hosted.remote);
-        let (source, usual) = usual_branches(session, &hosted, source);
+        let names = branch_names(session);
+        let (source, usual) = usual_branches(session, source);
         let target = target.unwrap_or(usual);
         let repository = session.repository.clone();
         let mut input = |hint: &str| {
