@@ -27,7 +27,7 @@ pub use menu::{
     menu_item, menu_open, menu_words, noted_item,
 };
 use menu::{choice, menu_layer};
-pub use moving::{Caret, Reacting, caret, reacting};
+pub use moving::{Caret, Counter, Reacting, caret, reacting};
 use moving::{Choices, Knob};
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
@@ -454,20 +454,8 @@ fn segments<T: Copy + PartialEq + 'static>(
         })
 }
 
-pub fn counter(count: usize, cx: &App) -> impl IntoElement + use<> {
-    let p = cx.palette();
-    h_flex()
-        .flex_none()
-        .justify_center()
-        .h(px(18.))
-        .min_w(px(18.))
-        .px(px(5.))
-        .rounded_full()
-        .bg(p.primary_soft)
-        .text_color(p.text_link)
-        .text_size(px(10.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(count.to_string())
+pub fn counter(count: usize, _: &App) -> Counter {
+    Counter(count)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -726,7 +714,7 @@ pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
 /// Shown where there is nothing to list.
 pub fn empty_state(name: &'static str, text: impl Into<SharedString>, cx: &App) -> Div {
     let p = cx.palette();
-    v_flex()
+    let content = v_flex()
         .size_full()
         .min_h(px(90.))
         .items_center()
@@ -735,7 +723,11 @@ pub fn empty_state(name: &'static str, text: impl Into<SharedString>, cx: &App) 
         .p(px(20.))
         .text_color(p.text_tertiary)
         .child(icon(name).size(px(26.)))
-        .child(div().max_w(px(380.)).text_center().child(text.into()))
+        .child(div().max_w(px(380.)).text_center().child(text.into()));
+    let below = point(px(0.), px(12.));
+    div()
+        .size_full()
+        .child(enter_in(motion::SLOW, name, below, content))
 }
 
 pub fn spinner(cx: &App) -> impl IntoElement + use<> {
