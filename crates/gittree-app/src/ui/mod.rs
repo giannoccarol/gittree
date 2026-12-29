@@ -6,37 +6,42 @@ mod form;
 mod grip;
 mod menu;
 pub mod motion;
+mod moving;
 mod picker;
 mod scroll;
+mod toast;
 mod translated;
 
 pub use button::Button;
 pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip};
-use menu::choice;
 pub use menu::{
     Align, ContextMenu, Entry, Menu, Panel as MenuPanel, bind_keys, close_menu, danger_item,
-    menu_item, menu_layer, menu_open, menu_words, noted_item,
+    menu_item, menu_open, menu_words, noted_item,
 };
+use menu::{choice, menu_layer};
+pub use moving::{Caret, caret};
+use moving::Knob;
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
+pub use toast::toast;
+use toast::toast_layer;
 pub use translated::Translated;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Div, ElementId, Entity,
-    FocusHandle, Focusable, FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, div,
-    px, relative,
+    Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Div, ElementId, Entity,
+    FocusHandle, Focusable, FontWeight, Global, Hsla, Pixels, Point, SharedString, Stateful,
+    Window, WindowId, div, px, relative,
 };
 use gpui_component::checkbox::Checkbox;
-use gpui_component::dialog::Dialog;
+use gpui_component::dialog::{Dialog, DialogEntrance};
 use gpui_component::input::{Input, InputState};
 use gpui_component::label::Label;
-use gpui_component::notification::Notification;
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{ElementExt, Icon, Sizable, WindowExt, h_flex, v_flex};
+use gpui_component::{ElementExt, Sizable, WindowExt, h_flex, v_flex};
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -44,7 +49,41 @@ use attempt::waiting;
 
 use crate::assets::icon;
 use crate::i18n::t;
-use crate::theme::{ActivePalette, FONT_CAPTION, FONT_TITLE, Height, RADIUS, RADIUS_PANEL, mono};
+use crate::theme::{ActivePalette, FONT_CAPTION, FONT_TITLE, RADIUS, RADIUS_PANEL, mono};
+
+/// Something that every window has one of.
+struct OfWindows<T>(HashMap<WindowId, Entity<T>>);
+
+impl<T: 'static> Global for OfWindows<T> {}
+
+fn of_window<T: 'static>(
+    window: &Window,
+    cx: &mut App,
+    make: impl FnOnce(&mut Context<T>) -> T,
+) -> Entity<T> {
+    let id = window.window_handle().window_id();
+    let known = cx.try_global::<OfWindows<T>>();
+    if let Some(it) = known.and_then(|known| known.0.get(&id)) {
+        return it.clone();
+    }
+    let open: Vec<_> = cx.windows().iter().map(|it| it.window_id()).collect();
+    let mut all = match cx.has_global::<OfWindows<T>>() {
+        true => cx.remove_global::<OfWindows<T>>().0,
+        false => HashMap::new(),
+    };
+    all.retain(|id, _| open.contains(id));
+    let new = cx.new(make);
+    all.insert(id, new.clone());
+    cx.set_global(OfWindows(all));
+    new
+}
+
+/// What goes over everything else in a window: its menus and its messages.
+pub fn top_layers(window: &Window, cx: &mut App) -> impl IntoElement + use<> {
+    div()
+        .child(menu_layer(window, cx))
+        .child(toast_layer(window, cx))
+}
 
 /// A row or a card that Tab reaches and that Enter and Space press, like a
 /// button. The mark is only there for who moves with the keyboard.
@@ -619,36 +658,18 @@ pub fn search_field(
 
 /// A switch that is on or off.
 pub fn switch(id: impl Into<ElementId>, on: bool, label: SharedString, cx: &App) -> Stateful<Div> {
-    let p = *cx.palette();
-    reachable(h_flex().id(id), cx)
+    let toggled = match on {
+        true => gpui::Toggled::True,
+        false => gpui::Toggled::False,
+    };
+    reachable(div().id(id), cx)
         .role(gpui::Role::Switch)
         .aria_label(label)
-        .aria_toggled(if on {
-            gpui::Toggled::True
-        } else {
-            gpui::Toggled::False
-        })
+        .aria_toggled(toggled)
         .flex_none()
-        .w(px(40.))
-        .h(px(24.))
-        .px(px(3.))
         .rounded_full()
-        .border_1()
-        .border_color(p.border_default)
-        .bg(if on {
-            p.primary_soft
-        } else {
-            p.surface_tertiary
-        })
-        .when(on, |this| this.justify_end())
         .cursor_pointer()
-        .hover(move |style| style.border_color(p.border_strong))
-        .child(
-            div()
-                .size(px(16.))
-                .rounded_full()
-                .bg(if on { p.primary } else { p.text_tertiary }),
-        )
+        .child(Knob(on))
 }
 
 /// The height of an input: its own `h` is only for the ones with many lines.
@@ -720,119 +741,6 @@ pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App
                 .child(label.into()),
         )
         .child(control)
-}
-
-/// The room for the shadow around a message.
-pub const TOAST_SPACE: Pixels = px(12.);
-
-/// A short message at the top of the window. The next one takes its place, and
-/// [`Tone::Info`] is for something that has just started.
-pub fn toast(kind: Tone, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-    struct Toast;
-    let text: SharedString = text.into();
-    if text.is_empty() {
-        return;
-    }
-    let milliseconds = match kind {
-        Tone::Success => 2800,
-        Tone::Warning => 4200,
-        Tone::Error => 5200,
-        _ => 2500,
-    };
-    let toast = Notification::new()
-        .id::<Toast>()
-        .placement(Anchor::TopCenter)
-        .timeout(Some(std::time::Duration::from_millis(milliseconds)))
-        .closable(false)
-        .bg(gpui::transparent_black())
-        .border_0()
-        .shadow_none()
-        .p_0()
-        .content(move |_, _, cx| message(kind, text.clone(), cx));
-    window.push_notification(toast, cx);
-}
-
-/// What [`toast`] shows.
-fn message(kind: Tone, text: SharedString, cx: &mut Context<Notification>) -> AnyElement {
-    let p = *cx.palette();
-    let (back, color, sign) = match kind {
-        Tone::Success => (
-            p.success_soft,
-            p.success_text,
-            icon("check-circle").into_any_element(),
-        ),
-        Tone::Warning => (
-            p.warning_soft,
-            p.warning_text,
-            icon("warning").into_any_element(),
-        ),
-        Tone::Error => (
-            p.error_soft,
-            p.error_text,
-            icon("x-circle").into_any_element(),
-        ),
-        _ => (
-            p.info_soft,
-            p.info,
-            gpui_component::spinner::Spinner::new()
-                .icon(icon("circle-notch"))
-                .with_size(px(13.))
-                .color(p.info)
-                .into_any_element(),
-        ),
-    };
-    let full = text.clone();
-    // What Git writes on several lines takes two here.
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let pill = h_flex()
-        .max_w(px(360.))
-        .min_h(px(34.))
-        .py(px(2.))
-        .pl(px(12.))
-        .pr(px(2.))
-        .gap(px(8.))
-        .rounded(px(18.))
-        .border_1()
-        .border_color(p.border_default)
-        .bg(p.surface_primary)
-        .shadow(p.shadow(Height::Middle))
-        .child(
-            h_flex()
-                .flex_none()
-                .size(px(22.))
-                .justify_center()
-                .rounded_full()
-                .bg(back)
-                .text_color(color)
-                .text_size(px(13.))
-                .child(sign),
-        )
-        .child(
-            div()
-                .id("message")
-                .flex_1()
-                .min_w_0()
-                .line_clamp(2)
-                .text_size(px(12.))
-                .line_height(relative(1.35))
-                .text_color(p.text_primary)
-                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-                .child(text),
-        )
-        .child(
-            icon_button("dismiss", "x", t("common.close"))
-                .ghost()
-                .icon_size(px(13.))
-                .size(px(28.))
-                .on_click(cx.listener(|toast, _, window, cx| toast.dismiss(window, cx))),
-        );
-    // The library cuts what is around it, also the shadow.
-    h_flex()
-        .p(TOAST_SPACE)
-        .w_full()
-        .justify_center()
-        .child(pill)
-        .into_any_element()
 }
 
 pub fn toast_error(error: &gittree_core::Error, window: &mut Window, cx: &mut App) {
@@ -947,6 +855,7 @@ pub fn framed(
         .gap(px(16.))
         .rounded(px(20.))
         .close_button(false)
+        .entrance(DialogEntrance::FadeSlide)
         // Enter in a text field would close it, with what was written.
         .on_ok(|_, _, _| false)
         .overlay_closable(!waiting(cx))
@@ -983,8 +892,4 @@ pub fn show_view<V: Render>(
     show_dialog(caption, title, width, window, cx, move |_, _| {
         view.clone().into_any_element()
     });
-}
-
-pub fn caret(open: bool) -> Icon {
-    icon(if open { "caret-down" } else { "caret-right" }).size(px(12.))
 }

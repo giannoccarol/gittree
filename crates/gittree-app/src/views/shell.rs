@@ -29,8 +29,8 @@ use crate::theme::{self, ActivePalette, RADIUS_PANEL, mono};
 use crate::tr;
 use crate::ui::{
     Button, Disableable, Question, Segment, SmoothScroll, Tone, bar_pill, enter, eyebrow,
-    icon_button, menu_layer, panel, segmented, small_icon_button, small_pill, strong_bar_pill,
-    title_block, toast, toast_error, turning,
+    icon_button, panel, segmented, small_icon_button, small_pill, strong_bar_pill, title_block,
+    toast, toast_error, top_layers, turning,
 };
 
 actions!(
@@ -1036,7 +1036,7 @@ impl Render for Shell {
             .when(open, |this| this.child(self.status_bar(window, cx)))
             .children(window_over(self.page.as_ref(), cx))
             .children(frame::resize_edges(window))
-            .child(menu_layer(window, cx))
+            .child(top_layers(window, cx))
     }
 }
 

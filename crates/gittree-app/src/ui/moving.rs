@@ -1,0 +1,174 @@
+//! Small pieces of controls that move when their state changes.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{
+    App, Bounds, Corners, Hsla, IntoElement, Pixels, Window, canvas, div, fill, point, px, radians,
+    size,
+};
+use gpui_component::ElementExt;
+
+use super::motion::{self, Curve, Glide, follow, mix};
+use crate::assets::icon;
+use crate::theme::{ActivePalette, Height};
+
+fn part(on: bool) -> f32 {
+    if on { 1. } else { 0. }
+}
+
+/// The arrow of what opens and closes. It turns, and it takes its name from
+/// the row that holds it.
+#[derive(IntoElement)]
+pub struct Caret {
+    open: bool,
+    color: Option<Hsla>,
+}
+
+impl Caret {
+    pub fn text_color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
+}
+
+pub fn caret(open: bool) -> Caret {
+    Caret { open, color: None }
+}
+
+impl RenderOnce for Caret {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (time, curve) = (motion::FAST, Curve::Smooth);
+        let open = follow("caret", part(self.open), time, curve, window, cx);
+        icon("caret-down")
+            .size(px(12.))
+            .flex_none()
+            .when_some(self.color, |this, color| this.text_color(color))
+            .when(open < 1., |this| {
+                this.rotate(radians((open - 1.) * std::f32::consts::FRAC_PI_2))
+            })
+    }
+}
+
+/// What is inside of a switch.
+#[derive(IntoElement)]
+pub(super) struct Knob(pub bool);
+
+impl RenderOnce for Knob {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = *cx.palette();
+        let on = part(self.0);
+        let place = follow("place", on, motion::NORMAL, Curve::Spring, window, cx);
+        let color = follow("color", on, motion::FAST, Curve::Smooth, window, cx);
+        let (line, back, knob) = match p.dark {
+            true => (p.border_strong, p.surface_active, p.text_secondary),
+            false => (p.border_default, p.surface_tertiary, p.text_tertiary),
+        };
+        div()
+            .relative()
+            .flex_none()
+            .w(px(40.))
+            .h(px(24.))
+            .rounded_full()
+            .border_1()
+            .border_color(mix(line, p.primary_muted, color))
+            .bg(mix(back, p.primary_soft, color))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .left(px(3. + 16. * place))
+                    .size(px(16.))
+                    .rounded_full()
+                    .bg(mix(knob, p.primary, color)),
+            )
+    }
+}
+
+/// The white part of a row of choices: it slides to the chosen one.
+#[derive(Clone)]
+pub(super) struct Thumb {
+    state: Rc<Cell<Slide>>,
+    chosen: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+#[derive(Clone, Copy)]
+struct Slide {
+    index: Option<usize>,
+    from: Bounds<Pixels>,
+    shown: Bounds<Pixels>,
+    glide: Glide,
+}
+
+impl Thumb {
+    /// `index` is the place of the chosen one.
+    pub fn new(index: Option<usize>, window: &mut Window, cx: &mut App) -> Self {
+        let state = window.use_keyed_state("thumb", cx, |_, _| {
+            Rc::new(Cell::new(Slide {
+                index,
+                from: Bounds::default(),
+                shown: Bounds::default(),
+                glide: Glide::still(1.),
+            }))
+        });
+        let state = state.read(cx).clone();
+        let mut slide = state.get();
+        if slide.index != index {
+            slide.index = index;
+            slide.from = slide.shown;
+            slide.glide = Glide::still(0.);
+            if slide.from.size.width > px(0.) {
+                slide.glide.aim(1., motion::FAST, Curve::Settle, cx);
+            } else {
+                slide.glide = Glide::still(1.);
+            }
+            state.set(slide);
+        }
+        let chosen = Rc::default();
+        Self { state, chosen }
+    }
+
+    /// Around the chosen one.
+    pub fn follows<E: ElementExt>(&self, element: E) -> E {
+        let chosen = self.chosen.clone();
+        element.on_prepaint(move |bounds, _, _| chosen.set(Some(bounds)))
+    }
+
+    /// Goes before the choices, in what holds them.
+    pub fn draw(self, cx: &App) -> impl IntoElement + use<> {
+        let p = *cx.palette();
+        canvas(
+            |_, _, _| (),
+            move |around, (), window, cx| {
+                let Some(mut to) = self.chosen.get() else {
+                    return;
+                };
+                // Its place in the row: the row itself may be moving.
+                to.origin -= around.origin;
+                let mut slide = self.state.get();
+                let part = slide.glide.now(window, cx);
+                let between = |from: Pixels, to: Pixels| from + (to - from) * part;
+                let from = slide.from;
+                slide.shown = Bounds::new(
+                    point(
+                        between(from.origin.x, to.origin.x),
+                        between(from.origin.y, to.origin.y),
+                    ),
+                    size(
+                        between(from.size.width, to.size.width),
+                        between(from.size.height, to.size.height),
+                    ),
+                );
+                self.state.set(slide);
+                let mut bounds = slide.shown;
+                bounds.origin += around.origin;
+                let corners = Corners::all(bounds.size.height / 2.);
+                window.paint_drop_shadows(bounds, corners, &p.shadow(Height::Low));
+                window.paint_quad(fill(bounds, p.surface_primary).corner_radii(corners));
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}

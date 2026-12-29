@@ -10,6 +10,7 @@ use gpui::{
     AnyElement, App, Context, Div, DragMoveEvent, Entity, FontWeight, Global, Pixels, SharedString,
     Size, Window, div, px, relative, size,
 };
+use gpui_component::dialog::DialogEntrance;
 use gpui_component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{WindowExt, h_flex, v_flex};
@@ -188,6 +189,7 @@ pub fn open(page: Option<&'static str>, window: &mut Window, cx: &mut App) {
             .centered()
             .rounded(px(20.))
             .close_button(false)
+            .entrance(DialogEntrance::FadeSlide)
             .on_ok(|_, _, _| false)
             .child(view.clone())
     });

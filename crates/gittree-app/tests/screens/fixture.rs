@@ -221,6 +221,12 @@ impl Stage {
         self.cx.run_until_parked();
     }
 
+    /// Like [`Self::window`], without waiting for what follows.
+    pub fn window_now(&mut self, action: impl FnOnce(&mut Window, &mut App)) {
+        let action = |_, window: &mut Window, cx: &mut App| action(window, cx);
+        self.cx.update_window(self.window, action).unwrap();
+    }
+
     pub fn window<R>(&mut self, action: impl FnOnce(&mut Window, &mut App) -> R) -> R {
         let result = self
             .cx

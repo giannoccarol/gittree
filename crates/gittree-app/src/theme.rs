@@ -1,6 +1,8 @@
 //! Colors of the interface. The names follow DESIGN.md; views never contain
 //! raw colors.
 
+use std::time::Duration;
+
 use gpui::{App, BoxShadow, Global, Hsla, Pixels, SharedString, px, rgba};
 use gpui_component::{ActiveTheme, Theme, ThemeMode};
 
@@ -546,8 +548,9 @@ pub fn apply(cx: &mut App) {
         theme.radius_lg = RADIUS_PANEL;
         theme.window_radius = RADIUS;
         theme.shadow = false;
-        theme.notification.width = px(360.) + crate::ui::TOAST_SPACE * 2.;
-        theme.notification.margins.top = px(62.) - crate::ui::TOAST_SPACE;
+        // Of the dialogs: they open with a short way from above.
+        theme.motion.duration_normal = Duration::from_millis(220);
+        theme.motion.distance_short = gpui::rems(1.2);
         let c = &mut theme.colors;
         c.background = p.surface_primary;
         c.foreground = p.text_primary;

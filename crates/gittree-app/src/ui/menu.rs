@@ -6,22 +6,21 @@
 //! is drawn again.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, App, Bounds, Context, Div, Entity, FocusHandle, Focusable, Global, KeyBinding,
-    MouseButton, Pixels, Point, Role, ScrollHandle, SharedString, Subscription, Task, WeakEntity,
-    Window, WindowId, actions, anchored, deferred, div, point, px,
+    Anchor, App, Bounds, Context, Div, Entity, FocusHandle, Focusable, KeyBinding, MouseButton,
+    Pixels, Point, Role, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
+    actions, anchored, deferred, div, point, px,
 };
 use gpui_base::TOP_PRIORITY;
 use gpui_component::menu::ShowContextMenu;
 use gpui_component::{ElementExt, h_flex, v_flex};
 
 use super::motion::{self, Curve, Glide};
-use super::{Button, hint};
+use super::{Button, OfWindows, hint, of_window};
 use crate::assets::icon;
 use crate::theme::{ActivePalette, FONT, FONT_BUTTON, Height, RADIUS, RADIUS_SMALL};
 
@@ -701,23 +700,9 @@ pub struct Layer {
     pressed: Option<Bounds<Pixels>>,
 }
 
-#[derive(Default)]
-struct Layers(HashMap<WindowId, Entity<Layer>>);
-
-impl Global for Layers {}
-
 impl Layer {
     fn of(window: &Window, cx: &mut App) -> Entity<Self> {
-        let id = window.window_handle().window_id();
-        if let Some(layer) = cx.default_global::<Layers>().0.get(&id) {
-            return layer.clone();
-        }
-        let alive: Vec<_> = cx.windows().iter().map(|it| it.window_id()).collect();
-        let layer = cx.new(|_| Self::default());
-        let layers = &mut cx.global_mut::<Layers>().0;
-        layers.retain(|id, _| alive.contains(id));
-        layers.insert(id, layer.clone());
-        layer
+        of_window(window, cx, |_| Self::default())
     }
 
     fn open(&mut self, place: Place, build: &Build, window: &mut Window, cx: &mut Context<Self>) {
@@ -831,7 +816,7 @@ pub fn close_menu(window: &mut Window, cx: &mut App) {
 /// Whether a menu is on the screen. The description of a row has to stay away
 /// from it.
 pub fn menu_open(cx: &App) -> bool {
-    let layers = cx.try_global::<Layers>();
+    let layers = cx.try_global::<OfWindows<Layer>>();
     layers.is_some_and(|layers| layers.0.values().any(|it| it.read(cx).open.is_some()))
 }
 

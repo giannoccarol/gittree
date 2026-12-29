@@ -6,6 +6,7 @@ use gpui::{
     App, Context, Entity, FontWeight, HighlightStyle, KeyDownEvent, ScrollHandle, SharedString,
     StyledText, WeakEntity, Window, div, px,
 };
+use gpui_component::dialog::DialogEntrance;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{WindowExt, h_flex, v_flex};
 use std::path::PathBuf;
@@ -110,6 +111,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             .w(px(640.))
             .margin_top(px(125.))
             .close_button(false)
+            .entrance(DialogEntrance::FadeSlide)
             .on_ok(|_, _, _| false)
             .p(px(0.))
             .child(view.clone())
