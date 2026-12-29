@@ -1200,8 +1200,7 @@ fn window_over(page: Option<&(Screen, AnyView)>, cx: &App) -> Option<impl IntoEl
             });
             Some(fade(over.child(view.clone())))
         }
-        Screen::Conflicts => Some(fade(over.p(px(12.)).child(page()))),
-        // The comparisons and the reflog leave the window behind them as it is.
+        // The others leave the window behind them as it is.
         _ => Some(fade(
             over.bg(gpui::transparent_black()).p(px(12.)).child(page()),
         )),

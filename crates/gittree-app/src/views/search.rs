@@ -18,11 +18,9 @@ use crate::i18n::{language, t};
 use crate::preferences::WorkspaceMode;
 use crate::services::Services;
 use crate::session::{RemoteAction, Session, Target};
-use crate::theme::{ActivePalette, Height, RADIUS, RADIUS_COVER};
+use crate::theme::{ActivePalette, FONT_CAPTION, Height, RADIUS, RADIUS_COVER};
 use crate::ui::motion::mix;
-use crate::ui::{
-    Disableable, Tone, empty_state, eyebrow, ground, reacting, small_pill, toast, toast_error,
-};
+use crate::ui::{Disableable, Tone, ground, reacting, small_pill, toast, toast_error};
 use crate::work::Work;
 
 /// Results shown for each group; a longer query finds the others.
@@ -114,6 +112,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
         dialog
             .w(px(640.))
             .margin_top(window.viewport_size().height * 0.14)
+            .line_height(relative(1.45))
             .rounded(RADIUS_COVER)
             .border_color(p.border_default)
             .shadow(shadow)
@@ -365,7 +364,6 @@ impl Search {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .line_height(relative(1.45))
                     .child(
                         div()
                             .truncate()
@@ -451,7 +449,11 @@ impl Render for Search {
                     .flex_none()
                     .h(px(28.))
                     .px(px(8.))
-                    .child(eyebrow(title, cx).text_size(px(9.5)));
+                    .font_family(FONT_CAPTION)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(9.5))
+                    .text_color(p.text_tertiary)
+                    .child(title);
                 rows.push(title.into_any_element());
             }
             rows.push(self.row(index, item, &query, cx).into_any_element());
@@ -494,7 +496,14 @@ impl Render for Search {
                     .child(super::shell::key_hint("Esc".to_owned(), cx)),
             )
             .when(rows.is_empty() && !query.is_empty(), |this| {
-                this.child(empty_state("magnifying-glass", t("search.empty"), cx))
+                this.child(
+                    div()
+                        .p(px(40.))
+                        .text_center()
+                        .text_size(px(12.))
+                        .text_color(p.text_tertiary)
+                        .child(t("search.empty")),
+                )
             })
             .when(!rows.is_empty(), |this| {
                 this.child(

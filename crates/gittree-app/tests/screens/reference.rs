@@ -3,19 +3,21 @@
 
 use super::fixture::{Stage, git};
 use super::screens::{session, use_ai};
-use gittree_app::preferences::{Appearance, InspectorState, Preferences, WorkspaceMode};
+use gittree_app::preferences::{
+    Appearance, InspectorState, LanguageCode, Preferences, WorkspaceMode,
+};
 use gittree_app::services::Services;
 use gittree_app::session::{RemoteAction, Screen, Session, Target};
 use gittree_app::ui::{Tone, toast};
 use gittree_app::views::shell::Shell;
 use gittree_app::views::{agents, compare, dialogs, menus, open_repository};
-use gittree_core::git::{BlameRow, CommitAction};
+use gittree_core::git::{BlameRow, CommitAction, MergeStrategy};
 use gittree_services::ai::AiText;
-use gpui::{App, SharedString, Window};
+use gpui::{App, InputEvent, Keystroke, MouseMoveEvent, SharedString, Window, point, px};
 use image::RgbaImage;
 use std::time::{Duration, Instant};
 
-pub const ALL: [(&str, fn()); 13] = [
+pub const ALL: [(&str, fn()); 15] = [
     ("reference_menus", menus_of_branches),
     ("reference_dialogs", small_windows),
     ("reference_windows", windows),
@@ -27,6 +29,8 @@ pub const ALL: [(&str, fn()); 13] = [
     ("movements", movements),
     ("reference_changes", changes),
     ("reference_merge", merge),
+    ("reference_search", results),
+    ("movements_of_work", movements_of_work),
     ("reference_conflicts", conflicts),
     ("reference_comparisons", comparisons),
 ];
@@ -359,6 +363,92 @@ fn changes() {
     stage.shot("r-nothing");
 }
 
+fn results() {
+    let mut stage = Stage::new();
+    stage.window(menus::open_search);
+    stage.shot("r-search-open");
+    stage.write("palette");
+    stage.shot("r-search-found");
+    stage.key("down");
+    stage.shot("r-search-chosen");
+    stage.write("zzzz");
+    stage.shot("r-search-none");
+    stage.close_dialogs();
+    stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
+    stage.window(menus::open_search);
+    stage.write("palette");
+    stage.shot("r-dark-search");
+}
+
+/// The movements of the working views go through the middle and arrive.
+fn movements_of_work() {
+    let mut stage = Stage::new();
+    let at = |image: &RgbaImage, x: f32, y: f32| {
+        let scale = image.width() as f32 / 1440.;
+        image.get_pixel((x * scale) as u32, (y * scale) as u32).0
+    };
+    // At the start, on the way and once it is over.
+    let three = |stage: &mut Stage, name: &str| {
+        [("start", 0), ("middle", 60), ("end", 500)].map(|(moment, time)| {
+            stage.frame_after(
+                &format!("film-{name}-{moment}"),
+                Duration::from_millis(time),
+            )
+        })
+    };
+    let moves = |images: &[RgbaImage; 3], x: f32, y: f32| {
+        let [start, middle, end] = images.each_ref().map(|image| at(image, x, y));
+        assert!(start != end, "nothing changes at {x}, {y}");
+        assert!(start != middle && middle != end, "it jumps at {x}, {y}");
+    };
+    let hash = |name| stage.rev_parse(name);
+    let commits = Screen::CompareCommits(hash("main"), hash("feature/palette"));
+    stage.window(|_, cx| menus::show_screen(commits, cx));
+    stage.start_moving(|window, cx| {
+        let over = MouseMoveEvent {
+            position: point(px(150.), px(110.)),
+            ..MouseMoveEvent::default()
+        };
+        window.dispatch_event(over.to_platform_input(), cx);
+    });
+    let row = three(&mut stage, "row");
+    moves(&row, 200., 98.);
+    // The row leaves its first two points.
+    assert_eq!(at(&row[2], 27., 98.), at(&row[0], 27., 98.));
+
+    git(&stage.path(), &["reset", "-q"]);
+    refresh(&mut stage);
+    let (source, target) = ("feature/palette".to_owned(), "main".to_owned());
+    stage.start_moving(|_, cx| menus::show_screen(Screen::Merge { source, target }, cx));
+    moves(&three(&mut stage, "merge"), 720., 100.);
+    stage.window(|_, cx| menus::show_screen(Screen::Workspace, cx));
+
+    // Two conflicts: the next one becomes the chosen one.
+    let path = stage.path();
+    let write = |color: &str| {
+        let text = format!("one\n{color}\n2\n3\n4\n5\n6\n{color} too\nlast\n");
+        std::fs::write(path.join("src/theme.js"), text).unwrap();
+        git(&path, &["commit", "-q", "-am", color]);
+    };
+    git(&path, &["reset", "-q", "--hard"]);
+    git(&path, &["clean", "-fdq"]);
+    write("base");
+    git(&path, &["switch", "-q", "-c", "topic"]);
+    write("topic");
+    git(&path, &["switch", "-q", "main"]);
+    write("main");
+    let repository = stage.window(|_, cx| Session::global(cx).read(cx).repository.clone().unwrap());
+    let _ = repository.merge("topic", MergeStrategy::NoFastForward);
+    stage.window(|_, cx| cx.set_reduce_motion(true));
+    refresh(&mut stage);
+    stage.start_moving(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("alt-down").unwrap(), cx);
+    });
+    let conflicts = three(&mut stage, "conflicts");
+    moves(&conflicts, 700., 304.);
+    moves(&conflicts, 700., 430.);
+}
+
 /// Nothing in the index: what is changed stays where it is.
 fn merge() {
     let mut stage = Stage::new();
@@ -391,6 +481,10 @@ fn conflicts() {
     stage.shot("r-conflicts");
     stage.preferences(|preferences| preferences.appearance = Appearance::Dark);
     stage.shot("r-dark-conflicts");
+    stage.preferences(|preferences| preferences.language = Some(LanguageCode::Italian));
+    // Its words are longer.
+    stage.shot("r-conflicts-italian");
+    stage.preferences(|preferences| preferences.language = Some(LanguageCode::English));
     stage.preferences(|preferences| {
         preferences.appearance = Appearance::Light;
         preferences.vertical_merge = true;
