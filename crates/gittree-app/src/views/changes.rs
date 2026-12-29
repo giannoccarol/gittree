@@ -692,7 +692,6 @@ impl Changes {
             })
             .when(!staged, |this| {
                 let button = row_button(("discard", index), "trash", t("changes.discardFile"))
-                    .size(px(26.))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.discard(vec![discarded.clone()], window, cx);

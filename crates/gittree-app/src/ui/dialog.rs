@@ -5,7 +5,7 @@ use gpui::{
     AnyElement, App, BoxShadow, Div, Entity, FocusHandle, FontWeight, SharedString, Window, div,
     px, relative,
 };
-use gpui_component::dialog::Dialog;
+use gpui_component::dialog::{Dialog, DialogEntrance};
 use gpui_component::{WindowExt, h_flex, v_flex};
 
 use super::attempt::waiting;
@@ -64,6 +64,7 @@ pub fn dialog_frame(dialog: Dialog, width: f32, cx: &App) -> Dialog {
         .border_color(p.border_default)
         .shadow(p.shadow(Height::High))
         .close_button(false)
+        .entrance(DialogEntrance::FadeSlide)
         // Enter in a text field would close it, with what was written.
         .on_ok(|_, _, _| false)
         .overlay_closable(!waiting(cx))

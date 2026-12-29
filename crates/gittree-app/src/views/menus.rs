@@ -31,8 +31,8 @@ use crate::session::{Screen, Session, SessionEvent, Target};
 use crate::theme::ActivePalette;
 use crate::tr;
 use crate::ui::{
-    Form, Menu, MenuPanel, Question, SmoothScroll, Tone, danger_item, menu_item, menu_layer,
-    noted_item, toast,
+    Form, Menu, MenuPanel, Question, SmoothScroll, Tone, danger_item, menu_item, noted_item, toast,
+    top_layers,
 };
 use crate::work::Work;
 
@@ -972,6 +972,6 @@ impl Render for InspectorWindow {
             )
             .child(gpui::div().flex_1().min_h_0().child(self.0.clone()))
             .children(frame::resize_edges(window))
-            .child(menu_layer(window, cx))
+            .child(top_layers(window, cx))
     }
 }

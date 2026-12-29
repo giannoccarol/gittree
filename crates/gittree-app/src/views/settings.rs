@@ -7,9 +7,8 @@ use gittree_services::ai::{AiProvider, AiSettings, LanguageChoice};
 use gittree_services::updates::UpdateStatus;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, DragMoveEvent, Entity, Focusable, FontWeight, Global, Hsla,
-    Pixels, SharedString, Size, StatefulInteractiveElement, Styled, Window, black, div, point, px,
-    rgb, size, white,
+    AnyElement, App, BoxShadow, Context, Div, DragMoveEvent, Entity, Focusable, FontWeight, Global,
+    Hsla, Pixels, SharedString, Size, Stateful, Window, black, div, point, px, rgb, size, white,
 };
 use gpui_component::input::{Input, InputEvent, InputState, NumberInput};
 use gpui_component::scroll::ScrollableElement;
@@ -28,10 +27,11 @@ use crate::theme::{
     mono,
 };
 use crate::tr;
+use crate::ui::motion::mix;
 use crate::ui::{
-    Button, Disableable, Form, GRIP_CENTER, Grip, Question, Tone, badge, dialog_frame, eyebrow,
-    field_dropdown, grip, icon_button, page_head, pill, primary, reachable, ring, ringed,
-    small_pill, switch, text_field, toast, toast_error, topic,
+    Disableable, Form, GRIP_CENTER, Grip, Question, Tone, badge, dialog_frame, enter, eyebrow,
+    field_dropdown, grip, icon_button, icon_pill, page_head, pill, primary, reachable, reacting,
+    ringed, small_pill, switch, text_field, toast, toast_error, topic,
 };
 use crate::work::Work;
 
@@ -125,6 +125,8 @@ struct Settings {
     size: Size<Pixels>,
     /// Too narrow for a name and its control in the same row.
     narrow: bool,
+    /// How many times the page changed.
+    visits: usize,
     author: Option<Author>,
     agents: Option<Vec<AgentInfo>>,
     git_warning: Option<SharedString>,
@@ -265,6 +267,7 @@ impl Settings {
             about_only,
             size: wanted,
             narrow: false,
+            visits: 0,
             author: None,
             agents: None,
             git_warning: None,
@@ -388,6 +391,7 @@ impl Settings {
                     )
                     .child(div().truncate().child(t(label)))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.visits += usize::from(this.page != page);
                         this.page = page;
                         cx.default_global::<LastTime>().page = page;
                         cx.notify();
@@ -437,7 +441,7 @@ impl Settings {
                 Appearance::Light => (rgb(0x00e9_eef5), black().opacity(0.05)),
                 Appearance::Dark => (rgb(0x001e_1e21), white().opacity(0.03)),
             };
-            reachable(v_flex().id(label), cx)
+            let card = reachable(v_flex().id(label), cx)
                 .flex_1()
                 .p(px(12.))
                 .gap(px(8.))
@@ -446,7 +450,6 @@ impl Settings {
                 .border_1()
                 .bg(p.surface_primary)
                 .font_family(FONT_BUTTON)
-                .map(|this| chosen(this, selected, p.border_default, cx))
                 .child(
                     h_flex()
                         .w_full()
@@ -484,7 +487,8 @@ impl Settings {
                 .on_click(move |_, _, cx| {
                     Preferences::update(cx, |preferences| preferences.appearance = appearance);
                     theme::apply(cx);
-                })
+                });
+            choosable(label, card, selected, p.border_default, cx)
         });
         let tones = [
             (Appearance::Light, "settings.tonesLight"),
@@ -509,7 +513,7 @@ impl Settings {
                         .border_color(edge)
                         .bg(color)
                 });
-                reachable(v_flex().id(name), cx)
+                let swatch = reachable(v_flex().id(name), cx)
                     .w(px(86.))
                     .p(px(8.))
                     .gap(px(6.))
@@ -518,7 +522,6 @@ impl Settings {
                     .border_1()
                     .bg(p.surface_primary)
                     .font_family(FONT_BUTTON)
-                    .map(|this| chosen(this, selected, p.border_subtle, cx))
                     .child(
                         h_flex()
                             .w_full()
@@ -550,7 +553,8 @@ impl Settings {
                             }
                         });
                         theme::apply(cx);
-                    })
+                    });
+                choosable(name, swatch, selected, p.border_subtle, cx)
             });
             v_flex()
                 .gap(px(8.))
@@ -904,6 +908,7 @@ impl Settings {
                                 "pencil-simple",
                                 t("settings.renameRemote"),
                             )
+                            .w(px(42.))
                             .on_click(cx.listener(
                                 move |_, _, window, cx| {
                                     let (this, old) = (cx.weak_entity(), renamed.clone());
@@ -933,6 +938,7 @@ impl Settings {
                                 "link",
                                 t("settings.changeRemoteUrl"),
                             )
+                            .w(px(42.))
                             .on_click(cx.listener(
                                 move |_, _, window, cx| {
                                     let (this, name) = (cx.weak_entity(), moved.clone());
@@ -966,6 +972,7 @@ impl Settings {
                                 "trash",
                                 t("settings.removeRemote"),
                             )
+                            .w(px(42.))
                             .discards()
                             .on_click(cx.listener(
                                 move |_, _, window, cx| {
@@ -1847,31 +1854,22 @@ fn who(name: SharedString, detail: SharedString, cx: &App) -> Div {
         )
 }
 
-/// A small button that is only an icon.
-fn icon_pill(id: (&'static str, usize), name: &'static str, label: SharedString) -> Button {
-    Button::new(id)
-        .icon(icon(name))
-        .h(px(28.))
-        .w(px(42.))
-        .accessibility_label(label.clone())
-        .tooltip(label)
-}
-
-/// The edge of a card, which says whether it is the chosen one.
-fn chosen<E: Styled + StatefulInteractiveElement + FluentBuilder>(
-    card: E,
+/// A card among others. Its edge says whether it is the chosen one, and it rises
+/// a little under the pointer.
+fn choosable(
+    id: &'static str,
+    card: Stateful<Div>,
     selected: bool,
     edge: Hsla,
     cx: &App,
-) -> E {
+) -> impl IntoElement + use<> {
     let p = *cx.palette();
-    card.cursor_pointer().map(|this| match selected {
-        true => this
-            .border_color(p.border_focus)
-            .shadow(ring(p.border_focus)),
-        false => this
-            .border_color(edge)
-            .hover(move |style| style.border_color(p.border_strong)),
+    reacting(id, card.cursor_pointer(), move |card, touched| {
+        let line = BoxShadow::new(px(0.), px(0.), p.border_focus).spread_radius(px(1.));
+        card.top(px(-touched.color)).map(|this| match selected {
+            true => this.border_color(p.border_focus).shadow(vec![line]),
+            false => this.border_color(mix(edge, p.border_strong, touched.color)),
+        })
     })
 }
 
@@ -2012,7 +2010,9 @@ impl Render for Settings {
                                 .id("settings-page")
                                 .size_full()
                                 .p(px(32.))
-                                .child(
+                                .child(enter(
+                                    ("settings", self.visits),
+                                    point(px(0.), px(6.)),
                                     v_flex()
                                         .w_full()
                                         .max_w(px(680.))
@@ -2020,7 +2020,7 @@ impl Render for Settings {
                                         .gap(px(20.))
                                         .child(heading)
                                         .child(body),
-                                )
+                                ))
                                 .overflow_y_scrollbar(),
                         ),
                     ),

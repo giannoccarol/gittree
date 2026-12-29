@@ -8,8 +8,10 @@ mod form;
 mod grip;
 mod menu;
 pub mod motion;
+mod moving;
 mod picker;
 mod scroll;
+mod toast;
 mod translated;
 
 pub use button::Button;
@@ -20,39 +22,74 @@ pub use dialog::{
 };
 pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip};
-use menu::choice;
 pub use menu::{
     Align, ContextMenu, Entry, Menu, Panel as MenuPanel, bind_keys, close_menu, danger_item,
-    menu_item, menu_layer, menu_open, menu_words, noted_item,
+    menu_item, menu_open, menu_words, noted_item,
 };
+use menu::{choice, menu_layer};
+pub use moving::{Caret, Reacting, caret, reacting};
+use moving::{Choices, Knob};
 pub use picker::{Picker, branch_picker, picker_value};
 pub use scroll::SmoothScroll;
+pub use toast::toast;
+use toast::toast_layer;
 pub use translated::Translated;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Div, ElementId, Entity,
-    FocusHandle, Focusable, FontWeight, Hsla, Pixels, Point, SharedString, Stateful, Window, div,
-    px, relative,
+    Animation, AnimationExt, App, BoxShadow, Context, Div, ElementId, Entity, FocusHandle,
+    Focusable, FontWeight, Global, Hsla, PathBuilder, Pixels, Point, SharedString, Stateful,
+    Window, WindowId, canvas, div, point, px, relative,
 };
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::label::Label;
-use gpui_component::notification::Notification;
 use gpui_component::select::Select;
-use gpui_component::tooltip::Tooltip;
-use gpui_component::{ElementExt, Icon, Sizable, WindowExt, h_flex, v_flex};
+use gpui_component::{ElementExt, Sizable, h_flex, v_flex};
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 use crate::assets::icon;
-use crate::i18n::t;
 use crate::theme::{
-    ActivePalette, FONT_BUTTON, FONT_CAPTION, FONT_TITLE, Height, RADIUS, RADIUS_PANEL,
-    RADIUS_SMALL, mono,
+    ActivePalette, FONT_BUTTON, FONT_CAPTION, FONT_TITLE, RADIUS, RADIUS_PANEL, RADIUS_SMALL, mono,
 };
+
+/// Something that every window has one of.
+struct OfWindows<T>(HashMap<WindowId, Entity<T>>);
+
+impl<T: 'static> Global for OfWindows<T> {}
+
+fn of_window<T: 'static>(
+    window: &Window,
+    cx: &mut App,
+    make: impl FnOnce(&mut Context<T>) -> T,
+) -> Entity<T> {
+    let id = window.window_handle().window_id();
+    let known = cx.try_global::<OfWindows<T>>();
+    if let Some(it) = known.and_then(|known| known.0.get(&id)) {
+        return it.clone();
+    }
+    let open: Vec<_> = cx.windows().iter().map(|it| it.window_id()).collect();
+    let mut all = match cx.has_global::<OfWindows<T>>() {
+        true => cx.remove_global::<OfWindows<T>>().0,
+        false => HashMap::new(),
+    };
+    all.retain(|id, _| open.contains(id));
+    let new = cx.new(make);
+    all.insert(id, new.clone());
+    cx.set_global(OfWindows(all));
+    new
+}
+
+/// What goes over everything else in a window: its menus and its messages.
+pub fn top_layers(window: &Window, cx: &mut App) -> impl IntoElement + use<> {
+    div()
+        .child(menu_layer(window, cx))
+        .child(toast_layer(window, cx))
+}
 
 /// A row or a card that Tab reaches and that Enter and Space press, like a
 /// button. The mark is only there for who moves with the keyboard.
@@ -280,7 +317,7 @@ pub struct Segment<T> {
     count: usize,
     hint: Option<SharedString>,
     disabled: bool,
-    small: bool,
+    gap: f32,
 }
 
 impl<T> Segment<T> {
@@ -292,8 +329,14 @@ impl<T> Segment<T> {
             count: 0,
             hint: None,
             disabled: false,
-            small: false,
+            gap: 8.,
         }
+    }
+
+    /// Brings the icon nearer to the words.
+    pub fn tight(mut self) -> Self {
+        self.gap = 6.;
+        self
     }
 
     /// Says more under the pointer.
@@ -304,12 +347,6 @@ impl<T> Segment<T> {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-        self
-    }
-
-    /// Smaller text with less room, in buttons as high as the others.
-    pub fn small(mut self) -> Self {
-        self.small = true;
         self
     }
 
@@ -333,24 +370,46 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
     on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Stateful<Div> {
+    segments(id, height, false, options, active, on_change, cx)
+}
+
+/// Like [`segmented`], with the smaller text of the panels at the side.
+pub fn small_segmented<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: impl IntoIterator<Item = Segment<T>>,
+    active: T,
+    on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    segments(id, 26., true, options, active, on_change, cx)
+}
+
+fn segments<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    height: f32,
+    small: bool,
+    options: impl IntoIterator<Item = Segment<T>>,
+    active: T,
+    on_change: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> Stateful<Div> {
     let p = cx.palette();
-    let options: Vec<_> = options.into_iter().collect();
-    let small = height <= 24. || options.iter().any(|option| option.small);
+    let mut chosen = None;
     let buttons = options.into_iter().enumerate().map(|(index, option)| {
         let on_change = on_change.clone();
         let value = option.value;
         let selected = value == active;
+        if selected {
+            chosen = Some(index);
+        }
         Button::new((id, index))
             .ghost()
-            // Shares the room when the control is as wide as its parent.
-            .flex_grow(1.)
+            .w_full()
             .h(px(height))
             .px(px(if small { 12. } else { 16. }))
-            .gap(px(if height >= 26. { 8. } else { 6. }))
-            .raised(selected)
-            .when(selected, |this| {
-                this.bg(p.surface_primary).text_color(p.text_primary)
-            })
+            .gap(px(option.gap))
+            .chosen(selected)
+            .when(selected, |this| this.text_color(p.text_primary))
             .disabled(option.disabled)
             .aria_selected(selected)
             .accessibility_label(option.label.clone())
@@ -364,16 +423,16 @@ pub fn segmented<T: Copy + PartialEq + 'static>(
             })
             .on_click(move |_, window, cx| on_change(value, window, cx))
     });
+    let buttons = buttons.collect();
     h_flex()
         .id(id)
         .flex_none()
-        .gap(px(2.))
         .p(px(3.))
         .rounded_full()
         .border_1()
         .border_color(p.border_subtle)
         .bg(p.surface_secondary)
-        .children(buttons)
+        .child(Choices { chosen, buttons })
 }
 
 pub fn counter(count: usize, cx: &App) -> impl IntoElement + use<> {
@@ -444,15 +503,17 @@ pub fn hint(
     move |window, cx| gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
 }
 
-/// The line around what has the focus of the keyboard.
-pub fn ring(color: Hsla) -> Vec<gpui::BoxShadow> {
-    vec![gpui::BoxShadow {
-        color,
-        offset: gpui::point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(1.),
-        inset: false,
-    }]
+/// The line of 1.x around what has the focus of the keyboard, two points away
+/// from it. `behind` is the color under the element.
+pub fn outline_shadow(color: Hsla, behind: Hsla) -> Vec<BoxShadow> {
+    let line = |color, spread| BoxShadow::new(px(0.), px(0.), color).spread_radius(px(spread));
+    vec![line(color, 4.), line(behind, 2.)]
+}
+
+/// The soft line around a field where one writes.
+fn halo(color: Hsla) -> Vec<BoxShadow> {
+    let line = BoxShadow::new(px(0.), px(0.), color.opacity(0.18));
+    vec![line.spread_radius(px(3.))]
 }
 
 /// Goes over a field that has the focus, for its line a little further out. The
@@ -515,6 +576,47 @@ pub fn panel(cx: &App) -> Div {
         .bg(p.surface_primary)
 }
 
+/// Paints what is behind a [`panel`] over its corners: it can cut its content
+/// only along straight lines. It must be the last child.
+pub fn panel_corners(cx: &App) -> impl IntoElement + use<> {
+    let color = cx.palette().surface_shell;
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let (radius, center) = (RADIUS_PANEL, bounds.center());
+            for corner in [
+                bounds.origin,
+                bounds.top_right(),
+                bounds.bottom_right(),
+                bounds.bottom_left(),
+            ] {
+                let inside = |edge: Pixels, middle: Pixels| {
+                    if edge < middle { radius } else { -radius }
+                };
+                let across = inside(corner.x, center.x);
+                let down = inside(corner.y, center.y);
+                let mut path = PathBuilder::fill();
+                path.move_to(corner);
+                path.line_to(point(corner.x + across, corner.y));
+                path.arc_to(
+                    point(radius, radius),
+                    px(0.),
+                    false,
+                    (across > px(0.)) != (down > px(0.)),
+                    point(corner.x, corner.y + down),
+                );
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        },
+    )
+    .absolute()
+    // The border of the panel is outside of its content.
+    .inset(px(-1.))
+}
+
 /// A group inside a panel.
 pub fn card(cx: &App) -> Div {
     let p = cx.palette();
@@ -532,7 +634,7 @@ pub fn eyebrow(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .font_family(FONT_CAPTION)
         .text_size(px(10.))
-        .line_height(px(13.))
+        .line_height(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.palette().text_tertiary)
         .child(text.into())
@@ -554,6 +656,7 @@ pub fn title_block(
 ) -> Div {
     v_flex()
         .min_w_0()
+        .gap(px(1.))
         .child(eyebrow(caption, cx))
         .child(heading(title).truncate())
 }
@@ -567,7 +670,32 @@ pub fn secondary_text(text: impl Into<SharedString>, cx: &App) -> Div {
 
 /// New content comes from a side while it appears; another name starts it again.
 pub fn enter(id: impl Into<ElementId>, from: Point<Pixels>, content: Div) -> impl IntoElement {
-    let motion = Animation::new(Duration::from_millis(280)).with_easing(gpui::ease_out_quint());
+    enter_in(motion::NORMAL, id, from, content)
+}
+
+/// [`enter`], for what takes another time.
+pub fn enter_in(
+    time: Duration,
+    id: impl Into<ElementId>,
+    from: Point<Pixels>,
+    content: Div,
+) -> impl IntoElement {
+    enter_after(Duration::ZERO, time, id, from, content)
+}
+
+/// [`enter_in`], for the items that come one after the other.
+pub fn enter_after(
+    wait: Duration,
+    time: Duration,
+    id: impl Into<ElementId>,
+    from: Point<Pixels>,
+    content: Div,
+) -> impl IntoElement {
+    let whole = wait + time;
+    let start = wait.div_duration_f32(whole);
+    let motion = Animation::new(whole).with_easing(move |passed| {
+        motion::Curve::Settle.at(((passed - start) / (1. - start)).clamp(0., 1.))
+    });
     content
         .relative()
         .with_animation(id, motion, move |content, part| {
@@ -648,16 +776,17 @@ pub fn search_field(
     h_flex()
         .h(px(34.))
         .min_w_0()
-        .pl(px(12.))
+        .pl(px(11.))
         .pr(px(4.))
         .rounded_full()
         .border_1()
-        .border_color(if focused {
-            p.border_focus
-        } else {
-            p.border_default
+        .map(|this| match focused {
+            true => this
+                .border_color(p.border_focus)
+                .bg(p.surface_primary)
+                .shadow(halo(p.border_focus)),
+            false => this.border_color(p.border_default).bg(p.surface_input),
         })
-        .bg(p.surface_input)
         .child(
             icon(name)
                 .size(px(14.))
@@ -668,6 +797,7 @@ pub fn search_field(
             Input::new(state)
                 .appearance(false)
                 .small()
+                .font_family(FONT_BUTTON)
                 .text_size(px(11.))
                 .cleanable(true),
         )
@@ -697,39 +827,18 @@ pub fn filter_field(state: &Entity<InputState>, height: f32, cx: &App) -> Div {
 
 /// A switch that is on or off.
 pub fn switch(id: impl Into<ElementId>, on: bool, label: SharedString, cx: &App) -> Stateful<Div> {
-    let p = *cx.palette();
-    reachable(h_flex().id(id), cx)
+    let toggled = match on {
+        true => gpui::Toggled::True,
+        false => gpui::Toggled::False,
+    };
+    reachable(div().id(id), cx)
         .role(gpui::Role::Switch)
         .aria_label(label)
-        .aria_toggled(if on {
-            gpui::Toggled::True
-        } else {
-            gpui::Toggled::False
-        })
+        .aria_toggled(toggled)
         .flex_none()
-        .w(px(40.))
-        .h(px(24.))
-        .px(px(3.))
         .rounded_full()
-        .border_1()
-        .border_color(match (on, p.dark) {
-            (true, _) => p.primary_muted,
-            (false, true) => p.border_strong,
-            (false, false) => p.border_default,
-        })
-        .bg(match (on, p.dark) {
-            (true, _) => p.primary_soft,
-            (false, true) => p.surface_active,
-            (false, false) => p.surface_tertiary,
-        })
-        .when(on, |this| this.justify_end())
         .cursor_pointer()
-        .hover(move |style| style.border_color(p.border_strong))
-        .child(div().size(px(16.)).rounded_full().bg(match (on, p.dark) {
-            (true, _) => p.primary,
-            (false, true) => p.text_secondary,
-            (false, false) => p.text_tertiary,
-        }))
+        .child(Knob(on))
 }
 
 /// The height of an input: its own `h` is only for the ones with many lines.
@@ -899,124 +1008,7 @@ pub fn field(label: impl Into<SharedString>, control: impl IntoElement, cx: &App
         .child(control)
 }
 
-/// The room for the shadow around a message.
-pub const TOAST_SPACE: Pixels = px(12.);
-
-/// A short message at the top of the window. The next one takes its place, and
-/// [`Tone::Info`] is for something that has just started.
-pub fn toast(kind: Tone, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-    struct Toast;
-    let text: SharedString = text.into();
-    if text.is_empty() {
-        return;
-    }
-    let milliseconds = match kind {
-        Tone::Success => 2800,
-        Tone::Warning => 4200,
-        Tone::Error => 5200,
-        _ => 2500,
-    };
-    let toast = Notification::new()
-        .id::<Toast>()
-        .placement(Anchor::TopCenter)
-        .timeout(Some(std::time::Duration::from_millis(milliseconds)))
-        .closable(false)
-        .bg(gpui::transparent_black())
-        .border_0()
-        .shadow_none()
-        .p_0()
-        .content(move |_, _, cx| message(kind, text.clone(), cx));
-    window.push_notification(toast, cx);
-}
-
-/// What [`toast`] shows.
-fn message(kind: Tone, text: SharedString, cx: &mut Context<Notification>) -> AnyElement {
-    let p = *cx.palette();
-    let (back, color, sign) = match kind {
-        Tone::Success => (
-            p.success_soft,
-            p.success_text,
-            icon("check-circle").into_any_element(),
-        ),
-        Tone::Warning => (
-            p.warning_soft,
-            p.warning_text,
-            icon("warning").into_any_element(),
-        ),
-        Tone::Error => (
-            p.error_soft,
-            p.error_text,
-            icon("x-circle").into_any_element(),
-        ),
-        _ => (
-            p.info_soft,
-            p.info,
-            gpui_component::spinner::Spinner::new()
-                .icon(icon("circle-notch"))
-                .with_size(px(13.))
-                .color(p.info)
-                .into_any_element(),
-        ),
-    };
-    let full = text.clone();
-    // What Git writes on several lines takes two here.
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let pill = h_flex()
-        .max_w(px(360.))
-        .min_h(px(34.))
-        .py(px(2.))
-        .pl(px(12.))
-        .pr(px(2.))
-        .gap(px(8.))
-        .rounded(px(18.))
-        .border_1()
-        .border_color(p.border_default)
-        .bg(p.surface_primary)
-        .shadow(p.shadow(Height::Middle))
-        .child(
-            h_flex()
-                .flex_none()
-                .size(px(22.))
-                .justify_center()
-                .rounded_full()
-                .bg(back)
-                .text_color(color)
-                .text_size(px(13.))
-                .child(sign),
-        )
-        .child(
-            div()
-                .id("message")
-                .flex_1()
-                .min_w_0()
-                .line_clamp(2)
-                .text_size(px(12.))
-                .line_height(relative(1.35))
-                .text_color(p.text_primary)
-                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-                .child(text),
-        )
-        .child(
-            icon_button("dismiss", "x", t("common.close"))
-                .ghost()
-                .icon_size(px(13.))
-                .size(px(28.))
-                .on_click(cx.listener(|toast, _, window, cx| toast.dismiss(window, cx))),
-        );
-    // The library cuts what is around it, also the shadow.
-    h_flex()
-        .p(TOAST_SPACE)
-        .w_full()
-        .justify_center()
-        .child(pill)
-        .into_any_element()
-}
-
 pub fn toast_error(error: &gittree_core::Error, window: &mut Window, cx: &mut App) {
     log::warn!("{error}");
     toast(Tone::Error, crate::format::error_text(error), window, cx);
-}
-
-pub fn caret(open: bool) -> Icon {
-    icon(if open { "caret-down" } else { "caret-right" }).size(px(12.))
 }

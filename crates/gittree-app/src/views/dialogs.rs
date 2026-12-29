@@ -25,10 +25,12 @@ use crate::session::Session;
 use crate::theme::{ActivePalette, FONT_BUTTON, Height, RADIUS, RADIUS_SMALL, mono};
 use crate::tr;
 use crate::ui::attempt::{Attempt, Attempts, attempt, waiting};
+use crate::ui::motion::mix;
 use crate::ui::{
-    Check, Disableable, FRAME, Segment, Tone, badge, buttons, code, danger, empty_state, eyebrow,
-    field, filter_field, first_focus, framed, list_row, loading, page_head, pill, primary, ringed,
-    segmented, selectable, show_view, text_field, toast, toast_error, topic, window_title,
+    Check, Disableable, FRAME, Reacting, Segment, Tone, badge, buttons, code, danger, empty_state,
+    eyebrow, field, filter_field, first_focus, framed, loading, page_head, pill, primary, reacting,
+    ringed, segmented, selectable, show_view, small_segmented, text_field, toast, toast_error,
+    topic, window_title,
 };
 use crate::work::Work;
 
@@ -264,10 +266,12 @@ fn choice_card(
     note: Option<SharedString>,
     selected: bool,
     cx: &App,
-) -> gpui::Stateful<gpui::Div> {
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> Reacting {
     let p = *cx.palette();
-    v_flex()
-        .id(id)
+    let id = id.into();
+    let card = v_flex()
+        .id(id.clone())
         .flex_1()
         .min_w_0()
         .items_start()
@@ -277,16 +281,7 @@ fn choice_card(
         .border_1()
         .cursor_pointer()
         .font_family(FONT_BUTTON)
-        .map(|this| match selected {
-            true => this
-                .border_color(p.primary)
-                .bg(p.primary_soft)
-                .shadow(p.shadow(Height::Low)),
-            false => this
-                .border_color(p.border_subtle)
-                .bg(p.surface_primary)
-                .hover(move |style| style.bg(p.surface_hover).border_color(p.border_default)),
-        })
+        .on_click(on_click)
         .child(icon(name).size(px(18.)).text_color(p.text_link))
         .child(
             div()
@@ -305,7 +300,16 @@ fn choice_card(
                     .text_color(p.text_tertiary)
                     .child(note),
             )
-        })
+        });
+    reacting(id, card, move |card, touched| match selected {
+        true => card
+            .border_color(p.primary)
+            .bg(p.primary_soft)
+            .shadow(p.shadow(Height::Low)),
+        false => card
+            .border_color(mix(p.border_subtle, p.border_default, touched.color))
+            .bg(mix(p.surface_primary, p.surface_hover, touched.color)),
+    })
 }
 
 // --- GitFlow --------------------------------------------------------------
@@ -390,12 +394,11 @@ impl Render for GitFlow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *cx.palette();
         let this = cx.weak_entity();
-        let tabs = segmented(
+        let tabs = small_segmented(
             "gitflow-tabs",
-            26.,
             [
-                Segment::new(false, t("gitflow.startTab")).small(),
-                Segment::new(true, t("gitflow.finishTab")).small(),
+                Segment::new(false, t("gitflow.startTab")),
+                Segment::new(true, t("gitflow.finishTab")),
             ],
             self.finishing,
             move |finishing, _, cx| {
@@ -424,20 +427,28 @@ impl Render for GitFlow {
                         Flow::Hotfix => Tone::Error,
                     };
                     let selected = self.finished.as_ref() == Some(&name);
-                    list_row(("flow", index), selected, cx)
+                    let row = h_flex()
+                        .id(("flow", index))
+                        .w_full()
+                        .cursor_pointer()
                         .flex_none()
                         .px(px(12.))
                         .py(px(8.))
                         .gap(px(12.))
                         .rounded(RADIUS)
                         .border_1()
-                        .border_color(if selected { p.primary } else { p.border_subtle })
                         .child(badge(flow.name(), tone, cx))
                         .child(code(name.clone(), cx).flex_1().min_w_0().truncate())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.finished = Some(name.clone());
                             cx.notify();
-                        }))
+                        }));
+                    reacting(("flow", index), row, move |row, touched| match selected {
+                        true => row.border_color(p.primary).bg(p.primary_soft),
+                        false => row
+                            .border_color(mix(p.border_subtle, p.border_default, touched.color))
+                            .bg(mix(p.surface_primary, p.surface_hover, touched.color)),
+                    })
                 })
                 .collect();
             let empty = rows.is_empty();
@@ -486,11 +497,11 @@ impl Render for GitFlow {
                     base,
                     flow == self.flow,
                     cx,
+                    cx.listener(move |this, _, _, cx| {
+                        this.flow = flow;
+                        cx.notify();
+                    }),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.flow = flow;
-                    cx.notify();
-                }))
             });
             let cards: Vec<_> = cards.collect();
             let name = self.name(cx);

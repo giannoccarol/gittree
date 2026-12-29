@@ -15,9 +15,11 @@ use crate::assets::icon;
 use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::session::{Session, VISIBLE_TABS};
-use crate::theme::{ActivePalette, RADIUS, RADIUS_PANEL, mono};
+use crate::theme::{ActivePalette, Height, RADIUS, RADIUS_PANEL, mono};
 use crate::tr;
-use crate::ui::{Button, hint, icon_button, pill, ring, search_field, sync_badge, turning};
+use crate::ui::{
+    Button, hint, icon_button, outline_shadow, search_field, strong_bar_pill, sync_badge, turning,
+};
 
 /// A tab while it is moved.
 #[derive(Clone)]
@@ -279,7 +281,7 @@ impl Tabs {
             .when(active, |this| {
                 this.border_color(p.primary_muted)
                     .bg(p.primary_soft)
-                    .shadow_sm()
+                    .shadow(p.shadow(Height::Low))
             })
             .when(!active, |this| {
                 this.border_color(p.border_subtle)
@@ -299,9 +301,7 @@ impl Tabs {
                     .text_color(p.text_primary),
             })
             .focus_visible(move |style| {
-                style
-                    .border_color(p.border_focus)
-                    .shadow(ring(p.border_focus))
+                style.shadow(outline_shadow(p.border_focus, p.surface_primary))
             })
             .on_click(cx.listener({
                 let path = path.clone();
@@ -375,7 +375,7 @@ impl Tabs {
     fn more(&self, hidden: Vec<Tab>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = *cx.palette();
         let inside = hidden.iter().any(|tab| tab.active);
-        let button: Button = pill("more-tabs", hidden.len().to_string())
+        let button: Button = strong_bar_pill("more-tabs", hidden.len().to_string())
             .icon(icon("caret-down"))
             .h(px(34.))
             .tooltip(t("tabs.more"))
@@ -517,7 +517,8 @@ impl Render for Tabs {
             .flex_1()
             .min_w_0()
             .gap(px(8.))
-            .child(h_flex().min_w_0().gap(px(4.)).children(tabs))
+            // One point higher than the buttons, like in 1.x.
+            .child(h_flex().min_w_0().mb(px(2.)).gap(px(4.)).children(tabs))
             .when(!hidden.is_empty(), |this| this.child(self.more(hidden, cx)))
             .child(
                 icon_button("add-tab", "plus", t("tabs.add"))
@@ -541,7 +542,7 @@ fn control(id: (&'static str, usize), label: SharedString, cx: &App) -> Stateful
         .text_color(p.text_tertiary)
         .cursor_pointer()
         .tab_index(0)
-        .focus_visible(move |style| style.shadow(ring(p.border_focus)))
+        .focus_visible(move |style| style.shadow(outline_shadow(p.border_focus, p.surface_primary)))
         .tooltip(hint(label))
         // The tab would be selected, or moved.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
