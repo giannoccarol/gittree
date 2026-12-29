@@ -2,6 +2,25 @@
 
 Performance is a product requirement, not a reason to remove behavior or motion. GitTree keeps its current features, 140/220 ms interaction language, and `prefers-reduced-motion` support while reducing avoidable JavaScript, layout, paint, Git, and IPC work.
 
+## GitTree 2 next to 1.2.0
+
+Both programs opened the same generated repository of 50,000 commits, one after the other on the same computer (Linux, Intel Core Ultra 7 155H), in a window of 1280 × 820 on the same virtual screen, with the light theme. Values are medians; memory is the proportional set size of all processes, without video memory.
+
+| Measurement | 1.2.0 (Electron) | 2.0 (Rust) |
+| --- | ---: | ---: |
+| Start until the window is visible | 0.98 s | 0.38 s |
+| Start until the commits are visible | 1.45 s | 0.43 s |
+| Memory after the start | 330 MB | 89 MB |
+| Memory with a commit open | 344 MB | 93 MB |
+| Memory after scrolling the history | 391 MB | 96 MB |
+| Processes | 7 | 1 |
+| Frames per second while scrolling | 60 | 59 to 60 |
+| Slowest 1% of the frames while scrolling | 17.5 ms | 27 to 31 ms |
+| Installed size on Linux | 373 MB | 56 MB |
+| AppImage | 106 MB | 17.5 MB |
+
+Scrolling is the one point where 1.2.0 is still slightly more regular. The benchmarks below drive the 1.x application in `src/`.
+
 ## Reproducible renderer benchmark
 
 `npm run perf:renderer` launches its own isolated Electron application, temporary Git repository, and temporary `userData` directory through Playwright. It does not use the developer's repositories or persistent application data.
