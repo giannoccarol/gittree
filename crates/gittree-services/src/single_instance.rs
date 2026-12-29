@@ -97,7 +97,19 @@ fn listen(
     // Left behind by a copy that crashed: the lock says nobody uses it.
     #[cfg(unix)]
     let _ = std::fs::remove_file(socket(data));
-    let listener = ListenerOptions::new().name(name(data)?).create_sync()?;
+    // Windows frees the name of a closing copy a moment after its lock.
+    let deadline = Instant::now() + PATIENCE;
+    let listener = loop {
+        match ListenerOptions::new().name(name(data)?).create_sync() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::PermissionDenied
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            listener => break listener?,
+        }
+    };
     std::thread::spawn(move || {
         for stream in listener.incoming().filter_map(Result::ok) {
             let mut stream = BufReader::new(stream);
@@ -115,6 +127,10 @@ fn listen(
                 } else {
                     Message::Open(request.link)
                 });
+                // The name is for the new version now.
+                if leave {
+                    break;
+                }
             }
         }
     });
