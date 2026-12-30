@@ -1,3 +1,20 @@
+## [2.0.3](https://github.com/giannoccarol/gittree/compare/v2.0.2...v2.0.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* **accounts:** remember the accounts with the keyring of KDE ([a97b6f4](https://github.com/giannoccarol/gittree/commit/a97b6f48caa05d8a4d2e48a3f43ca327c0aa1274))
+* **ui:** cut nothing in narrow columns and count one thing as one ([c3da91e](https://github.com/giannoccarol/gittree/commit/c3da91e1f58a242b5c0d8f14f7183d6a3e2ecb24))
+* **updates:** let every system have a version as soon as it is ready ([8631970](https://github.com/giannoccarol/gittree/commit/8631970e6f3df353db1c83f004e130459af01079))
+
+
+### Performance Improvements
+
+* **changes:** show changes as soon as files are written ([c9ddc3f](https://github.com/giannoccarol/gittree/commit/c9ddc3f09d1d8fd9fc85dbcc24c872a27f1e1e2e))
+* **diff:** keep the text of a diff only once in memory ([8bafe87](https://github.com/giannoccarol/gittree/commit/8bafe87020fb8c935d57388796011dbd5a82f0bc))
+* make the program a fifth smaller ([0c8606a](https://github.com/giannoccarol/gittree/commit/0c8606a39d91cc5e050178e86cc911d6893749c4))
+* **start:** read the repository before the window is there ([48f3ca8](https://github.com/giannoccarol/gittree/commit/48f3ca8ba0564d0ab7085ef1a4089cb8be5587f2))
+
 ## [2.0.2](https://github.com/giannoccarol/gittree/compare/v2.0.1...v2.0.2) (2026-12-29)
 
 
