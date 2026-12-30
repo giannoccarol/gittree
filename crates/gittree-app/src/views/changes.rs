@@ -24,8 +24,8 @@ use crate::theme::{ActivePalette, FONT_BUTTON, Height, Palette, RADIUS, mono};
 use crate::tr;
 use crate::ui::{
     Button, Check, Disableable, Form, GRIP_CENTER, Grip, Question, Tone, Translated, badge,
-    eyebrow, grip, hint, icon_button, list_row, outline, panel, pill, primary, selectable,
-    small_icon_button, small_pill, toast, toast_error, with_height,
+    eyebrow, fit, grip, hint, icon_button, icon_pill, list_row, outline, panel, pill, primary,
+    selectable, small_icon_button, small_pill, toast, toast_error, with_height,
 };
 use crate::work::Work;
 
@@ -743,42 +743,42 @@ impl Changes {
                     .text_size(px(10.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(count.to_string()),
-            )
-            .child(div().flex_1());
-        let header = if staged {
-            header.child(
-                small_pill("unstage-all", t("changes.unstageAll"))
-                    .icon(icon("minus-circle"))
-                    .disabled(count == 0)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.move_paths(true, this.paths(true, cx), window, cx);
-                    })),
-            )
-        } else {
-            header
-                .child(if count == 0 {
-                    small_pill("discard-all", t("changes.discardAll"))
-                        .icon(icon("trash"))
-                        .disabled(true)
-                        .into_any_element()
-                } else {
-                    let button = small_pill("discard-all", t("changes.discardAll"))
-                        .icon(icon("trash"))
-                        .h(px(26.))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.discard(this.paths(false, cx), window, cx);
-                        }));
-                    button.discards().into_any_element()
-                })
-                .child(
-                    small_pill("stage-all", t("changes.stageAll"))
-                        .icon(icon("plus-circle"))
-                        .disabled(count == 0)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.move_paths(false, this.paths(false, cx), window, cx);
-                        })),
-                )
+            );
+        // With their words, or only with the icons in a narrow column.
+        let action = |id: &'static str, name, key, words: bool| {
+            let button = match words {
+                true => small_pill(id, t(key)).icon(icon(name)),
+                false => icon_pill(id, name, t(key)),
+            };
+            button.disabled(count == 0)
         };
+        let actions = |discard_words, words, cx: &mut Context<Self>| {
+            let row = h_flex().flex_none().gap(px(8.));
+            if staged {
+                let unstage = action("unstage-all", "minus-circle", "changes.unstageAll", words);
+                return row.child(unstage.on_click(cx.listener(|this, _, window, cx| {
+                    this.move_paths(true, this.paths(true, cx), window, cx);
+                })));
+            }
+            let discard = action("discard-all", "trash", "changes.discardAll", discard_words);
+            let discard = match count {
+                0 => discard,
+                _ => discard
+                    .h(px(26.))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.discard(this.paths(false, cx), window, cx);
+                    }))
+                    .discards(),
+            };
+            let stage = action("stage-all", "plus-circle", "changes.stageAll", words);
+            row.child(discard)
+                .child(stage.on_click(cx.listener(|this, _, window, cx| {
+                    this.move_paths(false, this.paths(false, cx), window, cx);
+                })))
+        };
+        let versions = [(true, true), (false, true), (false, false)]
+            .map(|(discard, words)| actions(discard, words, cx).into_any_element());
+        let header = header.child(fit(px(28.), versions));
         panel(cx)
             .flex_1()
             .rounded(RADIUS)

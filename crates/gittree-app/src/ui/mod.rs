@@ -4,6 +4,7 @@ pub mod attempt;
 mod button;
 mod check;
 mod dialog;
+mod fit;
 mod form;
 mod grip;
 mod menu;
@@ -20,6 +21,7 @@ pub use dialog::{
     FRAME, Question, buttons, dialog_frame, first_focus, framed, ground, page_head, show_view,
     show_wide, topic, wide_foot, wide_frame, wide_head, window_title,
 };
+pub use fit::fit;
 pub use form::{Form, Values};
 pub use grip::{GRIP_CENTER, Grip, grip, stretching};
 pub use menu::{
@@ -481,7 +483,12 @@ fn segments<T: Copy + PartialEq + 'static>(
             .ghost()
             .w_full()
             .h(px(height))
-            .px(px(if small { 12. } else { 16. }))
+            .px(px(match parts {
+                Parts::Plain => 16.,
+                Parts::Small => 12.,
+                // They share the whole room: this is only for a narrow one.
+                Parts::Even => 8.,
+            }))
             .gap(px(option.gap))
             .chosen(selected)
             .when(selected, |this| this.text_color(p.text_primary))

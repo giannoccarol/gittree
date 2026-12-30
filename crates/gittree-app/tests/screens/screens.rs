@@ -26,9 +26,10 @@ use gpui_component::scroll::ScrollbarMode;
 use std::cell::Cell;
 use std::rc::Rc;
 
-pub const ALL: [(&str, fn()); 19] = [
+pub const ALL: [(&str, fn()); 20] = [
     ("history", history),
     ("changes", changes),
+    ("narrow", narrow),
     ("author", author),
     ("dialogs", dialogs),
     ("settings", settings),
@@ -229,6 +230,27 @@ fn changes() {
     });
     assert!(!started, "a push started while writing");
     stage.shot("changes-writing");
+}
+
+/// The smallest window with the narrowest columns: nothing is cut.
+fn narrow() {
+    let mut stage = Stage::of_size(1240., 780.);
+    stage.preferences(|preferences| preferences.sidebar_width = 220.);
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+    });
+    stage.shot("narrow");
+    stage.preferences(|preferences| preferences.inspector_width = 420.);
+    stage.shot("narrow-icons");
+    stage.preferences(|preferences| {
+        preferences.inspector_width = 340.;
+        preferences.language = Some(LanguageCode::Italian);
+    });
+    stage.window(|_, cx| {
+        let language = Preferences::get(cx).language();
+        gittree_app::i18n::set_language(language, cx);
+    });
+    stage.shot("narrow-it");
 }
 
 fn dialogs() {
