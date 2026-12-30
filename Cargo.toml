@@ -31,7 +31,90 @@ debug = "line-tables-only"
 opt-level = 1
 debug = false
 
+# Compact, except for what draws and for what works through long texts: there
+# `opt-level = 3` is felt while scrolling (docs/PERFORMANCE.md).
 [profile.release]
-lto = "thin"
+opt-level = "s"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+# The window and its drawing.
+[profile.release.package.gpui]
+opt-level = 3
+[profile.release.package.gpui_platform]
+opt-level = 3
+[profile.release.package.gpui_platform_linux]
+opt-level = 3
+[profile.release.package.gpui_platform_apple]
+opt-level = 3
+[profile.release.package.gpui_platform_macos]
+opt-level = 3
+[profile.release.package.gpui_platform_windows]
+opt-level = 3
+[profile.release.package.gpui_renderer_wgpu]
+opt-level = 3
+[profile.release.package.gpui_renderer_d3d11]
+opt-level = 3
+[profile.release.package.gpui_refineable]
+opt-level = 3
+[profile.release.package.gpui_scheduler]
+opt-level = 3
+[profile.release.package.gpui_shared_string]
+opt-level = 3
+[profile.release.package.gpui_sum_tree]
+opt-level = 3
+[profile.release.package.gpui_util]
+opt-level = 3
+[profile.release.package.taffy]
+opt-level = 3
+[profile.release.package.wgpu]
+opt-level = 3
+[profile.release.package.wgpu-core]
+opt-level = 3
+[profile.release.package.wgpu-hal]
+opt-level = 3
+[profile.release.package.wgpu-types]
+opt-level = 3
+
+# Text and pictures.
+[profile.release.package.cosmic-text]
+opt-level = 3
+[profile.release.package.font-types]
+opt-level = 3
+[profile.release.package.harfrust]
+opt-level = 3
+[profile.release.package.read-fonts]
+opt-level = 3
+[profile.release.package.resvg]
+opt-level = 3
+[profile.release.package.skrifa]
+opt-level = 3
+[profile.release.package.swash]
+opt-level = 3
+[profile.release.package.tiny-skia]
+opt-level = 3
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+[profile.release.package.zeno]
+opt-level = 3
+
+# What everything uses.
+[profile.release.package.hashbrown]
+opt-level = 3
+[profile.release.package.memchr]
+opt-level = 3
+[profile.release.package.smallvec]
+opt-level = 3
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+# History, diffs and terminals.
+[profile.release.package.alacritty_terminal]
+opt-level = 3
+[profile.release.package.gittree-app]
+opt-level = 3
+[profile.release.package.gittree-core]
+opt-level = 3
+[profile.release.package.vte]
+opt-level = 3
