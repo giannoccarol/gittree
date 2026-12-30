@@ -20,7 +20,8 @@ jobs:
   native:
     name: Native program on ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 75
+    # The slowest is macOS, with two programs.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
