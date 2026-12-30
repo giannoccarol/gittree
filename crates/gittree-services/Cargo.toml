@@ -16,7 +16,7 @@ serde_json.workspace = true
 regex.workspace = true
 url.workspace = true
 log = { version = "0.4", features = ["std"] }
-jiff = "0.2"
+jiff = "1.1"
 dunce = "1"
 ureq = "3"
 base64 = "0.23"
@@ -24,13 +24,13 @@ percent-encoding = "2"
 portable-pty = "0.9"
 alacritty_terminal = "0.26"
 anyhow = "1"
-getrandom = "0.3"
+getrandom = "0.4"
 semver = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 interprocess = "2"
 unicode-normalization = "0.1"
-chacha20poly1305 = "0.10"
+chacha20poly1305 = "0.11"
 
 # The versions that GPUI uses, so that there is only one in the program.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -41,7 +41,7 @@ oo7 = { version = "0.7", default-features = false, features = ["async-std", "nat
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.30", default-features = false, features = ["signal"] }
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 
 [build-dependencies]
 serde_json.workspace = true
