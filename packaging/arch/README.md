@@ -1,13 +1,17 @@
 # Arch Linux packaging for GitTree
 
-Il flusso di release ufficiale (`.github/workflows/release.yml`) genera per Linux:
+Ogni release pubblica già un pacchetto per Arch Linux, `GitTree-<ver>-linux-x64.pacman`,
+che si installa con `sudo pacman -U`. È anche quello che scarica l'aggiornamento
+integrato nel programma.
 
-- `GitTree-<ver>-linux-x86_64.AppImage`
-- `GitTree-<ver>-linux-amd64.deb`
+Questo PKGBUILD (`gittree-bin`) prepara gli stessi file con `makepkg`,
+partendo dal `.deb` ufficiale `GitTree-<ver>-linux-amd64.deb`: programma in
+`/opt/GitTree`, `gittree.desktop` e icone hicolor. Rispetto al `.deb` cambia solo
+`resources/package-type`, che dice all'aggiornamento di usare `pacman`, e manca il
+changelog Debian.
 
-Questo PKGBUILD (`gittree-bin`) **riconfeziona il `.deb` ufficiale** per Arch Linux:
-installa in `/opt/GitTree`, registra `gittree.desktop`, icona hicolor e rende
-setuid `chrome-sandbox` (niente `--no-sandbox`).
+Manca anche lo script d'installazione del pacchetto ufficiale: GitTree si avvia dal
+menu o con `/opt/GitTree/gittree`, senza il comando `gittree` in `/usr/bin`.
 
 ## Build e installazione
 
@@ -22,6 +26,9 @@ oppure, solo build:
 makepkg -f
 ```
 
+Un servizio `org.freedesktop.secrets` (per esempio `gnome-keyring` o KWallet) è
+facoltativo: senza, GitTree dimentica gli account alla chiusura.
+
 ## Disinstallazione
 
 ```bash
@@ -35,12 +42,14 @@ I dati utente restano in `~/.config/gittree` (non vengono toccati).
 1. Leggere la release su `https://github.com/giannoccarol/gittree/releases`
    (o `gh release view v<ver>`).
 2. Aggiornare in `PKGBUILD`:
-   - `pkgver=<ver>`
+   - `pkgver=<ver>` e `pkgrel=1`
    - `sha256sums` con lo sha256 di `GitTree-<ver>-linux-amd64.deb`
+   - `depends`, se è cambiata la sezione `pacman` di `packaging/electron-builder.yml`
 3. Rigenerare `.SRCINFO`:
    ```bash
    makepkg --printsrcinfo > .SRCINFO
    ```
+4. Costruire con `makepkg -f` e confrontare i file con quelli del `.pacman` ufficiale.
 
 ## Pubblicazione AUR (opzionale)
 

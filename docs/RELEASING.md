@@ -171,7 +171,7 @@ Versioni come `1.2.0-beta.1` vengono pubblicate automaticamente come prerelease.
 
 ## Ricetta per Arch Linux
 
-`packaging/arch/PKGBUILD` è fermo alla 0.20.4. Portandolo alla 2.x servono le dipendenze di `packaging/electron-builder.yml` e va tolta la riga su `chrome-sandbox`, che non esiste più.
+`packaging/arch/PKGBUILD` ricostruisce il pacchetto `gittree-bin` dal `.deb` pubblicato. La release non lo aggiorna: versione, hash e `.SRCINFO` si cambiano a mano dopo la pubblicazione, come descritto in `packaging/arch/README.md`. Le dipendenze sono quelle della sezione `pacman` di `packaging/electron-builder.yml`.
 
 ## Verifica post-release
 
