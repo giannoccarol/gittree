@@ -7,6 +7,7 @@ pub mod diagnostics;
 pub mod executables;
 pub mod hosting;
 pub mod http;
+pub mod keyring;
 pub mod logging;
 pub mod pty;
 pub mod registry;

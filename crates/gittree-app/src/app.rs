@@ -1,10 +1,10 @@
 //! Start of the program.
 
 use gittree_services::http::SystemHttpClient;
+use gittree_services::keyring::SystemKeyring;
 use gittree_services::logging::FileLogger;
 use gittree_services::single_instance::{Message, claim};
 use gittree_services::updates::{InstallWatch, UpdateStatus};
-use gittree_services::vault::SystemKeyring;
 use gpui::prelude::*;
 use gpui::{
     App, AsyncApp, Bounds, Font, FontWeight, SharedString, TitlebarOptions, WindowBounds,

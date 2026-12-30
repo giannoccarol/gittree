@@ -21,7 +21,7 @@ gittree-app       window, views, theme, texts
 | Colors, sizes, light and dark theme | `gittree-app/src/theme.rs` |
 | Registered repositories and queue identity | `gittree-services/src/workspace.rs` |
 | Pull requests of GitHub, GitLab and Azure DevOps | `gittree-services/src/hosting/` |
-| Encrypted accounts and drafts | `gittree-services/src/vault.rs` |
+| Encrypted accounts and drafts | `gittree-services/src/vault.rs`, their key in `keyring.rs` |
 | Commit messages and descriptions | `gittree-services/src/ai/` |
 | Agent sessions and terminals | `gittree-services/src/agents/`, `terminal.rs`, `pty.rs` |
 | Updates | `gittree-services/src/updates.rs` |

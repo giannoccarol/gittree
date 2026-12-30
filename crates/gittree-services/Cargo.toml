@@ -31,7 +31,14 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 interprocess = "2"
 unicode-normalization = "0.1"
 chacha20poly1305 = "0.10"
-keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+
+# The versions that GPUI uses, so that there is only one in the program.
+[target.'cfg(target_os = "linux")'.dependencies]
+async-io = "2"
+oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.30", default-features = false, features = ["signal"] }

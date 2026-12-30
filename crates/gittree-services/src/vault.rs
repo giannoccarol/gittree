@@ -23,34 +23,6 @@ pub trait KeyStore: Send + Sync {
     fn store(&self, key: &[u8]) -> Result<()>;
 }
 
-/// Secret Service on Linux, Keychain on macOS, Credential Manager on Windows.
-#[derive(Debug, Default)]
-pub struct SystemKeyring;
-
-impl SystemKeyring {
-    fn entry() -> Result<keyring::Entry> {
-        keyring::Entry::new("GitTree", "vault-key").map_err(keyring_error)
-    }
-}
-
-impl KeyStore for SystemKeyring {
-    fn load(&self) -> Result<Option<Vec<u8>>> {
-        match Self::entry()?.get_secret() {
-            Ok(key) => Ok(Some(key)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(keyring_error(error)),
-        }
-    }
-
-    fn store(&self, key: &[u8]) -> Result<()> {
-        Self::entry()?.set_secret(key).map_err(keyring_error)
-    }
-}
-
-fn keyring_error(error: keyring::Error) -> Error {
-    Error::Io(format!("The system keyring is not available: {error}"))
-}
-
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Secrets {
