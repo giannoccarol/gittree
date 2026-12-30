@@ -91,7 +91,7 @@ impl Repository {
                 .git
                 .run_bounded(&args, COMMIT_DIFF_LIMIT)
                 .context("Failed to get commit detail")?;
-            parse_commit_detail(&output)
+            parse_commit_detail(output)
                 .ok_or_else(|| Error::rejected(format!("Unexpected output for commit {hash}")))
         })
     }
@@ -226,9 +226,9 @@ impl Repository {
     }
 }
 
-fn parse_commit_detail(output: &BoundedText) -> Option<CommitDetail> {
+fn parse_commit_detail(output: BoundedText) -> Option<CommitDetail> {
     let mut fields = output.text.splitn(8, '\0');
-    Some(CommitDetail {
+    let mut detail = CommitDetail {
         hash: fields.next().filter(|hash| !hash.is_empty())?.to_owned(),
         parents: fields
             .next()?
@@ -241,10 +241,16 @@ fn parse_commit_detail(output: &BoundedText) -> Option<CommitDetail> {
         subject: fields.next()?.to_owned(),
         body: fields.next()?.trim().to_owned(),
         diff: BoundedText {
-            text: fields.next()?.trim_start_matches('\n').to_owned(),
+            text: Arc::default(),
             truncated: output.truncated,
         },
-    })
+    };
+    let diff = fields.next()?.trim_start_matches('\n').len();
+    // The diff stays where it is, without a second copy of it.
+    let mut text = Arc::unwrap_or_clone(output.text);
+    text.drain(..text.len() - diff);
+    detail.diff.text = Arc::new(text);
+    Some(detail)
 }
 
 fn parse_name_status(raw: &str) -> Vec<FileChange> {

@@ -830,7 +830,7 @@ fn diff_file(file: &PullRequestFile) -> Option<DiffFile> {
         true => patch.clone(),
         false => format!("diff --git a/file b/file\n--- a/file\n+++ b/file\n{patch}\n"),
     };
-    let mut shown = parse_patch(&patch).into_iter().next()?;
+    let mut shown = parse_patch(patch.into()).into_iter().next()?;
     shown.path = file.path.clone();
     shown.old_path = file.old_path.clone();
     shown.state = match file.status {

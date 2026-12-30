@@ -18,7 +18,7 @@ use super::pull_request::PullRequestView;
 use super::shell::Shell;
 use super::sidebar::ref_badge;
 use crate::assets::icon;
-use crate::diff::DiffFile;
+use crate::diff::{DiffFile, parse_patch};
 use crate::format::{error_text, file_name, long_date_time, short_hash};
 use crate::i18n::t;
 use crate::preferences::{InspectorState, Preferences};
@@ -32,12 +32,22 @@ use crate::ui::{
 };
 use crate::work::Work;
 
+/// What there is to see of a changed file.
+enum WorkingFile {
+    Text(DiffFile),
+    Binary,
+    NoText,
+    MatchesIndex,
+}
+
 pub struct Inspector {
     session: Entity<Session>,
     history: Entity<History>,
     diff: Entity<DiffView>,
     target: Target,
     commit: Option<CommitDetail>,
+    /// How many lines are shown of a diff that is too long.
+    cut: Option<usize>,
     pull_request: Option<Entity<PullRequestView>>,
     expanded_body: bool,
     /// The file that was chosen in the list.
@@ -111,6 +121,7 @@ impl Inspector {
             diff,
             target: Target::Nothing,
             commit: None,
+            cut: None,
             pull_request: None,
             expanded_body: false,
             file: None,
@@ -157,6 +168,7 @@ impl Inspector {
         self.pull_request = None;
         if !same {
             self.commit = None;
+            self.cut = None;
             self.expanded_body = false;
             self.file = None;
         }
@@ -198,22 +210,32 @@ impl Inspector {
             }
             Target::Commit(hash) => cx.work(
                 window,
-                move || repository.commit_detail(&hash),
-                move |this, detail, _, cx| {
+                move || {
+                    let detail = repository.commit_detail(&hash)?;
+                    let files = parse_patch(detail.diff.text.clone());
+                    let cut = detail.diff.truncated;
+                    let cut = cut.then(|| detail.diff.text.lines().count());
+                    Ok::<_, gittree_core::Error>((detail, files, cut))
+                },
+                move |this, read, _, cx| {
                     if this.request != request {
                         return;
                     }
-                    let error = detail.as_ref().err().map(error_text);
-                    this.diff.update(cx, |diff, cx| match &detail {
-                        Ok(detail) => {
-                            diff.show_patch(&detail.diff.text, cx);
-                            diff.arrive(cx);
+                    match read {
+                        Ok((detail, files, cut)) => {
+                            this.diff.update(cx, |diff, cx| {
+                                diff.show_files(files, cx);
+                                diff.arrive(cx);
+                            });
+                            (this.commit, this.cut) = (Some(detail), cut);
                         }
-                        Err(_) => {
-                            diff.show_message("warning", error.unwrap_or_default().into(), cx)
+                        Err(error) => {
+                            this.diff.update(cx, |diff, cx| {
+                                diff.show_message("warning", error_text(&error).into(), cx);
+                            });
+                            (this.commit, this.cut) = (None, None);
                         }
-                    });
-                    this.commit = detail.ok();
+                    }
                     this.shown += 1;
                     this.files_entrance.start(cx);
                     cx.notify();
@@ -223,22 +245,32 @@ impl Inspector {
                 let side = if staged { Side::Staged } else { Side::Unstaged };
                 cx.work(
                     window,
-                    move || repository.working_diff(&path, side),
-                    move |this, patch, _, cx| {
+                    move || {
+                        let diff = repository.working_diff(&path, side)?;
+                        Ok::<_, gittree_core::Error>(match diff {
+                            WorkingFileDiff::Patch(patch) if patch.binary => WorkingFile::Binary,
+                            WorkingFileDiff::Patch(patch) if patch.hunks.is_empty() => {
+                                WorkingFile::NoText
+                            }
+                            WorkingFileDiff::Patch(patch) => {
+                                WorkingFile::Text(DiffFile::of_patch(&patch))
+                            }
+                            WorkingFileDiff::MatchesIndex => WorkingFile::MatchesIndex,
+                        })
+                    },
+                    move |this, read, _, cx| {
                         if this.request != request {
                             return;
                         }
-                        this.diff.update(cx, |diff, cx| match patch {
-                            Ok(WorkingFileDiff::Patch(patch)) if patch.binary => {
+                        this.diff.update(cx, |diff, cx| match read {
+                            Ok(WorkingFile::Binary) => {
                                 diff.show_message("file-lock", t("changes.binaryWholeFile"), cx);
                             }
-                            Ok(WorkingFileDiff::Patch(patch)) if patch.hunks.is_empty() => {
+                            Ok(WorkingFile::NoText) => {
                                 diff.show_message("file-dashed", t("changes.noTextDiff"), cx);
                             }
-                            Ok(WorkingFileDiff::Patch(patch)) => {
-                                diff.show_files(vec![DiffFile::of_patch(&patch)], cx);
-                            }
-                            Ok(WorkingFileDiff::MatchesIndex) => {
+                            Ok(WorkingFile::Text(file)) => diff.show_files(vec![file], cx),
+                            Ok(WorkingFile::MatchesIndex) => {
                                 diff.show_message("check-circle", t("changes.noUnstagedDiff"), cx);
                             }
                             Err(error) => {
@@ -927,9 +959,8 @@ impl Render for Inspector {
                 point(px(0.), px(6.)),
                 div().size_full().child(self.diff.clone()),
             ));
-        let cut = self.commit.as_ref().filter(|it| it.diff.truncated);
-        let cut = cut.map(|commit| {
-            let shown = commit.diff.text.lines().count();
+        let cut = self.cut.filter(|_| self.commit.is_some());
+        let cut = cut.map(|shown| {
             div()
                 .flex_none()
                 .px(px(14.))

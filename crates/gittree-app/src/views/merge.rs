@@ -15,6 +15,7 @@ use super::compare::appearing;
 use super::diff_view::DiffView;
 use super::shell::RestoreInspector;
 use crate::assets::icon;
+use crate::diff::{DiffFile, parse_patch};
 use crate::format::{day, short_hash};
 use crate::i18n::t;
 use crate::preferences::WorkspaceMode;
@@ -32,6 +33,9 @@ const SHOWN_COMMITS: usize = 40;
 
 struct Loaded {
     comparison: BranchComparison,
+    /// How many lines are shown of a diff that is too long.
+    cut: Option<usize>,
+    files: Vec<DiffFile>,
     preview: MergePreview,
     status: Status,
 }
@@ -114,8 +118,12 @@ impl Merge {
         self.refreshing = again;
         cx.notify();
         let job = move || -> gittree_core::Result<Loaded> {
+            let comparison = repository.compare_branches(&target, &source, SHOWN_COMMITS)?;
+            let diff = &comparison.diff;
             Ok(Loaded {
-                comparison: repository.compare_branches(&target, &source, SHOWN_COMMITS)?,
+                cut: diff.truncated.then(|| diff.text.lines().count()),
+                files: parse_patch(diff.text.clone()),
+                comparison,
                 preview: repository.preview_merge(&source)?,
                 status: repository.status()?,
             })
@@ -123,7 +131,8 @@ impl Merge {
         cx.work(window, job, move |this, loaded, window, cx| {
             this.refreshing = false;
             match loaded {
-                Ok(loaded) => {
+                Ok(mut loaded) => {
+                    let files = std::mem::take(&mut loaded.files);
                     this.diff.update(cx, |diff, cx| {
                         match loaded.comparison.diff.text.is_empty() {
                             true => {
@@ -133,7 +142,7 @@ impl Merge {
                                     cx,
                                 );
                             }
-                            false => diff.show_patch(&loaded.comparison.diff.text, cx),
+                            false => diff.show_files(files, cx),
                         }
                     });
                     this.loaded = Some(loaded);
@@ -648,8 +657,7 @@ impl Merge {
                     .flex_1()
                     .min_h_0()
                     .child(div().flex_1().min_h_0().child(self.diff.clone()))
-                    .when(loaded.comparison.diff.truncated, |this| {
-                        let shown = loaded.comparison.diff.text.lines().count();
+                    .when_some(loaded.cut, |this, shown| {
                         let text = tr!("mergeWorkspace.diffPreviewTruncated", shown = shown);
                         this.child(overflow_note(text, cx))
                     }),

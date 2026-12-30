@@ -10,11 +10,10 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 use std::collections::HashSet;
 use std::ops::Range;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::assets::icon;
-use crate::diff::{DiffFile, DiffRow, FileState, RowKind, SplitRow, parse_patch, split_rows};
+use crate::diff::{DiffFile, DiffRow, FileState, RowKind, SplitRow, split_rows};
 use crate::i18n::t;
 use crate::preferences::Preferences;
 use crate::theme::{ActivePalette, RADIUS, RADIUS_SMALL, mono};
@@ -51,8 +50,8 @@ enum Content {
 
 enum Line {
     File(usize),
-    Row(usize, Arc<DiffRow>, Option<usize>),
-    Split(usize, SplitRow),
+    Row(u32, u32, Option<u32>),
+    Split(u32, SplitRow),
     /// End of a file card.
     End,
 }
@@ -116,8 +115,9 @@ impl DiffView {
 
     pub fn show_message(&mut self, icon: &'static str, text: SharedString, cx: &mut Context<Self>) {
         self.content = Content::Message(icon, text);
-        self.files.clear();
-        self.lines.clear();
+        // Not `clear`: the room of a long diff would stay taken.
+        self.files = Vec::new();
+        self.lines = Vec::new();
         self.state.reset(0);
         cx.notify();
     }
@@ -125,10 +125,6 @@ impl DiffView {
     pub fn show_loading(&mut self, cx: &mut Context<Self>) {
         self.content = Content::Loading;
         cx.notify();
-    }
-
-    pub fn show_patch(&mut self, patch: &str, cx: &mut Context<Self>) {
-        self.show_files(parse_patch(patch), cx);
     }
 
     pub fn show_files(&mut self, files: Vec<DiffFile>, cx: &mut Context<Self>) {
@@ -193,28 +189,29 @@ impl DiffView {
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        self.lines.clear();
-        for (index, file) in self.files.iter().enumerate() {
+        let open = self.files.iter().enumerate();
+        let open = open.filter(|(index, _)| !self.closed.contains(index));
+        let rows: usize = open.map(|(_, file)| file.rows.len()).sum();
+        // The room of the diff before is given back.
+        self.lines = Vec::with_capacity(rows + self.files.len() * 2);
+        for (index, file) in (0..).zip(&self.files) {
             if self.headers {
-                self.lines.push(Line::File(index));
+                self.lines.push(Line::File(index as usize));
             }
-            if self.closed.contains(&index) {
+            if self.closed.contains(&(index as usize)) {
                 self.lines.push(Line::End);
                 continue;
             }
             if self.split {
-                self.lines.extend(
-                    split_rows(&file.rows)
-                        .into_iter()
-                        .map(|row| Line::Split(index, row)),
-                );
+                let rows = split_rows(&file.rows).into_iter();
+                self.lines.extend(rows.map(|row| Line::Split(index, row)));
             } else {
                 let mut hunk = 0;
-                for row in &file.rows {
+                for (place, row) in (0..).zip(&file.rows) {
                     let is_hunk = row.kind == RowKind::Hunk;
                     self.lines
-                        .push(Line::Row(index, row.clone(), is_hunk.then_some(hunk)));
-                    hunk += usize::from(is_hunk);
+                        .push(Line::Row(index, place, is_hunk.then_some(hunk)));
+                    hunk += u32::from(is_hunk);
                 }
             }
             if self.headers {
@@ -289,6 +286,10 @@ impl DiffView {
         }
     }
 
+    fn row(&self, file: u32, row: u32) -> &DiffRow {
+        &self.files[file as usize].rows[row as usize]
+    }
+
     fn line(&mut self, index: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (side, top, bottom) = self.margins();
         let last = index + 1 == self.lines.len();
@@ -298,31 +299,37 @@ impl DiffView {
         let element = match self.lines.get(index) {
             Some(Line::File(_) | Line::End) if self.bare => return div().into_any_element(),
             Some(Line::File(file)) => self.file_header(*file, cx),
-            Some(Line::Row(file, row, hunk)) => {
+            Some(&Line::Row(file, row, hunk)) => {
+                let (row, file) = (self.row(file, row), file as usize);
                 let element = match row.kind {
-                    RowKind::Hunk => self.hunk(index, *file, row, *hunk, cx),
-                    RowKind::Binary => self.note(index, *file, &t("details.binaryFile"), cx),
-                    RowKind::Note => self.note(index, *file, &row.text, cx),
-                    _ => self.unified(index, *file, row, ends, cx),
+                    RowKind::Hunk => self.hunk(index, file, row, hunk, cx),
+                    RowKind::Binary => self.note(index, file, &t("details.binaryFile"), cx),
+                    RowKind::Note => self.note(index, file, &self.files[file].shown(row), cx),
+                    _ => self.unified(index, file, row, ends, cx),
                 };
                 let part = last || matches!(next, Some(Line::Row(_, _, Some(_))));
-                self.in_card(*file, element, ends, part, cx)
+                self.in_card(file, element, ends, part, cx)
             }
-            Some(Line::Split(file, row)) => {
+            Some(&Line::Split(place, row)) => {
+                let file = place as usize;
+                let side = |row: Option<u32>| row.map(|row| self.row(place, row));
                 let element = match row {
-                    SplitRow::Full(row) => match row.kind {
-                        RowKind::Hunk => self.hunk(index, *file, row, None, cx),
-                        RowKind::Binary => self.note(index, *file, &t("details.binaryFile"), cx),
-                        _ => self.note(index, *file, &row.text, cx),
-                    },
+                    SplitRow::Full(row) => {
+                        let row = self.row(place, row);
+                        match row.kind {
+                            RowKind::Hunk => self.hunk(index, file, row, None, cx),
+                            RowKind::Binary => self.note(index, file, &t("details.binaryFile"), cx),
+                            _ => self.note(index, file, &self.files[file].shown(row), cx),
+                        }
+                    }
                     SplitRow::Pair(left, right) => h_flex()
                         .items_stretch()
                         .w_full()
-                        .child(self.half(index, *file, left.as_ref(), true, ends, cx))
-                        .child(self.half(index, *file, right.as_ref(), false, ends, cx))
+                        .child(self.half(index, file, side(left), true, ends, cx))
+                        .child(self.half(index, file, side(right), false, ends, cx))
                         .into_any_element(),
                 };
-                self.in_card(*file, element, ends, false, cx)
+                self.in_card(file, element, ends, false, cx)
             }
             Some(Line::End) => {
                 let room = if last { bottom } else { 12. };
@@ -332,8 +339,9 @@ impl DiffView {
         };
         // All the rows of a file come in together, as one card.
         let part = match self.lines.get(index) {
-            Some(Line::File(file) | Line::Row(file, ..) | Line::Split(file, _)) => {
-                self.entrance.part(*file, cx)
+            Some(Line::File(file)) => self.entrance.part(*file, cx),
+            Some(Line::Row(file, ..) | Line::Split(file, _)) => {
+                self.entrance.part(*file as usize, cx)
             }
             _ => 1.,
         };
@@ -491,10 +499,11 @@ impl DiffView {
         index: usize,
         file: usize,
         row: &DiffRow,
-        place: Option<usize>,
+        place: Option<u32>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let p = *cx.palette();
+        let title = self.files[file].shown(row).into_owned();
         if self.headers {
             let (text, line, height) = self.sizes();
             return self
@@ -511,12 +520,12 @@ impl DiffView {
                         .text_size(px(text))
                         .line_height(px(line))
                         .text_color(p.info)
-                        .child(row.text.clone()),
+                        .child(title),
                 )
                 .into_any_element();
         }
         let id = place
-            .and_then(|place| self.files[file].hunks.get(place))
+            .and_then(|place| self.files[file].hunks.get(place as usize))
             .cloned();
         let action = self.hunk_action.clone().zip(id);
         h_flex()
@@ -533,7 +542,7 @@ impl DiffView {
                     .font_family(mono(cx))
                     .text_size(px(11.))
                     .text_color(p.text_secondary)
-                    .child(row.text.clone()),
+                    .child(title),
             )
             .when_some(action, |this, (label, id)| {
                 this.child(
@@ -616,7 +625,7 @@ impl DiffView {
         &self,
         index: usize,
         file: usize,
-        row: &Arc<DiffRow>,
+        row: &DiffRow,
         ends: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -631,7 +640,7 @@ impl DiffView {
             .bg(line_colors(row.kind, cx).0)
             .child(self.number((index, file), row.old, true, cx))
             .child(self.number((index, file), row.new, false, cx).mr(px(8.)))
-            .child(self.code_line(row, cx));
+            .child(self.code_line(file, row, cx));
         self.with_actions(line, index, file, row, row.new.is_none(), cx)
     }
 
@@ -639,7 +648,7 @@ impl DiffView {
         &self,
         index: usize,
         file: usize,
-        row: Option<&Arc<DiffRow>>,
+        row: Option<&DiffRow>,
         old: bool,
         ends: bool,
         cx: &Context<Self>,
@@ -663,7 +672,7 @@ impl DiffView {
             Some(row) => {
                 let line = line
                     .bg(line_colors(row.kind, cx).0)
-                    .child(self.code_line(row, cx));
+                    .child(self.code_line(file, row, cx));
                 self.with_actions(line, index, file, row, old, cx)
             }
             None => line.into_any_element(),
@@ -676,11 +685,11 @@ impl DiffView {
         line: gpui::Stateful<gpui::Div>,
         index: usize,
         file: usize,
-        row: &Arc<DiffRow>,
+        row: &DiffRow,
         old: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let text = row.tabs.as_ref().unwrap_or(&row.text).clone();
+        let text: SharedString = self.files[file].text(row).to_owned().into();
         let number = if old { row.old } else { row.new };
         let line = line.when(self.comments && number.is_some(), |this| {
             let path = self.files[file].path.clone();
@@ -710,13 +719,13 @@ impl DiffView {
                 "copy",
                 t("details.copyLine"),
                 None,
-                move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
+                move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())),
             ))
         })
         .into_any_element()
     }
 
-    fn code_line(&self, row: &DiffRow, cx: &App) -> impl IntoElement + use<> {
+    fn code_line(&self, file: usize, row: &DiffRow, cx: &App) -> impl IntoElement + use<> {
         let (_, color, word) = line_colors(row.kind, cx);
         let (size, line, _) = self.sizes();
         let sign = match row.kind {
@@ -731,7 +740,7 @@ impl DiffView {
             .changed
             .clone()
             .filter(|_| Preferences::get(cx).word_diff);
-        let text = StyledText::new(row.text.clone());
+        let text = StyledText::new(self.files[file].shown(row).into_owned());
         let layout = text.layout().clone();
         h_flex()
             .flex_1()
@@ -754,7 +763,10 @@ impl DiffView {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .children(marks.map(|range| changed_words(layout, range, size, word)))
+                    .children(marks.map(|range| {
+                        let range = range.start as usize..range.end as usize;
+                        changed_words(layout, range, size, word)
+                    }))
                     .child(text),
             )
     }
@@ -762,7 +774,7 @@ impl DiffView {
     /// The hunk at the top of the view, with its button.
     fn pinned_hunk(&self, top: ListOffset, cx: &Context<Self>) -> Option<AnyElement> {
         let hunk = |line: &Line| match line {
-            Line::Row(file, row, Some(place)) => Some((*file, row.clone(), *place)),
+            Line::Row(file, row, Some(place)) => Some((*file, *row, *place)),
             _ => None,
         };
         let shown = self.lines.get(..=top.item_ix)?;
@@ -779,7 +791,13 @@ impl DiffView {
             .left(px(side))
             .right(px(side))
             .occlude()
-            .child(self.hunk(top.item_ix, file, &row, Some(place), cx));
+            .child(self.hunk(
+                top.item_ix,
+                file as usize,
+                self.row(file, row),
+                Some(place),
+                cx,
+            ));
         Some(header.into_any_element())
     }
 
@@ -795,7 +813,7 @@ impl DiffView {
         let (side, room, _) = self.margins();
         let over = if top.item_ix == 0 { room } else { 0. };
         let file = match self.lines.get(top.item_ix)? {
-            Line::Row(file, ..) | Line::Split(file, _) => *file,
+            Line::Row(file, ..) | Line::Split(file, _) => *file as usize,
             Line::File(file) if top.offset_in_item > px(over) => *file,
             _ => return None,
         };

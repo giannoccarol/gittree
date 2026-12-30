@@ -3,6 +3,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,9 +28,10 @@ pub struct RawOutput {
 }
 
 /// Text cut at the last complete line when it exceeded the requested size.
+/// It can be very long, so who shows it shares it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundedText {
-    pub text: String,
+    pub text: Arc<String>,
     pub truncated: bool,
 }
 
@@ -122,7 +124,7 @@ impl GitRunner {
         let output = self.execute(args, options)?;
         if !output.truncated {
             return Ok(BoundedText {
-                text: into_text(args, output)?,
+                text: Arc::new(into_text(args, output)?),
                 truncated: false,
             });
         }
@@ -133,7 +135,7 @@ impl GitRunner {
             .map_or(0, |at| at + 1);
         let text = String::from_utf8_lossy(&output.stdout[..end]).into_owned();
         Ok(BoundedText {
-            text,
+            text: Arc::new(text),
             truncated: true,
         })
     }

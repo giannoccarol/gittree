@@ -1,6 +1,7 @@
 //! A patch prepared for the diff view.
 
 use gittree_core::git::patch::{FilePatch, LineKind};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -15,17 +16,17 @@ pub enum RowKind {
     Binary,
 }
 
+/// A diff can have hundreds of thousands of rows, so each one only says where
+/// its text is.
 #[derive(Debug, Clone)]
 pub struct DiffRow {
     pub kind: RowKind,
-    /// Without the leading `+`, `-` or space.
-    pub text: String,
-    /// The line as it is in the file, if it has tabs.
-    pub tabs: Option<String>,
+    /// Its place in the text of the file, without the leading `+`, `-` or space.
+    text: Range<u32>,
     pub old: Option<u32>,
     pub new: Option<u32>,
-    /// Bytes that differ from the line on the other side.
-    pub changed: Option<Range<usize>>,
+    /// Bytes of the shown text that differ from the line on the other side.
+    pub changed: Option<Range<u32>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,14 +46,17 @@ pub struct DiffFile {
     pub deletions: usize,
     /// The permissions before and after.
     pub mode_change: Option<(String, String)>,
-    pub rows: Vec<Arc<DiffRow>>,
+    pub rows: Vec<DiffRow>,
+    /// The text of the rows, shared by all the files of a patch.
+    text: Arc<String>,
     /// Identifier of each hunk row, to stage it alone.
     pub hunks: Vec<String>,
 }
 
 impl DiffFile {
-    fn new(path: String) -> Self {
+    fn new(path: String, text: Arc<String>) -> Self {
         Self {
+            text,
             path,
             old_path: None,
             state: FileState::Modified,
@@ -93,8 +97,23 @@ impl DiffFile {
             || name.ends_with(".map")
     }
 
+    /// The line as it is in the file.
+    pub fn text(&self, row: &DiffRow) -> &str {
+        let place = row.text.start as usize..row.text.end as usize;
+        self.text.get(place).unwrap_or_default()
+    }
+
+    /// The line as it is drawn: the text system has no tab stops.
+    pub fn shown(&self, row: &DiffRow) -> Cow<'_, str> {
+        without_tabs(self.text(row))
+    }
+
     pub fn of_patch(patch: &FilePatch) -> Self {
-        let mut file = Self::new(patch.path.clone());
+        let headers = patch.hunks.iter().map(|hunk| hunk.header.len());
+        let lines = patch.hunks.iter().flat_map(|hunk| &hunk.lines);
+        let size = headers.sum::<usize>() + lines.map(|line| line.content.len()).sum::<usize>();
+        let mut text = String::with_capacity(size);
+        let mut file = Self::new(patch.path.clone(), Arc::default());
         if patch.prelude.contains("\nnew file mode ") {
             file.state = FileState::Added;
         } else if patch.prelude.contains("\ndeleted file mode ") {
@@ -105,7 +124,8 @@ impl DiffFile {
                 old: hunk.old_range.as_ref().map_or(0, |range| range.start),
                 new: hunk.new_range.as_ref().map_or(0, |range| range.start),
             };
-            file.push(RowKind::Hunk, &hunk.header, &mut counter);
+            file.push(RowKind::Hunk, &hunk.header, text.len(), &mut counter);
+            text.push_str(&hunk.header);
             file.hunks.push(hunk.id.clone());
             for line in &hunk.lines {
                 let kind = match line.kind {
@@ -114,14 +134,17 @@ impl DiffFile {
                     LineKind::Context => RowKind::Context,
                     LineKind::NoNewline => RowKind::Note,
                 };
-                file.push(kind, &line.content, &mut counter);
+                file.push(kind, &line.content, text.len(), &mut counter);
+                text.push_str(&line.content);
             }
         }
+        file.text = Arc::new(text);
         file.mark_words();
         file
     }
 
-    fn push(&mut self, kind: RowKind, line: &str, counter: &mut Counter) {
+    /// Adds a line that starts at `at` in the text.
+    fn push(&mut self, kind: RowKind, line: &str, at: usize, counter: &mut Counter) {
         let (mut old, mut new) = (None, None);
         if matches!(kind, RowKind::Removed | RowKind::Context) {
             old = Some(counter.old);
@@ -136,21 +159,18 @@ impl DiffFile {
             RowKind::Removed => self.deletions += 1,
             _ => {}
         }
-        let text = match kind {
-            RowKind::Added | RowKind::Removed | RowKind::Context => line.get(1..).unwrap_or(""),
-            _ => line,
+        let sign = match kind {
+            RowKind::Added | RowKind::Removed | RowKind::Context => line.len().min(1),
+            _ => 0,
         };
-        // The text system has no tab stops.
-        let line = text.trim_end_matches('\r');
-        let text = line.replace('\t', "    ");
-        self.rows.push(Arc::new(DiffRow {
+        let end = line.trim_end_matches('\r').len().max(sign);
+        self.rows.push(DiffRow {
             kind,
-            tabs: line.contains('\t').then(|| line.to_owned()),
-            text,
+            text: small(at + sign)..small(at + end),
             old,
             new,
             changed: None,
-        }));
+        });
     }
 
     /// Marks what changed inside lines that replace each other.
@@ -167,13 +187,28 @@ impl DiffFile {
             let added = run(RowKind::Added, index + removed);
             for offset in 0..removed.min(added) {
                 let (left, right) = (index + offset, index + removed + offset);
-                let (a, b) = changed_ranges(&self.rows[left].text, &self.rows[right].text);
-                Arc::make_mut(&mut self.rows[left]).changed = a;
-                Arc::make_mut(&mut self.rows[right]).changed = b;
+                let (old, new) = (&self.rows[left], &self.rows[right]);
+                let (a, b) = changed_ranges(&self.shown(old), &self.shown(new));
+                let short = |range: Range<usize>| small(range.start)..small(range.end);
+                self.rows[left].changed = a.map(short);
+                self.rows[right].changed = b.map(short);
             }
             index += (removed + added).max(1);
         }
     }
+}
+
+fn without_tabs(line: &str) -> Cow<'_, str> {
+    if line.contains('\t') {
+        line.replace('\t', "    ").into()
+    } else {
+        line.into()
+    }
+}
+
+/// Git is stopped long before a diff reaches 4 GB.
+fn small(place: usize) -> u32 {
+    u32::try_from(place).unwrap_or(u32::MAX)
 }
 
 struct Counter {
@@ -210,13 +245,18 @@ fn changed_ranges(left: &str, right: &str) -> (Option<Range<usize>>, Option<Rang
 }
 
 /// Splits the output of `git diff` into files.
-pub fn parse_patch(patch: &str) -> Vec<DiffFile> {
+pub fn parse_patch(patch: Arc<String>) -> Vec<DiffFile> {
     let mut files: Vec<DiffFile> = Vec::new();
     let mut counter = Counter { old: 0, new: 0 };
     // Lines still expected in the hunk, so that a removed line `-- a` is not
     // taken for a header.
     let (mut old_left, mut new_left) = (0_u32, 0_u32);
-    for line in patch.lines() {
+    let mut next = 0;
+    for line in patch.split_inclusive('\n') {
+        let at = next;
+        next += line.len();
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
         if old_left > 0 || new_left > 0 {
             let Some(file) = files.last_mut() else {
                 continue;
@@ -233,18 +273,18 @@ pub fn parse_patch(patch: &str) -> Vec<DiffFile> {
             if matches!(kind, RowKind::Added | RowKind::Context) {
                 new_left = new_left.saturating_sub(1);
             }
-            file.push(kind, line, &mut counter);
+            file.push(kind, line, at, &mut counter);
         } else if let Some(paths) = line.strip_prefix("diff --git ") {
-            files.push(DiffFile::new(path_of_header(paths)));
+            files.push(DiffFile::new(path_of_header(paths), patch.clone()));
         } else if let Some(file) = files.last_mut() {
             if line.starts_with("@@") {
                 if let Some((old, new)) = hunk_ranges(line) {
                     (counter.old, old_left) = old;
                     (counter.new, new_left) = new;
                 }
-                file.push(RowKind::Hunk, line, &mut counter);
+                file.push(RowKind::Hunk, line, at, &mut counter);
             } else if line.starts_with('\\') {
-                file.push(RowKind::Note, line, &mut counter);
+                file.push(RowKind::Note, line, at, &mut counter);
             } else if line.starts_with("new file mode ") {
                 file.state = FileState::Added;
             } else if line.starts_with("deleted file mode ") {
@@ -265,11 +305,14 @@ pub fn parse_patch(patch: &str) -> Vec<DiffFile> {
                     *new = mode.to_owned();
                 }
             } else if line.starts_with("Binary files ") || line == "GIT binary patch" {
-                file.push(RowKind::Binary, "", &mut counter);
+                file.push(RowKind::Binary, "", at, &mut counter);
             }
         }
     }
-    files.iter_mut().for_each(DiffFile::mark_words);
+    for file in &mut files {
+        file.rows.shrink_to_fit();
+        file.mark_words();
+    }
     files
 }
 
@@ -327,40 +370,35 @@ fn unquote(name: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// A line of the side by side view.
-#[derive(Debug, Clone)]
+/// A line of the side by side view, with the places of its rows in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SplitRow {
-    Full(Arc<DiffRow>),
-    Pair(Option<Arc<DiffRow>>, Option<Arc<DiffRow>>),
+    Full(u32),
+    Pair(Option<u32>, Option<u32>),
 }
 
 /// Puts removed and added lines next to each other.
-pub fn split_rows(rows: &[Arc<DiffRow>]) -> Vec<SplitRow> {
+pub fn split_rows(rows: &[DiffRow]) -> Vec<SplitRow> {
     let mut result = Vec::with_capacity(rows.len());
     let mut index = 0;
     while let Some(row) = rows.get(index) {
+        let place = small(index);
         match row.kind {
-            RowKind::Context => result.push(SplitRow::Pair(Some(row.clone()), Some(row.clone()))),
+            RowKind::Context => result.push(SplitRow::Pair(Some(place), Some(place))),
             RowKind::Removed | RowKind::Added => {
                 let run = |kind: RowKind, start: usize| {
-                    let length = rows[start..]
-                        .iter()
-                        .take_while(|row| row.kind == kind)
-                        .count();
-                    &rows[start..start + length]
+                    let same = rows[start..].iter().take_while(|row| row.kind == kind);
+                    small(start)..small(start + same.count())
                 };
-                let removed = run(RowKind::Removed, index);
-                let added = run(RowKind::Added, index + removed.len());
-                for line in 0..removed.len().max(added.len()) {
-                    result.push(SplitRow::Pair(
-                        removed.get(line).cloned(),
-                        added.get(line).cloned(),
-                    ));
-                }
+                let mut removed = run(RowKind::Removed, index);
+                let mut added = run(RowKind::Added, index + removed.len());
                 index += removed.len() + added.len();
+                for _ in 0..removed.len().max(added.len()) {
+                    result.push(SplitRow::Pair(removed.next(), added.next()));
+                }
                 continue;
             }
-            _ => result.push(SplitRow::Full(row.clone())),
+            _ => result.push(SplitRow::Full(place)),
         }
         index += 1;
     }
@@ -375,7 +413,7 @@ mod tests {
 
     #[test]
     fn files_and_line_numbers() {
-        let files = parse_patch(PATCH);
+        let files = parse_patch(PATCH.to_owned().into());
         let paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, ["src/a.rs", "new name.txt", "logo.png", "caffè.txt"]);
         let first = &files[0];
@@ -384,7 +422,7 @@ mod tests {
         assert_eq!(numbers[1], (Some(1), Some(1)));
         assert_eq!(numbers[3], (Some(3), None));
         assert_eq!(numbers[6], (Some(4), Some(4)));
-        assert_eq!(first.rows[3].text, "-- gone");
+        assert_eq!(first.text(&first.rows[3]), "-- gone");
         assert_eq!(first.rows[2].changed, Some(4..5));
         assert_eq!(files[1].old_path.as_deref(), Some("old name.txt"));
         assert_eq!(files[2].rows[0].kind, RowKind::Binary);
@@ -396,13 +434,36 @@ mod tests {
 
     #[test]
     fn split_view_pairs_the_changes() {
-        let files = parse_patch(PATCH);
+        let files = parse_patch(PATCH.to_owned().into());
         let rows = split_rows(&files[0].rows);
         assert_eq!(rows.len(), 5);
-        assert!(matches!(&rows[0], SplitRow::Full(row) if row.kind == RowKind::Hunk));
-        assert!(
-            matches!(&rows[3], SplitRow::Pair(Some(a), Some(b)) if a.text == "-- gone" && b.text == "more")
-        );
+        assert_eq!(rows[0], SplitRow::Full(0));
+        let SplitRow::Pair(Some(old), Some(new)) = rows[3] else {
+            panic!("the third change has two sides: {:?}", rows[3]);
+        };
+        let text = |row: u32| files[0].text(&files[0].rows[row as usize]);
+        assert_eq!((text(old), text(new)), ("-- gone", "more"));
+    }
+
+    #[test]
+    fn tabs_are_drawn_as_spaces_but_copied_as_they_are() {
+        let patch =
+            "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-\tone two\r\n+\tone three\r\n";
+        let files = parse_patch(patch.to_owned().into());
+        let (old, new) = (&files[0].rows[1], &files[0].rows[2]);
+        assert_eq!(files[0].text(old), "\tone two");
+        assert_eq!(files[0].shown(old), "    one two");
+        let changed = new.changed.clone().unwrap();
+        let shown = files[0].shown(new);
+        assert_eq!(&shown[changed.start as usize..changed.end as usize], "hree");
+    }
+
+    #[test]
+    fn a_row_is_small_and_its_text_is_not_copied() {
+        assert!(size_of::<DiffRow>() <= 40, "{}", size_of::<DiffRow>());
+        let patch = Arc::new(PATCH.to_owned());
+        let files = parse_patch(patch.clone());
+        assert!(std::ptr::eq(files[0].text.as_str(), patch.as_str()));
     }
 
     #[test]
