@@ -13,6 +13,7 @@ gittree-app       window, views, theme, texts
 | Capability | Owner |
 | --- | --- |
 | Start, windows, shortcuts, single instance | `gittree-app/src/app.rs` |
+| What is read before there is a window | `gittree-app/src/ahead.rs` |
 | Open repository, selection, refreshing, running operations | `gittree-app/src/session.rs` |
 | Long work off the interface thread | `gittree-app/src/work.rs` |
 | Screens and dialogs | `gittree-app/src/views/`, one file per surface |

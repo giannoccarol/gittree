@@ -21,6 +21,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::menus;
 use super::sidebar::ref_badge;
+use crate::ahead::{Ahead, First};
 use crate::assets::icon;
 use crate::format::{date_time, short_hash};
 use crate::graph_layout::{Layout, Row};
@@ -34,7 +35,8 @@ use crate::ui::{
 };
 use crate::work::Work;
 
-const PAGE: usize = 500;
+/// Commits read at a time.
+pub const PAGE: usize = 500;
 /// Commits read at once until a long history reaches the place on screen, and
 /// where that search ends.
 const RELOAD: usize = 1000;
@@ -299,53 +301,57 @@ impl History {
         let first = self.rows.is_empty() || self.from_top;
         let anchor = self.anchor().filter(|_| !first);
         let wanted = anchor.as_ref().map(|anchor| anchor.hash.clone());
-        cx.work(
-            window,
-            {
-                let known = known.clone();
-                move || read_down_to(&repository, known.as_deref(), wanted.as_deref())
-            },
-            move |this, page: Result<GraphPage>, window, cx| {
-                if this.request != request {
-                    return;
-                }
-                this.loading = false;
-                match page {
-                    Ok(page) => {
-                        this.failed = None;
-                        this.from_top = false;
-                        // Nothing moved: keep every row that is loaded.
-                        if known.as_deref() != Some(&page.snapshot) {
-                            this.rows.clear();
-                            this.authors.clear();
-                            this.layout = Layout::default();
-                            this.append(page, cx);
-                            let rows = this.rows.iter().map(|row| &row.commit.hash);
-                            let known: HashSet<&String> = rows.collect();
-                            this.selected.retain(|hash| known.contains(hash));
-                            if let Some(anchor) = anchor {
-                                this.return_to(&anchor);
-                            }
+        let ahead = Ahead::page(&repository, cx);
+        let read = {
+            let known = known.clone();
+            move || read_down_to(&repository, known.as_deref(), wanted.as_deref())
+        };
+        let then = move |this: &mut Self,
+                         page: Result<GraphPage>,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            if this.request != request {
+                return;
+            }
+            this.loading = false;
+            match page {
+                Ok(page) => {
+                    this.failed = None;
+                    this.from_top = false;
+                    // Nothing moved: keep every row that is loaded.
+                    if known.as_deref() != Some(&page.snapshot) {
+                        this.rows.clear();
+                        this.authors.clear();
+                        this.layout = Layout::default();
+                        this.append(page, cx);
+                        let rows = this.rows.iter().map(|row| &row.commit.hash);
+                        let known: HashSet<&String> = rows.collect();
+                        this.selected.retain(|hash| known.contains(hash));
+                        if let Some(anchor) = anchor {
+                            this.return_to(&anchor);
                         }
-                        if first {
-                            this.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                        }
-                        if let Some(hash) = select {
-                            this.select(&hash, window, cx);
-                        } else if first && this.current.is_none() {
-                            let newest =
-                                this.visible.first().map(|&row| &this.rows[row].commit.hash);
-                            if let Some(hash) = newest.cloned() {
-                                this.select(&hash, window, cx);
-                            }
-                        }
-                        this.fill(window, cx);
                     }
-                    Err(error) => this.failed = Some(crate::format::error_text(&error).into()),
+                    if first {
+                        this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    }
+                    if let Some(hash) = select {
+                        this.select(&hash, window, cx);
+                    } else if first && this.current.is_none() {
+                        let newest = this.visible.first().map(|&row| &this.rows[row].commit.hash);
+                        if let Some(hash) = newest.cloned() {
+                            this.select(&hash, window, cx);
+                        }
+                    }
+                    this.fill(window, cx);
                 }
-                cx.notify();
-            },
-        );
+                Err(error) => this.failed = Some(crate::format::error_text(&error).into()),
+            }
+            cx.notify();
+        };
+        match ahead {
+            First::Ready(page) => then(self, Ok(page), window, cx),
+            ahead => cx.work(window, move || ahead.or_read(read), then),
+        }
     }
 
     fn load_more(&mut self, window: &mut Window, cx: &mut Context<Self>) {

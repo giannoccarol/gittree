@@ -7,13 +7,14 @@ use gittree_services::updates::{InstallWatch, UpdateStatus};
 use gittree_services::vault::SystemKeyring;
 use gpui::prelude::*;
 use gpui::{
-    App, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle,
-    WindowOptions, point, px, size,
+    App, AsyncApp, Bounds, Font, FontWeight, SharedString, TitlebarOptions, WindowBounds,
+    WindowDecorations, WindowHandle, WindowOptions, point, px, size,
 };
 use gpui_component::{Root, TitleBar};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::ahead::Ahead;
 use crate::assets::{Assets, load_fonts};
 use crate::preferences::Preferences;
 use crate::services::{Folders, ServiceEvent, Services};
@@ -71,6 +72,15 @@ pub fn run() {
         }
     };
 
+    let from_services = sender.clone();
+    let services = Services::new(
+        folders.clone(),
+        SystemKeyring,
+        Arc::new(SystemHttpClient::default()),
+        |kind| kind.program(),
+        move |event| drop(from_services.send_blocking(External::Service(event))),
+    );
+    let ahead = Ahead::start(&services);
     let app = gpui_platform::application().with_assets(Assets);
     let from_system = sender.clone();
     app.on_open_urls(move |links| {
@@ -81,16 +91,13 @@ pub fn run() {
     let from_dock = sender.clone();
     app.on_reopen(move |_| drop(from_dock.send_blocking(External::Reopen)));
     app.run(move |cx: &mut App| {
-        let services = Services::new(
-            folders.clone(),
-            SystemKeyring,
-            Arc::new(SystemHttpClient::default()),
-            |kind| kind.program(),
-            move |event| drop(sender.send_blocking(External::Service(event))),
-        );
         cx.set_global(services);
+        if let Some(ahead) = ahead {
+            cx.set_global(ahead);
+        }
         cx.set_global(Preferences::load(folders.data.join("preferences.json")));
         prepare(cx);
+        warm_fonts(cx);
         cx.on_window_closed(|cx, closed| {
             let main = cx.try_global::<shell::MainWindow>();
             if !main.is_none_or(|main| main.0.window_id() == closed) {
@@ -147,6 +154,42 @@ pub fn run() {
         .detach();
         cx.activate(true);
     });
+}
+
+/// On Linux GPUI compares each weight with every font of the system the first
+/// time it draws it. Another thread can do it while the window is created.
+fn warm_fonts(cx: &App) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let mono = theme::mono(cx);
+    // Those of the first image, in the order in which it draws them.
+    let fonts: [(SharedString, _); 11] = [
+        (theme::FONT.into(), FontWeight::NORMAL),
+        (theme::FONT.into(), FontWeight::MEDIUM),
+        (theme::FONT.into(), FontWeight::SEMIBOLD),
+        (theme::FONT_BUTTON.into(), FontWeight::MEDIUM),
+        (theme::FONT_CAPTION.into(), FontWeight::SEMIBOLD),
+        (theme::FONT_TITLE.into(), FontWeight::SEMIBOLD),
+        (theme::FONT_BUTTON.into(), FontWeight::SEMIBOLD),
+        (mono.clone(), FontWeight::NORMAL),
+        (theme::FONT_BUTTON.into(), FontWeight::NORMAL),
+        (theme::FONT.into(), FontWeight::BOLD),
+        (mono, FontWeight::BOLD),
+    ];
+    let fonts = fonts.map(|(family, weight)| Font {
+        weight,
+        ..gpui::font(family)
+    });
+    let system = cx.text_system().clone();
+    let _ = std::thread::Builder::new()
+        .name("gittree-fonts".to_owned())
+        .spawn(move || {
+            // One at a time: the window may need one in the meantime.
+            for font in &fonts {
+                system.prewarm_fonts(std::slice::from_ref(font));
+            }
+        });
 }
 
 /// Everything the views need from the application.

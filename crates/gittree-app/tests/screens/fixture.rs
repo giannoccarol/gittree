@@ -1,6 +1,7 @@
 //! A repository, a window and the way to photograph it.
 
 use crate::github::GitHub;
+use gittree_app::ahead::Ahead;
 use gittree_app::app;
 use gittree_app::assets::Assets;
 use gittree_app::preferences::Preferences;
@@ -236,6 +237,27 @@ impl Stage {
     pub fn work_now(&mut self) {
         self.cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(20));
+    }
+
+    /// As at the start of the program, when there is no window yet.
+    pub fn read_ahead(&mut self) {
+        let ahead = self.cx.update(|cx| Ahead::start(Services::get(cx)));
+        let ahead = ahead.unwrap();
+        while !ahead.is_ready() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.cx.update(|cx| cx.set_global(ahead));
+    }
+
+    /// Another window, without waiting for anything.
+    pub fn open_again(&mut self) {
+        let window = self
+            .cx
+            .open_window(size(px(1440.), px(900.)), |window, cx| {
+                let shell = Shell::create(window, cx);
+                cx.new(|cx| Root::new(shell, window, cx))
+            });
+        self.window = window.unwrap().into();
     }
 
     /// Starts something with the movements on, and waits for its work.

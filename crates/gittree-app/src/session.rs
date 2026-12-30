@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::ahead::{Ahead, First};
 use crate::format::split_remote;
 use crate::i18n::t;
 use crate::preferences::{Preferences, RepositoryPreferences, WorkspaceMode};
@@ -168,7 +169,7 @@ struct Current(Entity<Session>);
 impl Global for Current {}
 
 /// Everything about a repository that is read after each operation.
-struct Snapshot {
+pub struct Snapshot {
     branches: BranchList,
     status: Status,
     tags: Vec<Tag>,
@@ -178,7 +179,7 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(repository: &Repository) -> Result<Self> {
+    pub fn read(repository: &Repository) -> Result<Self> {
         let branches = repository.branches()?;
         let state = repository.state()?;
         Ok(Self {
@@ -589,7 +590,7 @@ impl Session {
         cx.emit(SessionEvent::History { select });
         // The views hear of the event when this function is over. The history
         // is what everybody looks at, so its turn comes before the rest.
-        cx.defer_in(window, move |_, window, cx| {
+        cx.defer_in(window, move |this, window, cx| {
             let then = move |this: &mut Self,
                              read: Result<Snapshot>,
                              window: &mut Window,
@@ -613,7 +614,13 @@ impl Session {
                 this.read_worktrees(known, window, cx);
                 cx.notify();
             };
-            cx.work(window, move || Snapshot::read(&repository), then);
+            match Ahead::snapshot(&repository, cx) {
+                First::Ready(snapshot) => then(this, Ok(snapshot), window, cx),
+                first => {
+                    let read = move || first.or_read(|| Snapshot::read(&repository));
+                    cx.work(window, read, then);
+                }
+            }
         });
     }
 

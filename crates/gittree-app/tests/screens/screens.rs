@@ -27,11 +27,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-pub const ALL: [(&str, fn()); 21] = [
+pub const ALL: [(&str, fn()); 22] = [
     ("history", history),
     ("changes", changes),
     ("files_by_themselves", files_by_themselves),
     ("narrow", narrow),
+    ("first_image", first_image),
     ("author", author),
     ("dialogs", dialogs),
     ("settings", settings),
@@ -291,6 +292,17 @@ fn narrow() {
         gittree_app::i18n::set_language(language, cx);
     });
     stage.shot("narrow-it");
+}
+
+/// What was read while there was no window is in its first image.
+fn first_image() {
+    let mut stage = Stage::new();
+    stage.read_ahead();
+    let mut loaded = false;
+    stage.open_again();
+    stage.window_now(|_, cx| loaded = Session::global(cx).read(cx).loaded);
+    assert!(loaded, "the window waited for Git");
+    stage.shot("first-image");
 }
 
 fn dialogs() {

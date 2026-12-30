@@ -185,6 +185,11 @@ pub struct Shell {
     held: Option<Edge>,
     /// How many times the panels came back from behind the Inspector.
     restored: usize,
+    /// What the window opened with. It does not fade in, since the window
+    /// already comes in with the movement of the system.
+    first: Option<WorkspaceMode>,
+    /// Whether something else was shown since then.
+    turned: bool,
     maximized: bool,
     banner_hidden: bool,
     /// The view of the open screen, unless it is the workspace.
@@ -258,6 +263,8 @@ impl Shell {
                 session: session.clone(),
                 held: None,
                 restored: 0,
+                first: None,
+                turned: false,
                 maximized: false,
                 banner_hidden: false,
                 page: None,
@@ -691,11 +698,13 @@ impl Shell {
                         }))
                     }),
             )
-            .child(div().flex_1().min_h_0().w_full().child(enter(
-                shown,
-                point(px(0.), px(6.)),
-                div().size_full().child(content),
-            )))
+            .child(div().flex_1().min_h_0().w_full().child(match self.turned {
+                true => {
+                    let content = div().size_full().child(content);
+                    enter(shown, point(px(0.), px(6.)), content).into_any_element()
+                }
+                false => content,
+            }))
             .when(drawer, |this| {
                 this.child(self.handle(Edge::Drawer, window, cx)).child(
                     div()
@@ -1114,12 +1123,14 @@ impl Render for Shell {
         if std::mem::replace(&mut self.maximized, maximized) && !maximized {
             self.restored += 1;
         }
-        let screen = if self.session.read(cx).repository.is_none() {
+        let mode = self.session.read(cx).mode;
+        let open = self.session.read(cx).repository.is_some();
+        self.turned |= !open || *self.first.get_or_insert(mode) != mode;
+        let screen = if !open {
             super::menus::welcome(window, cx)
         } else {
             self.workspace(window, cx)
         };
-        let open = self.session.read(cx).repository.is_some();
         v_flex()
             .key_context(CONTEXT)
             .track_focus(&self.focus)

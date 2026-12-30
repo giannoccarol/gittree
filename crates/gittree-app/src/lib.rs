@@ -1,5 +1,6 @@
 //! GitTree: the native interface over `gittree-services`.
 
+pub mod ahead;
 pub mod app;
 pub mod assets;
 pub mod diff;
