@@ -23,11 +23,12 @@ mod repository;
 mod stash;
 mod submodules;
 mod tags;
+mod watch;
 mod worktrees;
 
 pub use blame::BlameRow;
 pub use branches::{Branch, BranchDeletion, BranchKind, BranchList, FastForward};
-pub use changes::{ChangedFile, Side, WorkingFileDiff, WorkingTree};
+pub use changes::{ChangedFile, RepositoryState, Side, WorkingFileDiff, WorkingTree};
 pub use clone::{clone_repository, validate_clone_url};
 pub use commit::{CommitOptions, Identity, IdentityScope, Signing};
 pub use graph::{GraphCommit, GraphPage, GraphRef, RefKind};
@@ -38,10 +39,11 @@ pub use operations::{
 };
 pub use pull_request::{PullRequestCheckout, PullRequestSource};
 pub use remotes::Remote;
-pub use repository::{Repository, is_repository_root};
+pub use repository::{Position, Repository, is_repository_root};
 pub use stash::StashEntry;
 pub use submodules::{Submodule, SubmoduleState};
 pub use tags::Tag;
+pub use watch::WorkingTreeWatch;
 pub use worktrees::{Worktree, WorktreeRequest, WorktreeStatus};
 
 /// Options that make a diff independent of the user's configuration.

@@ -2,9 +2,10 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::time::UNIX_EPOCH;
 
+use super::operations::OperationState;
 use super::patch::{FilePatch, Hunk, parse_file_patch};
 use super::repository::Repository;
-use super::status::StatusFile;
+use super::status::{NO_LOCKS, STATUS_ARGS, Status, StatusFile, parse_status};
 use super::submodules::Submodule;
 use crate::error::{Error, Result};
 use crate::validate::Symlinks;
@@ -20,6 +21,15 @@ pub struct WorkingTree {
     pub branch: String,
     pub files: Vec<ChangedFile>,
     pub submodules: Vec<Submodule>,
+}
+
+/// How a repository is besides its references and its history.
+#[derive(Debug, Clone)]
+pub struct RepositoryState {
+    pub status: Status,
+    pub operation: Option<OperationState>,
+    /// None while an operation waits, or if the changes cannot be read.
+    pub worktree: Option<WorkingTree>,
 }
 
 impl WorkingTree {
@@ -52,7 +62,39 @@ impl Repository {
     pub fn working_tree(&self) -> Result<WorkingTree> {
         self.exclusive(|| {
             self.assert_no_pending_operation()?;
-            let mut status = self.status()?;
+            self.tree_of(self.status()?)
+        })
+    }
+
+    /// The changes and the status they come from, for a look that nobody asked
+    /// for: it leaves the index alone, so that a command given elsewhere at the
+    /// same moment does not find it locked.
+    pub fn look_at_changes(&self) -> Result<(WorkingTree, Status)> {
+        self.exclusive(|| {
+            self.assert_no_pending_operation()?;
+            let mut args = vec![NO_LOCKS];
+            args.extend(STATUS_ARGS);
+            let status = parse_status(&self.git.run(&args)?);
+            Ok((self.tree_of(status.clone())?, status))
+        })
+    }
+
+    /// Asks for the status once: on a large working tree it is the slow part.
+    pub fn state(&self) -> Result<RepositoryState> {
+        self.exclusive(|| {
+            let operation = self.operation_state()?;
+            let status = self.status()?;
+            let free = operation.is_none();
+            Ok(RepositoryState {
+                worktree: free.then(|| self.tree_of(status.clone()).ok()).flatten(),
+                operation,
+                status,
+            })
+        })
+    }
+
+    fn tree_of(&self, mut status: Status) -> Result<WorkingTree> {
+        self.exclusive(|| {
             let mut hash = Sha256::new();
             let mut add = |part: &str| {
                 hash.update(part.len().to_string());

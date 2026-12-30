@@ -14,9 +14,11 @@ serde.workspace = true
 sha2 = "0.10"
 regex.workspace = true
 url.workspace = true
+# The version GPUI Component uses, so that there is only one in the program.
+notify = "9"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.30", default-features = false, features = ["signal"] }
+nix = { version = "0.30", default-features = false, features = ["fs", "signal"] }
 
 [dev-dependencies]
 tempfile.workspace = true

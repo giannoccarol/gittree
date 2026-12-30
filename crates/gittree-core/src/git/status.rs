@@ -2,6 +2,10 @@
 
 use std::collections::HashSet;
 
+/// For looks that nobody asked for: without it Git may write the index down
+/// again, and a command of the user at the same moment would find it locked.
+pub const NO_LOCKS: &str = "--no-optional-locks";
+
 /// Arguments whose output `parse_status` reads.
 pub const STATUS_ARGS: [&str; 5] = [
     "status",

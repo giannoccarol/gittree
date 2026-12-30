@@ -25,6 +25,7 @@ gittree-app       window, views, theme, texts
 | Agent sessions and terminals | `gittree-services/src/agents/`, `terminal.rs`, `pty.rs` |
 | Updates | `gittree-services/src/updates.rs` |
 | Every Git command | `gittree-core/src/git/`, started in `exec.rs`, ordered in `queue.rs` |
+| Notices about changed files (ADR-0012) | `gittree-core/src/git/watch.rs` |
 | Checks on untrusted input | `gittree-core/src/validate.rs`, `remote_url.rs` |
 | Installers | `packaging/` |
 

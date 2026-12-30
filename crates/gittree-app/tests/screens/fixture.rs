@@ -232,6 +232,12 @@ impl Stage {
         }
     }
 
+    /// Lets what other threads have finished reach the views.
+    pub fn work_now(&mut self) {
+        self.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
     /// Starts something with the movements on, and waits for its work.
     pub fn start_moving(&mut self, action: impl FnOnce(&mut Window, &mut App)) {
         self.cx.update(|cx| cx.set_reduce_motion(false));

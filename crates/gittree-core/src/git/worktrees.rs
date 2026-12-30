@@ -1,7 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use super::repository::Repository;
-use super::status::parse_status;
+use super::status::{Status, parse_status};
 use crate::error::{Error, Result, ResultExt};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,8 +33,23 @@ pub struct WorktreeRequest<'a> {
     pub new_branch_from: Option<&'a str>,
 }
 
+impl From<&Status> for WorktreeStatus {
+    fn from(status: &Status) -> Self {
+        Self {
+            changes: status.files.len(),
+            ahead: status.ahead,
+            behind: status.behind,
+        }
+    }
+}
+
 impl Repository {
     pub fn worktrees(&self) -> Result<Vec<Worktree>> {
+        self.worktrees_knowing(None)
+    }
+
+    /// `known` is the status of this worktree, when it was read a moment ago.
+    pub fn worktrees_knowing(&self, known: Option<&Status>) -> Result<Vec<Worktree>> {
         self.exclusive(|| {
             let list = ["worktree", "list", "--porcelain", "-z"];
             // Git before 2.36 does not know `-z` here.
@@ -45,7 +60,10 @@ impl Repository {
                 .context("Failed to get worktrees")?;
             let mut worktrees = parse_worktrees(&raw);
             for worktree in &mut worktrees {
-                worktree.status = self.worktree_status(&worktree.path);
+                worktree.status = match known {
+                    Some(status) if worktree.path == self.path() => Some(status.into()),
+                    _ => self.worktree_status(&worktree.path),
+                };
             }
             Ok(worktrees)
         })
@@ -60,12 +78,7 @@ impl Repository {
             "--branch",
             "-z",
         ];
-        let status = parse_status(&self.git.run(&args).ok()?);
-        Some(WorktreeStatus {
-            changes: status.files.len(),
-            ahead: status.ahead,
-            behind: status.behind,
-        })
+        Some((&parse_status(&self.git.run(&args).ok()?)).into())
     }
 
     pub fn create_worktree(&self, request: &WorktreeRequest<'_>) -> Result<PathBuf> {

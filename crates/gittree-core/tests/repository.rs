@@ -1288,3 +1288,69 @@ fn clone_errors_leave_nothing_behind() {
         "Destination folder",
     );
 }
+
+#[test]
+fn the_position_says_the_same_as_the_status() {
+    let fixture = Fixture::with_remote();
+    let same = |branch: &str, ahead, behind| {
+        let (position, status) = (
+            fixture.repo.position().unwrap(),
+            fixture.repo.status().unwrap(),
+        );
+        assert_eq!(
+            (position.branch.as_str(), position.ahead, position.behind),
+            (branch, ahead, behind)
+        );
+        assert_eq!(
+            (status.current.as_str(), status.ahead, status.behind),
+            (branch, ahead, behind)
+        );
+    };
+    same("main", 0, 0);
+    fixture.commit("mine.txt", "1\n", "mine");
+    fixture.commit("mine.txt", "2\n", "mine again");
+    same("main", 2, 0);
+    let colleague = fixture.colleague();
+    std::fs::write(colleague.join("theirs.txt"), "1\n").unwrap();
+    commit_all(&colleague, "theirs");
+    git(&colleague, &["push", "-q"]);
+    fixture.git(&["fetch", "-q"]);
+    same("main", 2, 1);
+    fixture.git(&["checkout", "-q", "-b", "feature/alone"]);
+    same("feature/alone", 0, 0);
+    fixture.git(&["checkout", "-q", "--detach"]);
+    same("HEAD", 0, 0);
+    let empty = Fixture::new();
+    let position = empty.repo.position().unwrap();
+    assert_eq!((position.branch.as_str(), position.ahead), ("main", 0));
+}
+
+#[test]
+fn the_state_is_read_at_once() {
+    let fixture = Fixture::with_conflict();
+    fixture.write("new.txt", "1\n");
+    let state = fixture.repo.state().unwrap();
+    let tree = fixture.repo.working_tree().unwrap();
+    assert_eq!(state.status, fixture.repo.status().unwrap());
+    assert_eq!(state.worktree.unwrap().snapshot, tree.snapshot);
+    assert!(state.operation.is_none());
+
+    let (seen, status) = fixture.repo.look_at_changes().unwrap();
+    assert_eq!(seen.snapshot, tree.snapshot);
+    assert_eq!(status, state.status);
+
+    let worktrees = fixture.repo.worktrees_knowing(Some(&status)).unwrap();
+    assert_eq!(worktrees[0].status.unwrap().changes, 1);
+
+    std::fs::remove_file(fixture.path.join("new.txt")).unwrap();
+    let merge = Command::new("git")
+        .args(["merge", "-q", "topic"])
+        .current_dir(&fixture.path)
+        .output();
+    assert!(!merge.unwrap().status.success());
+    // The rest is there also while an operation waits.
+    let state = fixture.repo.state().unwrap();
+    assert!(state.operation.is_some());
+    assert!(state.worktree.is_none());
+    assert_eq!(state.status.files.len(), 1);
+}

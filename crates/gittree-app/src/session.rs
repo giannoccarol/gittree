@@ -2,15 +2,15 @@
 
 use gittree_core::Result;
 use gittree_core::git::{
-    BranchKind, BranchList, OperationState, Repository, StashEntry, Tag, WorkingTree, Worktree,
-    status::Status,
+    BranchKind, BranchList, OperationState, Position, Repository, StashEntry, Tag, WorkingTree,
+    WorkingTreeWatch, Worktree, status::Status,
 };
 use gittree_services::hosting::PullRequest;
 use gittree_services::registry::RepositoryEntry;
 use gittree_services::updates::UpdateState;
 use gittree_services::workspace::Added;
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, EventEmitter, Global, SharedString, Window};
+use gpui::{App, Context, Entity, EventEmitter, Global, SharedString, Task, Window};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,6 +29,13 @@ use crate::work::Work;
 pub const VISIBLE_TABS: usize = 4;
 /// Time between two reads of what every tab has to push and to pull.
 const SYNC_TIME: Duration = Duration::from_secs(60);
+/// The window gets the focus right after it opens: nothing is new yet.
+const JUST_OPENED: Duration = Duration::from_secs(3);
+/// After a look at the changes, this many times as long goes by before the
+/// next one: a repository that takes long to read must not be read all the
+/// time.
+const REST: u32 = 4;
+const LONGEST_REST: Duration = Duration::from_secs(10);
 
 /// What fills the window under the toolbar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,14 +89,6 @@ pub enum SessionEvent {
     AgentOutput(String),
 }
 
-/// Commits ahead and behind, for the tabs.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Sync {
-    pub branch: String,
-    pub ahead: u32,
-    pub behind: u32,
-}
-
 pub struct Session {
     /// In the order of their tabs: the pinned ones come first.
     pub entries: Vec<RepositoryEntry>,
@@ -107,7 +106,8 @@ pub struct Session {
     pub show_agents: bool,
     /// Id of the agent session under the main view.
     pub drawer: Option<String>,
-    pub sync: HashMap<PathBuf, Sync>,
+    /// Commits ahead and behind, for the tabs.
+    pub sync: HashMap<PathBuf, Position>,
     /// When all of them were read.
     synced: Option<Instant>,
     pub loaded: bool,
@@ -127,11 +127,41 @@ pub struct Session {
     epoch: u64,
     last_poll_error: Option<String>,
     polling: bool,
+    /// Something changed during a look at the changes.
+    poll_again: bool,
+    /// How long the last look took.
+    poll_time: Duration,
+    files: FilesWatch,
+    /// When the window opened, until it gets the focus for the first time.
+    started: Option<Instant>,
     /// Repositories with a scheduled fetch in progress.
     fetching: HashSet<PathBuf>,
 }
 
 impl EventEmitter<SessionEvent> for Session {}
+
+/// How the changes on screen stay up to date.
+#[derive(Default)]
+enum FilesWatch {
+    #[default]
+    Off,
+    Starting,
+    /// Until it is dropped.
+    On(#[expect(dead_code)] Dropped, #[expect(dead_code)] Task<()>),
+    /// The files cannot be watched: they are looked at every two seconds.
+    Refused,
+}
+
+/// Ends the watch on another thread, since the system may take its time.
+struct Dropped(Option<WorkingTreeWatch>);
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        if let Some(watch) = self.0.take() {
+            blocking::unblock(move || drop(watch)).detach();
+        }
+    }
+}
 
 struct Current(Entity<Session>);
 
@@ -149,14 +179,15 @@ struct Snapshot {
 
 impl Snapshot {
     fn read(repository: &Repository) -> Result<Self> {
+        let branches = repository.branches()?;
+        let state = repository.state()?;
         Ok(Self {
-            branches: repository.branches()?,
-            status: repository.status()?,
+            branches,
+            status: state.status,
             tags: repository.tags()?,
             stashes: repository.stashes()?,
-            operation: repository.operation_state()?,
-            // It fails while the index is broken; the rest is still useful.
-            worktree: repository.working_tree().ok(),
+            operation: state.operation,
+            worktree: state.worktree,
         })
     }
 }
@@ -169,7 +200,9 @@ impl Session {
     pub fn create(window: &mut Window, cx: &mut App) -> Entity<Self> {
         let session = cx.new(|cx| {
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-                if window.is_window_active() && this.repository.is_some() {
+                let started = this.started.take();
+                let new = started.is_some_and(|at| at.elapsed() < JUST_OPENED);
+                if window.is_window_active() && this.repository.is_some() && !new {
                     this.refresh(None, window, cx);
                     if this.synced.is_none_or(|last| last.elapsed() >= SYNC_TIME) {
                         this.refresh_sync(window, cx);
@@ -206,6 +239,10 @@ impl Session {
                 epoch: 0,
                 last_poll_error: None,
                 polling: false,
+                poll_again: false,
+                poll_time: Duration::ZERO,
+                files: FilesWatch::Off,
+                started: Some(Instant::now()),
                 fetching: HashSet::new(),
             }
         });
@@ -213,8 +250,8 @@ impl Session {
         session
     }
 
-    /// Reads the changes while they are on screen and runs the scheduled
-    /// fetches.
+    /// Keeps the changes up to date while they are on screen and runs the
+    /// scheduled fetches.
     fn watch(window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let mut ticks: u32 = 0;
@@ -222,8 +259,14 @@ impl Session {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 ticks = ticks.wrapping_add(1);
                 let alive = this.update_in(cx, |this, window, cx| {
-                    let visible = window.is_window_active() && this.screen == Screen::Workspace;
-                    if visible && this.mode == WorkspaceMode::Changes {
+                    this.watch_files(window, cx);
+                    // A watch can miss something, for example a rule about
+                    // what to ignore outside the repository.
+                    let refused = matches!(this.files, FilesWatch::Refused);
+                    if window.is_window_active()
+                        && this.shows_changes()
+                        && (refused || ticks.is_multiple_of(15))
+                    {
                         this.poll_changes(window, cx);
                     }
                     if ticks.is_multiple_of(30) && window.is_window_active() {
@@ -239,6 +282,64 @@ impl Session {
             }
         })
         .detach();
+    }
+
+    fn shows_changes(&self) -> bool {
+        self.repository.is_some()
+            && self.screen == Screen::Workspace
+            && self.mode == WorkspaceMode::Changes
+    }
+
+    /// Watches the files while the changes are on screen, and only then.
+    fn watch_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shows_changes() {
+            self.files = FilesWatch::Off;
+            return;
+        }
+        let (FilesWatch::Off, Some(repository)) = (&self.files, self.repository.clone()) else {
+            return;
+        };
+        self.files = FilesWatch::Starting;
+        let epoch = self.epoch;
+        let (sender, changes) = async_channel::bounded(1);
+        let start = move || {
+            // When one is already waiting, it says the same.
+            let watch = repository.watch(move || {
+                let _ = sender.try_send(());
+            });
+            watch.map(|watch| Dropped(Some(watch)))
+        };
+        cx.work(window, start, move |this, watch, window, cx| {
+            if this.epoch != epoch || !matches!(this.files, FilesWatch::Starting) {
+                return;
+            }
+            let watch = match watch {
+                Ok(watch) => watch,
+                Err(error) => {
+                    log::info!("Looking at the files every two seconds: {error}");
+                    this.files = FilesWatch::Refused;
+                    return;
+                }
+            };
+            let follow = cx.spawn_in(window, async move |this, cx| {
+                while changes.recv().await.is_ok() {
+                    let rest = this.update_in(cx, |this, window, cx| {
+                        // A window that gets the focus reads everything.
+                        if window.is_window_active() && this.shows_changes() {
+                            this.poll_changes(window, cx);
+                        }
+                        (this.poll_time * REST).min(LONGEST_REST)
+                    });
+                    let Ok(rest) = rest else {
+                        break;
+                    };
+                    cx.background_executor().timer(rest).await;
+                }
+            });
+            this.files = FilesWatch::On(watch, follow);
+            // What changed until the watch began.
+            this.poll_changes(window, cx);
+        });
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -306,6 +407,7 @@ impl Session {
             None => WorkspaceMode::History,
         };
         self.repository = repository;
+        self.files = FilesWatch::Off;
         let agents = &Services::get(cx).agents;
         let tasks = self
             .path()
@@ -455,6 +557,7 @@ impl Session {
         if mode == WorkspaceMode::Changes {
             self.poll_changes(window, cx);
         }
+        self.watch_files(window, cx);
         cx.notify();
     }
 
@@ -484,36 +587,55 @@ impl Session {
         };
         let epoch = self.epoch;
         cx.emit(SessionEvent::History { select });
-        cx.work(
-            window,
-            move || Snapshot::read(&repository),
-            move |this, read, window, cx| {
+        // The views hear of the event when this function is over. The history
+        // is what everybody looks at, so its turn comes before the rest.
+        cx.defer_in(window, move |_, window, cx| {
+            let then = move |this: &mut Self,
+                             read: Result<Snapshot>,
+                             window: &mut Window,
+                             cx: &mut Context<Self>| {
                 if this.epoch != epoch {
                     return;
                 }
+                let mut known = None;
                 match read {
-                    Ok(snapshot) => this.apply(snapshot, cx),
+                    Ok(snapshot) => {
+                        known = Some(snapshot.status.clone());
+                        this.apply(snapshot, cx);
+                    }
                     Err(error) => toast_error(&error, window, cx),
                 }
                 this.loaded = true;
                 if ends_switch {
                     this.switching = None;
                 }
+                this.watch_files(window, cx);
+                this.read_worktrees(known, window, cx);
                 cx.notify();
-            },
-        );
-        self.refresh_worktrees(window, cx);
+            };
+            cx.work(window, move || Snapshot::read(&repository), then);
+        });
+    }
+
+    pub fn refresh_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.read_worktrees(None, window, cx);
     }
 
     /// Each worktree has its own status, so this takes longer than the rest.
-    pub fn refresh_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The one of the open worktree may be known.
+    fn read_worktrees(
+        &mut self,
+        known: Option<Status>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(repository) = self.repository.clone() else {
             return;
         };
         let epoch = self.epoch;
         cx.work(
             window,
-            move || repository.worktrees(),
+            move || repository.worktrees_knowing(known.as_ref()),
             move |this, read, _, cx| {
                 if this.epoch != epoch {
                     return;
@@ -550,7 +672,13 @@ impl Session {
             self.screen = Screen::Workspace;
         }
         if let Some(path) = self.path().map(Path::to_path_buf) {
-            self.sync.insert(path, sync_of(&snapshot.status));
+            let status = &snapshot.status;
+            let sync = Position {
+                branch: status.current.clone(),
+                ahead: status.ahead,
+                behind: status.behind,
+            };
+            self.sync.insert(path, sync);
         }
         // However the merge ended, the push it asked for is not for the next
         // operation.
@@ -578,11 +706,11 @@ impl Session {
             .map(|entry| entry.path.clone())
             .collect();
         let read = move || {
-            let status = |path: PathBuf| {
-                let status = workspace.repository(&path).ok()?.status().ok()?;
-                Some((path, sync_of(&status)))
+            let position = |path: PathBuf| {
+                let position = workspace.repository(&path).ok()?.position().ok()?;
+                Some((path, position))
             };
-            paths.into_iter().filter_map(status).collect::<Vec<_>>()
+            paths.into_iter().filter_map(position).collect::<Vec<_>>()
         };
         cx.work(window, read, |this, found, _, cx| {
             this.sync.extend(found);
@@ -591,23 +719,37 @@ impl Session {
     }
 
     fn poll_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repository) = self.repository.clone().filter(|_| !self.polling) else {
+        let Some(repository) = self.repository.clone() else {
             return;
         };
+        if self.polling {
+            self.poll_again = true;
+            return;
+        }
         self.polling = true;
         let epoch = self.epoch;
         cx.work(
             window,
-            move || repository.working_tree(),
-            move |this, read, window, cx| {
+            move || {
+                let began = Instant::now();
+                (repository.look_at_changes(), began.elapsed())
+            },
+            move |this, (read, time), window, cx| {
                 this.polling = false;
+                this.poll_time = time;
+                if std::mem::take(&mut this.poll_again) && this.shows_changes() {
+                    this.poll_changes(window, cx);
+                }
                 if this.epoch != epoch {
                     return;
                 }
                 match read {
-                    Ok(tree) => {
+                    Ok((tree, status)) => {
                         this.last_poll_error = None;
-                        this.set_worktree(tree, window, cx);
+                        if this.take_worktree(tree) {
+                            this.status = Some(status);
+                            cx.notify();
+                        }
                     }
                     // A lasting problem is reported once, not every two seconds.
                     Err(error) => {
@@ -623,15 +765,17 @@ impl Session {
     }
 
     pub fn set_worktree(&mut self, tree: WorkingTree, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = self
-            .worktree
-            .as_ref()
-            .is_none_or(|old| old.snapshot != tree.snapshot);
-        self.worktree = Some(tree);
-        if changed {
+        if self.take_worktree(tree) {
             cx.notify();
             self.refresh_status(window, cx);
         }
+    }
+
+    /// Whether something is different.
+    fn take_worktree(&mut self, tree: WorkingTree) -> bool {
+        let old = self.worktree.replace(tree);
+        let snapshot = |tree: &WorkingTree| tree.snapshot.clone();
+        old.as_ref().map(snapshot) != self.worktree.as_ref().map(snapshot)
     }
 
     fn refresh_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1025,14 +1169,6 @@ fn tabs(cx: &App) -> Vec<RepositoryEntry> {
     let preferences = Preferences::get(cx);
     entries.sort_by_key(|entry| !preferences.is_pinned(&entry.path));
     entries
-}
-
-fn sync_of(status: &Status) -> Sync {
-    Sync {
-        branch: status.current.clone(),
-        ahead: status.ahead,
-        behind: status.behind,
-    }
 }
 
 fn empty_branches() -> BranchList {

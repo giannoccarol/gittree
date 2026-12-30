@@ -25,10 +25,12 @@ use gpui_component::input::InputState;
 use gpui_component::scroll::ScrollbarMode;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-pub const ALL: [(&str, fn()); 20] = [
+pub const ALL: [(&str, fn()); 21] = [
     ("history", history),
     ("changes", changes),
+    ("files_by_themselves", files_by_themselves),
     ("narrow", narrow),
     ("author", author),
     ("dialogs", dialogs),
@@ -230,6 +232,44 @@ fn changes() {
     });
     assert!(!started, "a push started while writing");
     stage.shot("changes-writing");
+}
+
+/// The clock of the timers stands still, so only the notice of the system can
+/// bring the file.
+fn files_by_themselves() {
+    let mut stage = Stage::new();
+    let known = |stage: &mut Stage, name: &str| {
+        let mut found = false;
+        stage.window_now(|_, cx| {
+            let tree = Session::global(cx).read(cx).worktree.clone();
+            found = tree.is_some_and(|tree| tree.files.iter().any(|file| file.path == name));
+        });
+        found
+    };
+    stage.window(|window, _| window.activate_window());
+    let arrives = |stage: &mut Stage, name: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !known(stage, name) && Instant::now() < end {
+            stage.work_now();
+        }
+        known(stage, name)
+    };
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+    });
+    std::fs::write(stage.path().join("by-itself.txt"), "1\n").unwrap();
+    assert!(arrives(&mut stage, "by-itself.txt"));
+    // Away from the changes nobody looks.
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::History, window, cx);
+    });
+    std::fs::write(stage.path().join("unseen.txt"), "1\n").unwrap();
+    stage.settle();
+    assert!(!known(&mut stage, "unseen.txt"));
+    session(&mut stage, |session, window, cx| {
+        session.set_mode(WorkspaceMode::Changes, window, cx);
+    });
+    assert!(arrives(&mut stage, "unseen.txt"));
 }
 
 /// The smallest window with the narrowest columns: nothing is cut.

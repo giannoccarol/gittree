@@ -29,6 +29,14 @@ struct GitPaths {
     known: HashMap<String, PathBuf>,
 }
 
+/// Where the checked-out branch is. `branch` is `HEAD` when it is detached.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Position {
+    pub branch: String,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
 impl Repository {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self::with_queue(path, Arc::default())
@@ -52,8 +60,40 @@ impl Repository {
         self.queue.run_exclusive(operation)
     }
 
+    pub(super) fn queue(&self) -> Arc<RepositoryQueue> {
+        self.queue.clone()
+    }
+
     pub fn status(&self) -> Result<Status> {
         self.exclusive(|| Ok(parse_status(&self.git.run(&STATUS_ARGS)?)))
+    }
+
+    /// The checked-out branch and how far it is from its upstream, without a
+    /// look at the files.
+    pub fn position(&self) -> Result<Position> {
+        self.exclusive(|| {
+            let Some(branch) = self.current_branch() else {
+                return Ok(Position {
+                    branch: "HEAD".to_owned(),
+                    ..Position::default()
+                });
+            };
+            let name = format!("refs/heads/{branch}");
+            let format = "--format=%(upstream:track,nobracket)";
+            let track = self.git.run(&["for-each-ref", format, &name])?;
+            let count = |side: &str| {
+                let part = track
+                    .trim()
+                    .split(", ")
+                    .find_map(|it| it.strip_prefix(side));
+                part.and_then(|it| it.trim().parse().ok()).unwrap_or(0)
+            };
+            Ok(Position {
+                ahead: count("ahead"),
+                behind: count("behind"),
+                branch,
+            })
+        })
     }
 
     pub(super) fn relative_path(&self, path: &str, symlinks: Symlinks) -> Result<String> {
