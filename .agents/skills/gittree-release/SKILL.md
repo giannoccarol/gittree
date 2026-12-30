@@ -5,7 +5,7 @@ description: Prepare, publish, monitor, and verify GitTree desktop releases thro
 
 # GitTree Release
 
-Ship one complete release from a clean, validated commit. Use the repository workflow as the only publisher; never upload partial native builds directly.
+Ship one release from a clean, validated commit. Every platform comes out as soon as it is ready and the others add their files to the same release. Use the repository workflow as the only publisher; never upload native builds directly.
 
 ## Read the release contract
 
@@ -76,24 +76,25 @@ git tag -a v<version> -m "GitTree <version>"
 git push origin v<version>
 ```
 
-The tag starts `.github/workflows/release.yml`. Do not run `electron-builder --publish always` and do not publish the draft manually while native jobs are running. The workflow must:
+The tag starts `.github/workflows/release.yml`. Do not run `electron-builder --publish always` and do not publish the draft manually. The workflow must:
 
 1. validate version and source;
 2. create or clean one draft;
 3. build Windows, macOS, and Linux natively;
-4. upload only validated assets;
-5. publish only after every required job succeeds.
+4. upload only validated assets, the packages before their manifest;
+5. make the release public with the first platform that succeeds and add the others when they are ready.
 
 ## 6. Monitor to a terminal state
 
 Locate the run for the exact tag and watch it with `gh run watch --exit-status`. If it fails:
 
 - inspect the failing job and logs;
-- leave the release draft unpublished;
+- when GitHub had no machine ("not acquired by Runner"), rerun only the failed jobs with `gh run rerun <run> --failed`: the platforms already out are not touched;
+- when no platform succeeded, leave the release draft unpublished;
 - do not move or delete the tag without explicit user approval;
 - fix the source in a new commit and agree on the recovery strategy.
 
-Do not report success while the workflow is queued or running.
+Do not report success while the workflow is queued or running: name the platforms that are out and those still missing.
 
 ## 7. Verify the published release
 

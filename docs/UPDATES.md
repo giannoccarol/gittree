@@ -6,7 +6,7 @@ GitTree legge le GitHub Releases, scarica il file adatto a come è stato install
 
 1. Il controllo è attivo solo nelle build di rilascio.
 2. La prima verifica avviene dopo 15 secondi, quindi ogni sei ore.
-3. Una versione disponibile viene mostrata nella barra comandi.
+3. Una versione disponibile viene mostrata nella barra comandi, ma solo se la release contiene già il file per questa installazione. Se manca, viene proposta la più recente che lo ha. Chi ha compilato GitTree da sé viene avvisato comunque.
 4. Il download parte soltanto dopo l’azione dell’utente.
 5. L’installazione richiede un secondo comando esplicito. Fanno eccezione AppImage e Windows: un aggiornamento scaricato e non ancora installato viene installato alla chiusura di GitTree, senza riavviarlo. Pacman, DEB e macOS non installano mai nulla alla chiusura.
 6. Un file già scaricato e integro viene riutilizzato al controllo successivo. Un pacchetto Pacman o DEB viene riproposto all’avvio anche senza rete.
@@ -39,7 +39,7 @@ Gli errori dei controlli periodici non interrompono il lavoro dell’utente.
 
 ## Artefatti richiesti
 
-La pipeline atomica valida e pubblica:
+La pipeline valida e pubblica:
 
 - `latest.yml` per Windows;
 - `latest-linux.yml` per Linux;
@@ -47,7 +47,7 @@ La pipeline atomica valida e pubblica:
 
 Non rinominare o rimuovere manualmente i manifest da una release.
 
-Ogni release nasce come draft. Windows, macOS e Linux caricano i rispettivi asset direttamente nella draft; il job finale la pubblica solo quando tutti i job sono riusciti. Una build fallita non è quindi visibile ai client.
+Ogni release nasce come draft. La prima piattaforma pronta carica i suoi file e la rende pubblica, le altre aggiungono i loro. I pacchetti vengono caricati prima del manifest, così un client che lo legge trova sempre il file. Una build fallita non carica nulla: chi usa quel sistema resta alla versione precedente.
 
 ## Sicurezza
 

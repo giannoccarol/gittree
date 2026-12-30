@@ -150,7 +150,7 @@ test('the master application icon is release ready', () => {
   assert.equal(icon[25], 6);
 });
 
-test('release workflow publishes one atomic draft after every native build succeeds', () => {
+test('release workflow lets every platform come out as soon as it is ready', () => {
   const workflow = fs.readFileSync(
     path.join(root, '.github', 'workflows', 'release.yml'),
     'utf8'
@@ -163,9 +163,10 @@ test('release workflow publishes one atomic draft after every native build succe
   assert.match(workflow, /gh release create[\s\S]+--draft/);
   assert.match(workflow, /gh release delete-asset[\s\S]+--yes/);
   assert.equal((workflow.match(/scripts\/release-assets\.js/g) || []).length, 3);
-  assert.match(workflow, /name:\s*Publish complete release/);
-  assert.match(workflow, /needs:\s*\[windows,\s*macos,\s*linux\]/);
-  assert.match(workflow, /gh release edit[\s\S]+--draft=false/);
+  // No platform waits for another one, and only a ready one publishes.
+  assert.equal((workflow.match(/needs:\s*prepare-release\r?\n/g) || []).length, 3);
+  assert.doesNotMatch(workflow, /needs:\s*\[/);
+  assert.doesNotMatch(workflow, /--draft=false/);
   assert.match(workflow, /GH_REPO:\s*\${{\s*github\.repository\s*}}/);
   assert.match(workflow, /packaging\/sign-mac\.sh/);
   assert.match(workflow, /--platform mac-manual/);
@@ -179,7 +180,7 @@ test('release workflow publishes one atomic draft after every native build succe
   assert.match(checks, /GLIBC_2\.35/);
 });
 
-test('automatic versioning explicitly dispatches the atomic release workflow', () => {
+test('automatic versioning explicitly dispatches the release workflow', () => {
   const versioning = fs.readFileSync(
     path.join(root, '.github', 'workflows', 'versioning.yml'),
     'utf8'

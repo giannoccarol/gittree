@@ -62,6 +62,23 @@ impl Package {
         matches!(self, Self::Pacman | Self::Deb)
     }
 
+    /// The file of a release for this package and processor. A file that is
+    /// still being uploaded has no digest yet and does not count.
+    fn asset(self, release: &Value) -> Option<Asset> {
+        release["assets"].as_array()?.iter().find_map(|asset| {
+            let name = asset["name"].as_str()?;
+            let wanted = is_plain(name) && self.matches(name, std::env::consts::ARCH);
+            wanted.then_some(Asset {
+                name: name.to_owned(),
+                url: asset["browser_download_url"].as_str()?.to_owned(),
+                sha256: asset["digest"]
+                    .as_str()?
+                    .strip_prefix("sha256:")?
+                    .to_lowercase(),
+            })
+        })
+    }
+
     /// Whether a release file is for this package and processor.
     fn matches(self, file: &str, architecture: &str) -> bool {
         let extension = match self {
@@ -275,28 +292,13 @@ impl UpdateService {
                 Version::parse(release["tag_name"].as_str()?.trim_start_matches('v')).ok()?;
             let preview = !version.pre.is_empty() || release["prerelease"] == true;
             let wanted = release["draft"] != true && (!preview || !current.pre.is_empty());
-            (wanted && version > current).then_some((version, release))
+            let asset = package.asset(release);
+            // Every system comes out when it is ready: a version is not
+            // announced to those whose file is still to come.
+            let ready = asset.is_some() || package == Package::Unknown;
+            (wanted && ready && version > current).then_some((version, asset))
         });
-        let Some((version, release)) = newer.max_by(|(a, _), (b, _)| a.cmp(b)) else {
-            return Ok(None);
-        };
-        let assets = release["assets"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let asset = assets.iter().find_map(|asset| {
-            let name = asset["name"].as_str()?;
-            let wanted = is_plain(name) && package.matches(name, std::env::consts::ARCH);
-            wanted.then_some(Asset {
-                name: name.to_owned(),
-                url: asset["browser_download_url"].as_str()?.to_owned(),
-                sha256: asset["digest"]
-                    .as_str()?
-                    .strip_prefix("sha256:")?
-                    .to_lowercase(),
-            })
-        });
-        Ok(Some((version, asset)))
+        Ok(newer.max_by(|(a, _), (b, _)| a.cmp(b)))
     }
 
     /// False when there is no file for this installation: the user has to go
@@ -806,6 +808,39 @@ mod tests {
         let Fixture { service, .. } = fixture(Package::Deb, json!("broken"));
         assert!(service.check().is_err());
         assert!(service.state().error.is_some());
+    }
+
+    #[test]
+    fn a_version_without_the_file_of_this_system_is_not_announced() {
+        let without = |tag: &str, extension: &str| {
+            let mut release = release(tag, &digest());
+            let assets = release["assets"].as_array_mut().unwrap();
+            assets.retain(|asset| !asset["name"].as_str().unwrap().ends_with(extension));
+            release
+        };
+        let found = |package: Package, releases: Value| {
+            let Fixture { service, .. } = fixture(package, releases);
+            service.check().unwrap();
+            service.state().available
+        };
+        let releases = json!([without("v2.0.2", ".dmg")]);
+        assert_eq!(found(Package::DiskImage, releases.clone()), None);
+        let new = Some(Version::new(2, 0, 2));
+        assert_eq!(found(Package::WindowsInstaller, releases.clone()), new);
+        // Whoever packages it alone is told anyway.
+        assert_eq!(found(Package::Unknown, releases), new);
+        // The one before has the file: it is better than nothing.
+        let releases = json!([without("v2.0.2", ".dmg"), release("v2.0.1", &digest())]);
+        let before = Some(Version::new(2, 0, 1));
+        assert_eq!(found(Package::DiskImage, releases), before);
+        // GitHub lists a file while it is being uploaded.
+        let mut uploading = release("v2.0.2", &digest());
+        for asset in uploading["assets"].as_array_mut().unwrap() {
+            asset["digest"] = Value::Null;
+        }
+        assert_eq!(found(Package::DiskImage, json!([uploading])), None);
+        let ready = json!([release("v2.0.2", &digest())]);
+        assert_eq!(found(Package::DiskImage, ready), new);
     }
 
     #[test]

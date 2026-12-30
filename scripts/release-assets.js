@@ -80,7 +80,22 @@ function parseArguments(argv) {
   return result;
 }
 
-function run(argv = process.argv.slice(2)) {
+function runGh(args) {
+  const result = spawnSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`gh ${args[0]} ${args[1]} failed with exit code ${result.status}`);
+  return result.stdout.trim();
+}
+
+// The first platform that is ready makes the release public, the others add
+// their files to it. A late one must not mark an old version as the latest.
+function publishDraft(tag, gh) {
+  const isDraft = gh(['release', 'view', tag, '--json', 'isDraft', '--jq', '.isDraft']);
+  if (isDraft !== 'true') return;
+  gh(['release', 'edit', tag, '--draft=false', tag.includes('-') ? '--prerelease' : '--latest']);
+}
+
+function run(argv = process.argv.slice(2), gh = runGh) {
   const options = parseArguments(argv);
   if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(options.tag)) {
     throw new Error(`Invalid release tag: ${options.tag}`);
@@ -90,13 +105,16 @@ function run(argv = process.argv.slice(2)) {
     process.stdout.write(`${assets.join('\n')}\n`);
     return assets;
   }
-  const result = spawnSync(
-    'gh',
-    ['release', 'upload', options.tag, ...assets, '--clobber'],
-    { stdio: 'inherit' }
-  );
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`GitHub release upload failed with exit code ${result.status}`);
+  // A program that finds the manifest downloads the package at once: the
+  // packages have to be there first.
+  const { metadata } = PLATFORM_RULES[options.platform];
+  const isManifest = asset => Boolean(metadata?.(path.basename(asset)));
+  const packages = assets.filter(asset => !isManifest(asset));
+  const manifests = assets.filter(isManifest);
+  for (const files of [packages, manifests]) {
+    if (files.length) gh(['release', 'upload', options.tag, ...files, '--clobber']);
+  }
+  publishDraft(options.tag, gh);
   return assets;
 }
 

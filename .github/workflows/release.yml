@@ -19,6 +19,8 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# Every platform comes out as soon as it is ready: the first one makes the
+# draft public, the others add their files to the same release.
 jobs:
   validate:
     name: Validate release
@@ -38,7 +40,7 @@ jobs:
       - run: npm run lint
 
   prepare-release:
-    name: Create atomic draft
+    name: Create draft
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -97,7 +99,7 @@ jobs:
         run: cargo build --release --locked -p gittree-app --target x86_64-pc-windows-msvc
       - run: node packaging/stage.mjs x86_64-pc-windows-msvc dist/native/win-x64
       - run: npx electron-builder --config packaging/electron-builder.yml --prepackaged dist/native/win-x64 --win --x64 --publish never
-      - name: Validate and upload Windows OTA assets
+      - name: Validate and publish Windows assets
         run: node scripts/release-assets.js --platform win --directory dist/packages --tag "$env:GITHUB_REF_NAME"
 
   macos:
@@ -139,7 +141,7 @@ jobs:
               --prepackaged "dist/native/mac-$arch/GitTree.app" --mac dmg "--$arch" --publish never
           done
       # Version 2 opens the disk image: it needs neither the ZIP nor its feed.
-      - name: Validate and upload macOS assets
+      - name: Validate and publish macOS assets
         run: node scripts/release-assets.js --platform mac-manual --directory dist/packages --tag "$GITHUB_REF_NAME"
 
   linux:
@@ -169,27 +171,5 @@ jobs:
       - run: npx electron-builder --config packaging/electron-builder.yml --prepackaged dist/native/linux-x64 --linux --x64 --publish never
       - name: Validate Linux packages
         run: packaging/check-linux-packages.sh dist/packages
-      - name: Validate and upload Linux OTA assets
+      - name: Validate and publish Linux assets
         run: node scripts/release-assets.js --platform linux --directory dist/packages --tag "$GITHUB_REF_NAME"
-
-  publish:
-    name: Publish complete release
-    needs: [windows, macos, linux]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-    steps:
-      - name: Publish stable release or prerelease
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          if [[ "$tag" == *-* ]]; then
-            gh release edit "$tag" --draft=false --prerelease
-          else
-            gh release edit "$tag" --draft=false --latest
-          fi

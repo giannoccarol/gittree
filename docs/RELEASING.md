@@ -92,10 +92,18 @@ Il push del tag attiva `.github/workflows/release.yml` che:
 4. crea una sola GitHub Release in stato draft;
 5. costruisce Windows, macOS e Linux sui rispettivi runner;
 6. valida separatamente installer, payload e manifest OTA;
-7. carica gli asset direttamente nella draft;
-8. pubblica la release soltanto dopo il successo di tutte le piattaforme.
+7. carica nella release i file di ogni piattaforma appena sono pronti, prima i pacchetti e poi il manifest;
+8. rende pubblica la release con la prima piattaforma riuscita; le altre aggiungono i loro file.
 
-Se una build fallisce, la release resta draft e non viene rilevata dai client. Un nuovo avvio dello stesso workflow riutilizza la draft, elimina gli asset incompleti e ricostruisce tutto. Una release già pubblicata non viene mai sovrascritta.
+Ogni piattaforma esce quando è pronta e non aspetta le altre. Finché manca il suo file, GitTree dalla versione successiva alla 2.0.2 non annuncia l’aggiornamento; la 2.0.0, la 2.0.1 e la 2.0.2 lo annunciano e aprono la pagina della release. Una 1.x senza il suo manifest non trova l’aggiornamento: il controllo automatico non dice nulla, quello manuale mostra un errore.
+
+Se una piattaforma fallisce, la release resta incompleta. Per una causa esterna, come una macchina macOS che GitHub non assegna, si rilanciano solo i job falliti:
+
+```bash
+gh run rerun <run> --failed
+```
+
+GitHub lo permette per 30 giorni. Se invece l’errore è nel codice serve una nuova patch. Finché nessuna piattaforma è riuscita la release resta draft: un nuovo avvio del workflow la riutilizza, elimina gli asset incompleti e ricostruisce tutto. Una release già pubblicata blocca un nuovo avvio completo, così i suoi file non vengono sovrascritti.
 
 Non creare manualmente un tag che non corrisponde alla versione del pacchetto: `release:check` bloccherebbe la pipeline.
 
