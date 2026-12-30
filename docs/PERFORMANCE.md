@@ -21,6 +21,25 @@ Both programs opened the same generated repository of 50,000 commits, one after 
 
 Scrolling is the one point where 1.2.0 is still slightly more regular. The benchmarks below drive the 1.x application in `src/`.
 
+## 2.0.3 next to 2.0.2
+
+Same computer and same repository, the two programs in turn. The memory is the proportional set size, without video memory.
+
+| Measurement | 2.0.2 | 2.0.3 |
+| --- | ---: | ---: |
+| Program on Linux | 56.1 MB | 43.7 MB |
+| Program on Linux, compressed with xz | 15.6 MB | 13.3 MB |
+| Memory with a diff of 20 MB open | 196 MB | 135 MB |
+| Highest value while it opens | 242 MB | 181 MB |
+| Memory back on a small commit | 185 MB | 100 MB |
+| Until a new file is in the Changes view | 0.3 to 1.8 s | 0.12 to 0.14 s |
+| Git commands in 8 s in which nothing happens there | 5 | 0 |
+| Instructions for each frame while scrolling the history | 22.9 million | 22.8 million |
+
+- The start is only slightly shorter: the window comes at the same time, and the commits can be read about 0.05 s earlier, because they are in the first image. Most of the start is the search of the system fonts and the creation of the window, both inside GPUI.
+- The memory in normal use is the same, about 79 MB with a small commit open.
+- `[profile.release]` in `Cargo.toml` compiles for size what is not listed there. With everything compiled for size the program has 44.1 MB even without the optimization as one piece, but each frame needs 28.7 million instructions, a quarter more. Before removing a package from the list, count again: the time that a frame takes depends too much on what else the computer does.
+
 ## Reproducible renderer benchmark
 
 `npm run perf:renderer` launches its own isolated Electron application, temporary Git repository, and temporary `userData` directory through Playwright. It does not use the developer's repositories or persistent application data.
